@@ -152,6 +152,16 @@ Scheduled Dependabot version updates skip the coupled packages, so a `vite-plus`
 
 A security alert on one of the coupled packages is fixed the same way, through a `vite-plus` release that requires the patched version.
 
+## Updating Tauri
+
+`tauri build` requires the `tauri` crate and `@tauri-apps/api` on the same major and minor release. `scripts/check-tauri-alignment.mjs` compares the two lockfiles, and CI runs it on every pull request, Dependabot included.
+
+The core Tauri crates pin each other, so a new minor release of the crate needs a joint update, which Dependabot reports as not possible. Run this in `src-tauri`, then the check from the repository root:
+
+```bash
+cargo update -p tauri -p tauri-build -p tauri-plugin
+```
+
 ## Migrating an Existing Clone
 
 Run these steps in a clone that used the previous Husky hooks:
