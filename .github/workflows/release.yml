@@ -138,7 +138,7 @@ jobs:
           Set-Location artifacts
           $files = Get-ChildItem *
           foreach ($file in $files) {
-            $hash = Get-FileHash $file.Name -Algorithm SHA256
+            $hash = Get-FileHash -LiteralPath $file.Name -Algorithm SHA256
             "$($hash.Hash)  $($file.Name)" | Out-File -FilePath SHA256SUMS.txt -Append -Encoding ascii
           }
           Get-ChildItem -Name
