@@ -48,8 +48,9 @@ const NOSCAN_RE = /\bnoscan\b/i;
 const HUNK_RE = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 /**
- * Flags that stop user configuration and attributes from hiding or rewriting patch content.
- * `--text` also reads a binary file as text.
+ * Flags that override the diff settings and attributes that can hide an added line, change a file
+ * name, or change which lines count as added. `--text` reads a binary file as text. The other values
+ * are Git defaults. The Git submodule settings are not overridden.
  */
 const PATCH_FLAGS = [
   "--unified=0",
@@ -58,13 +59,12 @@ const PATCH_FLAGS = [
   "--no-ext-diff",
   "--no-textconv",
   "--find-renames",
-  "--submodule=short",
+  "-l1000",
+  "--diff-algorithm=myers",
+  "--indent-heuristic",
   "--src-prefix=a/",
   "--dst-prefix=b/",
 ];
-
-/** Flags that stop user configuration from removing or shortening a path in either diff read. */
-const PATH_FLAGS = ["--no-relative", "--ignore-submodules=none"];
 
 /**
  * Detects a lint suppression directive inside a block comment on the same line.
@@ -189,7 +189,7 @@ export function resolveBase(run = spawnSync) {
 
 /**
  * Runs `git diff` without an output limit and returns its stdout. Git prints non-ASCII characters
- * of a path literally.
+ * of a path literally, and `diff.relative` does not apply.
  *
  * @param {string[]} args - Arguments after `diff`.
  * @param {(cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string, stderr?: string, signal?: string | null, error?: Error }} run - Spawn implementation.
@@ -197,10 +197,14 @@ export function resolveBase(run = spawnSync) {
  * @throws {Error} When the diff cannot be read in full. The message names the failure.
  */
 function readGitDiff(args, run) {
-  const result = run(GIT_COMMAND, ["-c", "core.quotePath=false", "diff", ...PATH_FLAGS, ...args], {
-    encoding: "utf8",
-    maxBuffer: Infinity,
-  });
+  const result = run(
+    GIT_COMMAND,
+    ["-c", "core.quotePath=false", "diff", "--no-relative", ...args],
+    {
+      encoding: "utf8",
+      maxBuffer: Infinity,
+    },
+  );
 
   if (result.error || result.status !== 0) {
     const reason =

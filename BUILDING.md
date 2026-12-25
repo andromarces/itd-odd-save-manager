@@ -63,8 +63,9 @@ Steps run in this order, and the first failed step stops the hook:
    diff is empty.
 3. **Secret heuristic**: flags likely credentials in the added lines of the diff. It prints the file
    and line of each match, not the matched text. To suppress a false positive, put the word `noscan`
-   on the line. It reads a binary file as text, and the Git diff settings, such as `color.diff` or
-   `diff.external`, do not change what it reads.
+   on the line. It reads a binary file as text. It overrides the Git diff
+   settings and attributes that can hide an added line, such as `color.diff` or `diff.external`. See
+   the accepted limits.
 4. **Broad suppression scan**: rejects wide lint suppressions in the changed JS/TS/framework and Rust
    files, read from the working tree. In JS/TS, use a `//` comment with `eslint-disable-next-line`,
    `eslint-disable-line`, or the `oxlint` form, and name the rule. A block comment is rejected. In
@@ -84,6 +85,10 @@ Accepted limits:
 
 - An `oxfmt` or `oxlint` error in an unchanged, uncommitted, or untracked non-ignored file blocks
   the push.
+- The Git submodule settings still apply, such as `diff.submodule`, `diff.ignoreSubmodules`, and
+  `ignore` in `.gitmodules`. With `diff.submodule=diff`, the other diff settings also apply to the
+  files of a submodule.
+- A `git replace` ref changes what the diff reads, but not what the push sends.
 - The secret heuristic does not match the content of a UTF-16 file.
 - A false positive of the secret heuristic in a binary file can be suppressed only when the file can
   hold `noscan` on the same line as the match.

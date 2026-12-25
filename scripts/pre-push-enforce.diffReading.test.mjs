@@ -23,11 +23,20 @@ const ASSIGN = `${KEY}=${VALUE}`;
 
 const text = (...lines) => `${lines.join("\n")}\n`;
 const SOURCE = Array.from({ length: 12 }, (_, i) => `shared line ${i}`);
+/** An unchanged secret line in a file that a branch renames and edits. */
+const kept = (name) => [...Array.from({ length: 8 }, (_, i) => `${name} line ${i}`), ASSIGN];
+const SUBMODULE_LINES = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
 
 /** Files of the base commit. */
 const BASE_FILES = {
   "source.txt": text(...SOURCE, ASSIGN),
   "app.txt": `a\n\nc\nd\ne\nf\n\nh`,
+  "kept1.txt": text(...kept("first")),
+  "kept2.txt": text(...kept("second")),
+  // Inputs on which the diff algorithms, or the indent heuristic, pick different added lines.
+  "algorithm.txt": text("c", ASSIGN, "a", "a", "b"),
+  "driver.txt": text("c", ASSIGN, "a", "a", "b"),
+  "indent.txt": text("", ASSIGN, "}"),
 };
 
 /** Files that each branch adds or changes on top of the base commit. */
@@ -58,6 +67,19 @@ const BRANCHES = {
     "tab\there.txt": text(ASSIGN),
     "é.txt": text(ASSIGN),
   },
+  algorithm: {
+    "algorithm.txt": text("a", ASSIGN, "a", "c"),
+    "driver.txt": text("a", ASSIGN, "a", "c"),
+    "indent.txt": text(ASSIGN, "", ASSIGN, "  x", ASSIGN, ASSIGN, "}"),
+  },
+  renamed: {
+    "kept1.txt": null,
+    "kept2.txt": null,
+    "moved1.txt": text(...kept("first"), "added"),
+    "moved2.txt": text(...kept("second"), "added"),
+  },
+  submodule: { "a.txt": text(ASSIGN), "z.txt": text(ASSIGN) },
+  ignored: {},
   noscan: { "fixture.txt": text(`${ASSIGN} # noscan`) },
   icons: Object.fromEntries(
     readdirSync(ICONS_DIR).map((name) => [
@@ -80,8 +102,14 @@ let env;
 // Git has no in-process API. One repository is built once, and each case only reads diffs from it,
 // because each case needs its own branch or settings.
 
-/** Builds the `git fast-import` input, which needs no working tree for any file name. */
-function fastImportStream() {
+/** Returns the fast-import command that sets a path to a submodule commit. */
+const gitlink = (name, commit) => `M 160000 ${commit} ${name}\n`;
+
+/**
+ * Builds a `git fast-import` input, which needs no working tree for any file name. Each branch
+ * starts at the base commit. A `null` content deletes the file.
+ */
+function fastImportStream(base, branches, links = {}) {
   const chunks = [];
   const data = (content) => {
     const bytes = Buffer.from(content);
@@ -89,23 +117,57 @@ function fastImportStream() {
   };
   const commit = (ref, files, extra) => {
     chunks.push(Buffer.from(`commit refs/heads/${ref}\n`));
+    if (ref === "base") chunks.push(Buffer.from("mark :1\n"));
     chunks.push(Buffer.from("committer t <t@example.invalid> 0 +0000\n"));
     data(ref);
     chunks.push(Buffer.from(extra));
     for (const [name, content] of Object.entries(files)) {
+      if (content === null) {
+        chunks.push(Buffer.from(`D ${name}\n`));
+        continue;
+      }
       chunks.push(Buffer.from(`M 100644 inline ${JSON.stringify(name)}\n`));
       data(content);
     }
+    chunks.push(Buffer.from(links[ref] ?? ""));
   };
 
-  commit("base", BASE_FILES, "");
-  for (const [branch, files] of Object.entries(BRANCHES)) {
-    commit(branch, files, "from refs/heads/base\n");
+  commit("base", base, "");
+  for (const [branch, files] of Object.entries(branches)) {
+    commit(branch, files, "from :1\n");
   }
-  chunks.push(Buffer.from("commit refs/heads/gitlink\ncommitter t <t@example.invalid> 0 +0000\n"));
-  data("gitlink");
-  chunks.push(Buffer.from(`from refs/heads/base\nM 160000 ${"1".repeat(40)} vendor/.env\n`));
   return Buffer.concat(chunks);
+}
+
+/** Runs one Git command of the setup and returns its output. */
+function setupGit(cwd, args, input) {
+  const result = spawnSync("git", args, { cwd, env, input, encoding: "utf8" });
+  if (result.status !== 0) throw new Error(result.stderr || String(result.error));
+  return result.stdout;
+}
+
+/**
+ * Creates a checked-out submodule at `vendor/lib` and returns its two commits. The second commit
+ * adds a secret line.
+ */
+function createSubmodule() {
+  const dir = path.join(repo, "vendor", "lib");
+  mkdirSync(dir, { recursive: true });
+  setupGit(dir, ["init", "--quiet"]);
+  const commit = (mark, lines) => {
+    const content = text(...lines);
+    return (
+      `commit refs/heads/main\nmark :${mark}\ncommitter t <t@example.invalid> 0 +0000\ndata 0\n` +
+      `M 100644 inline inner.txt\ndata ${Buffer.byteLength(content)}\n${content}\nget-mark :${mark}\n`
+    );
+  };
+  return setupGit(
+    dir,
+    ["fast-import", "--quiet"],
+    commit(1, SUBMODULE_LINES) + commit(2, SUBMODULE_LINES.toSpliced(5, 0, ASSIGN)),
+  )
+    .trim()
+    .split("\n");
 }
 
 /**
@@ -136,18 +198,23 @@ function gitRun(branch, { config = {}, extraEnv = {}, cwd = "" } = {}) {
   });
 }
 
-/** Runs the hook on one branch and returns its exit code, printed errors, and tool calls. */
+/**
+ * Runs the hook on one branch. The secret value is replaced in the printed errors, so that a
+ * failed assertion cannot show it. `leaked` states whether the hook printed it.
+ */
 function enforce(branch, options) {
-  const errors = [];
+  const printed = [];
   const run = gitRun(branch, options);
   const code = runEnforce({
     run,
     log: vi.fn(),
-    error: (message) => errors.push(message),
+    error: (message) => printed.push(message),
     readFile: (file) =>
       file === ".gitignore" ? ".env\n.env.*\n" : String(BRANCHES[branch]?.[file] ?? ""),
   });
-  return { code, errors, output: errors.join("\n"), run };
+  const errors = printed.map((message) => message.replaceAll(VALUE, "<value>"));
+  const leaked = printed.some((message) => message.includes(VALUE));
+  return { code, errors, leaked, output: errors.join("\n"), run };
 }
 
 const SECRET_HEADING = "Potential secrets detected in added lines:";
@@ -166,14 +233,23 @@ beforeAll(() => {
     GIT_CONFIG_GLOBAL: emptyConfig,
   };
 
-  for (const [args, input] of [
-    [["init", "--quiet"]],
-    // Windows rejects some of the names by default. No working tree holds them here.
-    [["-c", "core.protectNTFS=false", "fast-import", "--quiet"], fastImportStream()],
-  ]) {
-    const result = spawnSync("git", args, { cwd: repo, env, input, encoding: "utf8" });
-    if (result.status !== 0) throw new Error(result.stderr || String(result.error));
-  }
+  setupGit(repo, ["init", "--quiet"]);
+  const [before, after] = createSubmodule();
+  // Windows rejects some of the names by default. No working tree holds them here.
+  setupGit(
+    repo,
+    ["-c", "core.protectNTFS=false", "fast-import", "--quiet"],
+    fastImportStream({ ...BASE_FILES }, BRANCHES, {
+      base: gitlink("vendor/lib", before),
+      submodule: gitlink("vendor/lib", after),
+      ignored: gitlink("vendor/lib.rs", after),
+    }),
+  );
+  writeFileSync(
+    path.join(repo, ".gitmodules"),
+    `[submodule "lib"]\n\tpath = vendor/lib\n\turl = ./lib\n` +
+      `[submodule "ignored"]\n\tpath = vendor/lib.rs\n\turl = ./ignored\n\tignore = all\n`,
+  );
   mkdirSync(path.join(repo, "sub"));
 });
 
@@ -183,8 +259,8 @@ afterAll(() => {
 
 describe("secret scan on a real Git diff", () => {
   it("finds a secret that user settings, attributes, or binary content would hide", () => {
-    // Req: the scan is independent of the diff configuration; no other test runs hostile settings,
-    // and each setting here hides at least one of these files from a plain `git diff`.
+    // Req: these diff settings and attributes must not hide an added line; no other test runs them
+    // together with binary content.
     const attributes = path.join(root, "attributes");
     writeFileSync(attributes, "textconv.txt diff=hostile\nattribute.dat -diff\n");
 
@@ -198,7 +274,6 @@ describe("secret scan on a real Git diff", () => {
         "diff.hostile.textconv": "true",
         "diff.renames": "copies",
         "diff.relative": "true",
-        "diff.submodule": "log",
       },
       extraEnv: { GIT_EXTERNAL_DIFF: "true" },
     });
@@ -216,11 +291,12 @@ describe("secret scan on a real Git diff", () => {
   it("names the file and line of each match, read by hunk structure, and prints no value", () => {
     // Req: a match is located without its value, and added content that looks like a diff header
     // is still scanned; covers line numbers across hunks, context lines, and missing newlines.
-    const { code, errors, output } = enforce("locations", {
+    const { code, errors, leaked } = enforce("locations", {
       config: { "diff.suppressBlankEmpty": "true", "diff.interHunkContext": "9" },
       extraEnv: { GIT_DIFF_OPTS: "--unified=3" },
     });
 
+    expect(leaked).toBe(false);
     expect(code).toBe(1);
     expect(errors).toEqual([
       SECRET_HEADING,
@@ -229,7 +305,6 @@ describe("secret scan on a real Git diff", () => {
       "  headers.txt:5",
       "  headers.txt:6",
     ]);
-    expect(output).not.toContain(VALUE);
   });
 
   it("names a file correctly under prefix and path quoting settings", () => {
@@ -252,6 +327,50 @@ describe("secret scan on a real Git diff", () => {
       '  "tab\\there.txt":1',
       "  é.txt:1",
     ]);
+  });
+
+  it("picks the added lines of the default diff algorithm and indent heuristic", () => {
+    // Req: diff.algorithm, diff.<driver>.algorithm, and diff.indentHeuristic must not change which
+    // lines count as added; these inputs give another result under each setting.
+    const attributes = path.join(root, "driver-attributes");
+    writeFileSync(attributes, "driver.txt diff=slow\n");
+
+    const { errors } = enforce("algorithm", {
+      config: {
+        "core.attributesFile": attributes,
+        "diff.algorithm": "histogram",
+        "diff.slow.algorithm": "patience",
+        "diff.indentHeuristic": "false",
+      },
+    });
+
+    expect(errors).toEqual([
+      SECRET_HEADING,
+      "  algorithm.txt:2",
+      "  driver.txt:2",
+      "  indent.txt:1",
+      "  indent.txt:3",
+      "  indent.txt:5",
+    ]);
+  });
+
+  it("passes unchanged secret lines of renamed files under a low rename limit", () => {
+    // Req: diff.renameLimit must not turn an edited rename into a file of added lines.
+    expect(enforce("renamed", { config: { "diff.renameLimit": "1" } }).errors).toEqual([]);
+  });
+
+  it("reads the files of a submodule when the user asks for an inline or a log diff", () => {
+    // Req: a secret in a checked-out submodule blocks under diff.submodule=diff, and the
+    // `Submodule` lines of both formats do not disturb the files around them.
+    const read = (format) => enforce("submodule", { config: { "diff.submodule": format } });
+
+    expect(read("diff").errors).toEqual([
+      SECRET_HEADING,
+      "  a.txt:1",
+      "  vendor/lib/inner.txt:6",
+      "  z.txt:1",
+    ]);
+    expect(read("log").errors).toEqual([SECRET_HEADING, "  a.txt:1", "  z.txt:1"]);
   });
 
   it("passes a line that carries the noscan marker", () => {
@@ -286,23 +405,19 @@ describe("changed files of a real Git diff", () => {
     expect(output).toContain("é.ts:1 - undocumented");
   });
 
-  it("returns a leading space and non-ASCII characters unchanged", () => {
+  it("returns every path unchanged, also from a subdirectory with diff.relative", () => {
     // Req: each path reaches the checks exactly as Git stores it.
-    expect(getChangedFiles("@{upstream}", gitRun("sources"))).toEqual([
-      " lead.txt",
-      "é.rs",
-      "é.ts",
-    ]);
+    const run = gitRun("sources", { cwd: "sub", config: { "diff.relative": "true" } });
+
+    expect(getChangedFiles("@{upstream}", run)).toEqual([" lead.txt", "é.rs", "é.ts"]);
   });
 
-  it("lists every path under settings that hide paths", () => {
-    // Req: `diff.ignoreSubmodules` and `diff.relative` must not remove a path from the changed files.
-    const run = gitRun("gitlink", {
-      cwd: "sub",
-      config: { "diff.ignoreSubmodules": "all", "diff.relative": "true" },
-    });
+  it("skips a submodule that .gitmodules tells Git to ignore", () => {
+    // Req: an ignored submodule with a source extension must not reach the file checks.
+    const { code, run } = enforce("ignored");
 
-    expect(getChangedFiles("@{upstream}", run)).toEqual(["vendor/.env"]);
+    expect(run.mock.calls.map(([command]) => command)).not.toContain("rustfmt");
+    expect(code).toBe(0);
   });
 
   it("blocks the push when real Git cannot read the diff", () => {
