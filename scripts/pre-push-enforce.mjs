@@ -48,9 +48,11 @@ const NOSCAN_RE = /\bnoscan\b/i;
 const HUNK_RE = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 /**
- * Flags that override the diff settings and attributes that can hide an added line, change a file
- * name, or change which lines count as added. `--text` reads a binary file as text. The other values
- * are Git defaults. The Git submodule settings are not overridden.
+ * Flags of the patch read, which override the diff settings and attributes that can hide an added
+ * line, change a file name, or change which lines count as added. The Git submodule settings still
+ * apply. `--find-renames`, `-l1000`, `--diff-algorithm=myers`, `--indent-heuristic`, `--no-color`,
+ * and the prefixes pin what Git does by default for piped output. `--unified=0`, `--text`,
+ * `--no-ext-diff`, and `--no-textconv` differ from the default on purpose.
  */
 const PATCH_FLAGS = [
   "--unified=0",

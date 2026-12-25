@@ -18,7 +18,8 @@ const ICONS_DIR = path.join(
 
 // Assembled at run time, so that no source line matches the secret scan.
 const KEY = ["tok", "en"].join("");
-const VALUE = ["synthetic", "value"].join("-");
+// No part of the value occurs in this source, so a search of the test output for a part is exact.
+const VALUE = Array.from("ABCDEF", (letter) => `q${letter}z`).join("");
 const ASSIGN = `${KEY}=${VALUE}`;
 
 const text = (...lines) => `${lines.join("\n")}\n`;
@@ -95,6 +96,16 @@ const BRANCHES = {
   },
 };
 
+const SECRET_HEADING = "Potential secrets detected in added lines:";
+/** The file names that the hook can report, in the form that it prints. */
+const FIXTURE_PATHS = new Set([
+  ...Object.values(BRANCHES).flatMap(Object.keys),
+  '"quo\\"te.txt"',
+  '"tab\\there.txt"',
+  "vendor/lib.rs",
+  "vendor/lib/inner.txt",
+]);
+
 let root;
 let repo;
 let env;
@@ -142,7 +153,8 @@ function fastImportStream(base, branches, links = {}) {
 /** Runs one Git command of the setup and returns its output. */
 function setupGit(cwd, args, input) {
   const result = spawnSync("git", args, { cwd, env, input, encoding: "utf8" });
-  if (result.status !== 0) throw new Error(result.stderr || String(result.error));
+  // Git can quote its input in an error, so the message does not hold it.
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.status}`);
   return result.stdout;
 }
 
@@ -199,25 +211,59 @@ function gitRun(branch, { config = {}, extraEnv = {}, cwd = "" } = {}) {
 }
 
 /**
- * Runs the hook on one branch. The secret value is replaced in the printed errors, so that a
- * failed assertion cannot show it. `leaked` states whether the hook printed it.
+ * Runs the hook on one branch and captures its output channels. No raw output leaves this function,
+ * so that a failed assertion cannot show a secret value or a part of one. `exact` states that the
+ * output is the heading and the lines of `locations`, and nothing else. `has` states whether the
+ * output holds a text. `checked` holds the fixture files that reached rustfmt.
  */
 function enforce(branch, options) {
-  const printed = [];
+  const output = [];
+  const capture = (...parts) => {
+    output.push(parts.join(" "));
+    return true;
+  };
   const run = gitRun(branch, options);
-  const code = runEnforce({
-    run,
-    log: vi.fn(),
-    error: (message) => printed.push(message),
-    readFile: (file) =>
-      file === ".gitignore" ? ".env\n.env.*\n" : String(BRANCHES[branch]?.[file] ?? ""),
-  });
-  const errors = printed.map((message) => message.replaceAll(VALUE, "<value>"));
-  const leaked = printed.some((message) => message.includes(VALUE));
-  return { code, errors, leaked, output: errors.join("\n"), run };
-}
+  const spies = [
+    ...Object.keys(console)
+      .filter((name) => typeof console[name] === "function")
+      .map((name) => vi.spyOn(console, name).mockImplementation(capture)),
+    ...[process.stdout, process.stderr].map((stream) =>
+      vi.spyOn(stream, "write").mockImplementation((chunk) => capture(chunk)),
+    ),
+  ];
+  let code;
+  try {
+    code = runEnforce({
+      run,
+      log: capture,
+      error: capture,
+      readFile: (file) =>
+        file === ".gitignore" ? ".env\n.env.*\n" : String(BRANCHES[branch]?.[file] ?? ""),
+    });
+  } catch {
+    // The cause can quote the diff, so it is not passed on.
+    throw new Error("runEnforce threw");
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
 
-const SECRET_HEADING = "Potential secrets detected in added lines:";
+  const locations = output.flatMap((entry) => {
+    const [, file, line] = /^ {2}(.*?):(\d+)/.exec(entry) ?? [];
+    return FIXTURE_PATHS.has(file) ? [`${file}:${line}`] : [];
+  });
+  const expected = locations.length ? [SECRET_HEADING, ...locations.map((at) => `  ${at}`)] : [];
+  const checked = run.mock.calls
+    .filter(([command]) => command === "rustfmt")
+    .flatMap(([, args]) => args.filter((arg) => FIXTURE_PATHS.has(arg)));
+
+  return {
+    code,
+    locations,
+    exact: output.join("\n") === expected.join("\n"),
+    has: (part) => output.join("\n").includes(part),
+    checked,
+  };
+}
 
 beforeAll(() => {
   root = mkdtempSync(path.join(os.tmpdir(), "pre-push-diff-"));
@@ -264,7 +310,7 @@ describe("secret scan on a real Git diff", () => {
     const attributes = path.join(root, "attributes");
     writeFileSync(attributes, "textconv.txt diff=hostile\nattribute.dat -diff\n");
 
-    const { code, errors } = enforce("hidden", {
+    const { code, locations, exact } = enforce("hidden", {
       cwd: "sub",
       config: {
         "color.diff": "always",
@@ -278,38 +324,27 @@ describe("secret scan on a real Git diff", () => {
       extraEnv: { GIT_EXTERNAL_DIFF: "true" },
     });
 
+    expect(exact).toBe(true);
     expect(code).toBe(1);
-    expect(errors).toEqual([
-      SECRET_HEADING,
-      "  attribute.dat:2",
-      "  binary.bin:2",
-      "  copy.txt:13",
-      "  textconv.txt:1",
-    ]);
+    expect(locations).toEqual(["attribute.dat:2", "binary.bin:2", "copy.txt:13", "textconv.txt:1"]);
   });
 
-  it("names the file and line of each match, read by hunk structure, and prints no value", () => {
+  it("names the file and line of each match, read by hunk structure, and prints nothing else", () => {
     // Req: a match is located without its value, and added content that looks like a diff header
     // is still scanned; covers line numbers across hunks, context lines, and missing newlines.
-    const { code, errors, leaked } = enforce("locations", {
+    const { code, locations, exact } = enforce("locations", {
       config: { "diff.suppressBlankEmpty": "true", "diff.interHunkContext": "9" },
       extraEnv: { GIT_DIFF_OPTS: "--unified=3" },
     });
 
-    expect(leaked).toBe(false);
+    expect(exact).toBe(true);
     expect(code).toBe(1);
-    expect(errors).toEqual([
-      SECRET_HEADING,
-      "  app.txt:3",
-      "  app.txt:8",
-      "  headers.txt:5",
-      "  headers.txt:6",
-    ]);
+    expect(locations).toEqual(["app.txt:3", "app.txt:8", "headers.txt:5", "headers.txt:6"]);
   });
 
   it("names a file correctly under prefix and path quoting settings", () => {
     // Req: the reported file name does not depend on the user configuration and stays unambiguous.
-    const { errors } = enforce("names", {
+    const { locations, exact } = enforce("names", {
       config: {
         "core.quotePath": "true",
         "diff.noprefix": "true",
@@ -319,13 +354,13 @@ describe("secret scan on a real Git diff", () => {
       },
     });
 
-    expect(errors).toEqual([
-      SECRET_HEADING,
-      "   lead.txt:1",
-      '  "quo\\"te.txt":1',
-      "  sp ace.txt:1",
-      '  "tab\\there.txt":1',
-      "  é.txt:1",
+    expect(exact).toBe(true);
+    expect(locations).toEqual([
+      " lead.txt:1",
+      '"quo\\"te.txt":1',
+      "sp ace.txt:1",
+      '"tab\\there.txt":1',
+      "é.txt:1",
     ]);
   });
 
@@ -335,7 +370,7 @@ describe("secret scan on a real Git diff", () => {
     const attributes = path.join(root, "driver-attributes");
     writeFileSync(attributes, "driver.txt diff=slow\n");
 
-    const { errors } = enforce("algorithm", {
+    const { locations, exact } = enforce("algorithm", {
       config: {
         "core.attributesFile": attributes,
         "diff.algorithm": "histogram",
@@ -344,19 +379,22 @@ describe("secret scan on a real Git diff", () => {
       },
     });
 
-    expect(errors).toEqual([
-      SECRET_HEADING,
-      "  algorithm.txt:2",
-      "  driver.txt:2",
-      "  indent.txt:1",
-      "  indent.txt:3",
-      "  indent.txt:5",
+    expect(exact).toBe(true);
+    expect(locations).toEqual([
+      "algorithm.txt:2",
+      "driver.txt:2",
+      "indent.txt:1",
+      "indent.txt:3",
+      "indent.txt:5",
     ]);
   });
 
   it("passes unchanged secret lines of renamed files under a low rename limit", () => {
     // Req: diff.renameLimit must not turn an edited rename into a file of added lines.
-    expect(enforce("renamed", { config: { "diff.renameLimit": "1" } }).errors).toEqual([]);
+    const { locations, exact } = enforce("renamed", { config: { "diff.renameLimit": "1" } });
+
+    expect(exact).toBe(true);
+    expect(locations).toEqual([]);
   });
 
   it("reads the files of a submodule when the user asks for an inline or a log diff", () => {
@@ -364,13 +402,12 @@ describe("secret scan on a real Git diff", () => {
     // `Submodule` lines of both formats do not disturb the files around them.
     const read = (format) => enforce("submodule", { config: { "diff.submodule": format } });
 
-    expect(read("diff").errors).toEqual([
-      SECRET_HEADING,
-      "  a.txt:1",
-      "  vendor/lib/inner.txt:6",
-      "  z.txt:1",
-    ]);
-    expect(read("log").errors).toEqual([SECRET_HEADING, "  a.txt:1", "  z.txt:1"]);
+    const inline = read("diff");
+    const log = read("log");
+
+    expect([inline.exact, log.exact]).toEqual([true, true]);
+    expect(inline.locations).toEqual(["a.txt:1", "vendor/lib/inner.txt:6", "z.txt:1"]);
+    expect(log.locations).toEqual(["a.txt:1", "z.txt:1"]);
   });
 
   it("passes a line that carries the noscan marker", () => {
@@ -380,29 +417,28 @@ describe("secret scan on a real Git diff", () => {
 
   it("passes a push that adds the current icon files", () => {
     // Req: scanning binary files as text gives no false positive on the committed binaries.
-    expect(enforce("icons").errors).toEqual([]);
+    const { locations, exact } = enforce("icons");
+
+    expect(exact).toBe(true);
+    expect(locations).toEqual([]);
   });
 });
 
 describe("changed files of a real Git diff", () => {
   it("blocks a .env file in a directory with a non-ASCII name", () => {
     // Req: Git path quoting must not hide a forbidden path.
-    const { code, output } = enforce("dotenv");
+    const { code, has } = enforce("dotenv");
 
     expect(code).toBe(1);
-    expect(output).toContain("dé/.env");
+    expect(has("Forbidden paths staged for commit: dé/.env")).toBe(true);
   });
 
   it("passes non-ASCII Rust and JS/TS files to their checks", () => {
     // Req: the changed-file checks match a file with a non-ASCII name.
-    const { output, run } = enforce("sources");
+    const { checked, has } = enforce("sources");
 
-    expect(run).toHaveBeenCalledWith(
-      "rustfmt",
-      expect.arrayContaining(["é.rs"]),
-      expect.anything(),
-    );
-    expect(output).toContain("é.ts:1 - undocumented");
+    expect(checked).toEqual(["é.rs"]);
+    expect(has("é.ts:1 - undocumented")).toBe(true);
   });
 
   it("returns every path unchanged, also from a subdirectory with diff.relative", () => {
@@ -414,17 +450,17 @@ describe("changed files of a real Git diff", () => {
 
   it("skips a submodule that .gitmodules tells Git to ignore", () => {
     // Req: an ignored submodule with a source extension must not reach the file checks.
-    const { code, run } = enforce("ignored");
+    const { code, checked } = enforce("ignored");
 
-    expect(run.mock.calls.map(([command]) => command)).not.toContain("rustfmt");
+    expect(checked).toEqual([]);
     expect(code).toBe(0);
   });
 
   it("blocks the push when real Git cannot read the diff", () => {
     // Req: a diff that Git rejects fails closed; the fake-run cases do not exercise real arguments.
-    const { code, output } = enforce("missing-branch");
+    const { code, has } = enforce("missing-branch");
 
     expect(code).toBe(1);
-    expect(output).toContain("git diff failed");
+    expect(has("git diff failed")).toBe(true);
   });
 });

@@ -64,8 +64,9 @@ Steps run in this order, and the first failed step stops the hook:
 3. **Secret heuristic**: flags likely credentials in the added lines of the diff. It prints the file
    and line of each match, not the matched text. To suppress a false positive, put the word `noscan`
    on the line. It reads a binary file as text. It overrides the Git diff
-   settings and attributes that can hide an added line, such as `color.diff` or `diff.external`. See
-   the accepted limits.
+   settings and attributes that can hide an added line, such as `color.diff` or `diff.external`. It uses
+   the default rename detection of Git under every configuration, so an unchanged line of a file that
+   Git detects as renamed does not count as added. See the accepted limits.
 4. **Broad suppression scan**: rejects wide lint suppressions in the changed JS/TS/framework and Rust
    files, read from the working tree. In JS/TS, use a `//` comment with `eslint-disable-next-line`,
    `eslint-disable-line`, or the `oxlint` form, and name the rule. A block comment is rejected. In
