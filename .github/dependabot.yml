@@ -19,18 +19,15 @@ updates:
     directory: /
     schedule:
       interval: daily
-    groups:
-      vite-plus:
-        patterns:
-          - vite-plus
-          - vite
-          - "@voidzero-dev/vite-plus-*"
-          - vitest
-          - "@vitest/*"
-          - oxlint
-      ox-tooling:
-        patterns:
-          - oxfmt
+    # These versions follow the `vite-plus` release, so a `vite-plus` pull request
+    # moves them by hand. See "Updating Vite+" in BUILDING.md.
+    ignore:
+      - dependency-name: vite
+      - dependency-name: "@voidzero-dev/vite-plus-*"
+      - dependency-name: vitest
+      - dependency-name: "@vitest/*"
+      - dependency-name: oxlint
+      - dependency-name: oxfmt
     open-pull-requests-limit: 10
     rebase-strategy: auto
 

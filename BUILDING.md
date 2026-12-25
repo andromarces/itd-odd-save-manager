@@ -123,6 +123,21 @@ The frontend toolchain runs through [Vite+](https://viteplus.dev/guide/) (`vp`),
 | `pnpm run lint`          | `oxlint --config .oxlintrc.json --report-unused-disable-directives-severity=error` |
 | `pnpm run format:oxfmt`  | `node ./scripts/run-oxfmt-tracked.mjs`                                             |
 
+## Updating Vite+
+
+`vite-plus` requires exact versions of `vitest`, `oxlint`, `oxfmt`, and its `vite` core package. `scripts/check-vite-plus-alignment.mjs` compares the committed files with the locked `vite-plus` release. CI runs it on every pull request, Dependabot included.
+
+Dependabot updates only `vite-plus`. Its pull request fails the check until the other versions are aligned by hand on the pull request branch:
+
+1. Set the new version in both places in `pnpm-workspace.yaml`: the `vite-plus` catalog entry and the `vite: npm:@voidzero-dev/vite-plus-core@<version>` alias.
+2. Run `pnpm install`.
+3. Run `node scripts/check-vite-plus-alignment.mjs`. It prints each version to set.
+4. Set those versions in `pnpm-workspace.yaml` (`vitest`, `@vitest/coverage-v8`) and in `package.json` (`oxlint`, `oxfmt`). Use exact versions.
+5. Run `pnpm install`, then the check again, until it passes.
+6. Verify: `pnpm peers check`, `pnpm run format:oxfmt:check`, `pnpm run lint`, `pnpm run test:run`, `pnpm run build`.
+
+A security alert on one of the coupled packages is fixed the same way, through a `vite-plus` release that requires the patched version.
+
 ## Migrating an Existing Clone
 
 Run these steps in a clone that used the previous Husky hooks:
