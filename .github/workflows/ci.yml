@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Runs on Dependabot pull requests also, and needs no dependency install.
+  # Needs no dependency install.
   dependency-alignment:
     name: dependency-alignment
     runs-on: ubuntu-latest
@@ -27,7 +27,6 @@ jobs:
 
   rust-tests:
     name: rust-tests (${{ matrix.platform }})
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -75,7 +74,6 @@ jobs:
 
   frontend-build:
     name: frontend-build
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7
