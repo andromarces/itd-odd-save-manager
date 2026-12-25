@@ -77,6 +77,9 @@ let root;
 let repo;
 let env;
 
+// Git has no in-process API. One repository is built once, and each case only reads diffs from it,
+// because each case needs its own branch or settings.
+
 /** Builds the `git fast-import` input, which needs no working tree for any file name. */
 function fastImportStream() {
   const chunks = [];
