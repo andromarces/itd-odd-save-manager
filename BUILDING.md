@@ -127,7 +127,7 @@ The frontend toolchain runs through [Vite+](https://viteplus.dev/guide/) (`vp`),
 
 `vite-plus` requires exact versions of `vitest`, `oxlint`, `oxfmt`, and its `vite` core package. `scripts/check-vite-plus-alignment.mjs` compares the committed files with the locked `vite-plus` release. CI runs it on every pull request, Dependabot included.
 
-Dependabot updates only `vite-plus`. Its pull request fails the check until the other versions are aligned by hand on the pull request branch:
+Scheduled Dependabot version updates skip the coupled packages, so a `vite-plus` pull request fails the check until they are aligned by hand on its branch. A security update can still open a standalone pull request for a coupled package, and the check rejects a drifted one until the versions are aligned. To align after a `vite-plus` update:
 
 1. Set the new version in both places in `pnpm-workspace.yaml`: the `vite-plus` catalog entry and the `vite: npm:@voidzero-dev/vite-plus-core@<version>` alias.
 2. Run `pnpm install`.

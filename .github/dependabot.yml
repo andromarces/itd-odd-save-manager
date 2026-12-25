@@ -19,8 +19,8 @@ updates:
     directory: /
     schedule:
       interval: daily
-    # These versions follow the `vite-plus` release, so a `vite-plus` pull request
-    # moves them by hand. See "Updating Vite+" in BUILDING.md.
+    # These versions follow the `vite-plus` release, so scheduled version updates
+    # skip them. A security update can still open one. See BUILDING.md, "Updating Vite+".
     ignore:
       - dependency-name: vite
       - dependency-name: "@voidzero-dev/vite-plus-*"
