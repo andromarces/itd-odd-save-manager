@@ -5,7 +5,10 @@ use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::{async_runtime, AppHandle, Manager, Runtime};
 
 // Store tray icon to prevent it from being dropped
-pub struct TrayState<R: Runtime>(pub tauri::tray::TrayIcon<R>);
+pub struct TrayState<R: Runtime>(
+    #[expect(dead_code, reason = "held so that the tray icon stays alive")]
+    pub  tauri::tray::TrayIcon<R>,
+);
 
 /// Determines whether a tray icon event should show and focus the main window.
 fn should_show_main_window_from_tray_event(event: &TrayIconEvent) -> bool {
