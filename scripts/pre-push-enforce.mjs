@@ -44,6 +44,28 @@ const SECRET_PATTERNS = [
 
 const NOSCAN_RE = /\bnoscan\b/i;
 
+/** Unified diff hunk header. Captures the old line count, new start line, and new line count. */
+const HUNK_RE = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+/**
+ * Flags that stop user configuration and attributes from hiding or rewriting patch content.
+ * `--text` also reads a binary file as text.
+ */
+const PATCH_FLAGS = [
+  "--unified=0",
+  "--text",
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--find-renames",
+  "--submodule=short",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+];
+
+/** Flags that stop user configuration from removing or shortening a path in either diff read. */
+const PATH_FLAGS = ["--no-relative", "--ignore-submodules=none"];
+
 /**
  * Detects a lint suppression directive inside a block comment on the same line.
  * Matches the opening delimiter followed by any non-closing content that contains the
@@ -166,7 +188,8 @@ export function resolveBase(run = spawnSync) {
 }
 
 /**
- * Runs `git diff` without an output limit and returns its stdout.
+ * Runs `git diff` without an output limit and returns its stdout. Git prints non-ASCII characters
+ * of a path literally.
  *
  * @param {string[]} args - Arguments after `diff`.
  * @param {(cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string, stderr?: string, signal?: string | null, error?: Error }} run - Spawn implementation.
@@ -174,7 +197,10 @@ export function resolveBase(run = spawnSync) {
  * @throws {Error} When the diff cannot be read in full. The message names the failure.
  */
 function readGitDiff(args, run) {
-  const result = run(GIT_COMMAND, ["diff", ...args], { encoding: "utf8", maxBuffer: Infinity });
+  const result = run(GIT_COMMAND, ["-c", "core.quotePath=false", "diff", ...PATH_FLAGS, ...args], {
+    encoding: "utf8",
+    maxBuffer: Infinity,
+  });
 
   if (result.error || result.status !== 0) {
     const reason =
@@ -193,26 +219,68 @@ function readGitDiff(args, run) {
  *
  * @param {string} base - Diff base ref or SHA.
  * @param {(cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string }} [run] - Spawn implementation.
- * @returns {string[]} Changed file paths.
+ * @returns {string[]} Changed file paths, exactly as Git stores them.
  */
 export function getChangedFiles(base, run = spawnSync) {
-  return readGitDiff(["--name-only", "--diff-filter=d", `${base}...HEAD`], run)
-    .trim()
-    .split("\n")
+  return readGitDiff(["--name-only", "-z", "--diff-filter=d", `${base}...HEAD`], run)
+    .split("\0")
     .filter(Boolean);
 }
 
 /**
- * Returns lines added in the diff between base and HEAD, excluding diff headers.
+ * Reads the file name of a `+++` header. Git ends a name that holds a space with a tab, and quotes
+ * a name that holds a control character, a quote, or a backslash. A quoted name stays quoted.
+ *
+ * @param {string} header - Header text after `+++ `.
+ * @returns {string} File name without the destination prefix.
+ */
+function readHeaderName(header) {
+  return header.replace(/\t$/, "").replace(/^("?)b\//, "$1");
+}
+
+/**
+ * Returns lines added in the diff between base and HEAD. The hunk line counts separate content
+ * from headers, so content that looks like a header is returned as content.
  *
  * @param {string} base - Diff base ref or SHA.
  * @param {(cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string }} [run] - Spawn implementation.
- * @returns {string[]} Added lines (prefixed with "+").
+ * @returns {{ file: string, line: number, text: string }[]} Added lines. `line` is the line number
+ *   in HEAD, and `text` has no `+` marker.
  */
 export function getAddedLines(base, run = spawnSync) {
-  return readGitDiff([`${base}...HEAD`, "--unified=0"], run)
-    .split("\n")
-    .filter((line) => line.startsWith("+") && !line.startsWith("+++"));
+  const added = [];
+  let file = "";
+  let line = 0;
+  let oldLeft = 0;
+  let newLeft = 0;
+
+  // Split on "\n" only: "\r" and NUL are part of a line.
+  for (const row of readGitDiff([...PATCH_FLAGS, `${base}...HEAD`], run).split("\n")) {
+    if (oldLeft > 0 || newLeft > 0) {
+      if (row.startsWith("+")) {
+        added.push({ file, line: line++, text: row.slice(1) });
+        newLeft--;
+      } else if (row.startsWith("-")) {
+        oldLeft--;
+      } else if (!row.startsWith("\\")) {
+        // A context line, which is empty under `diff.suppressBlankEmpty`.
+        line++;
+        oldLeft--;
+        newLeft--;
+      }
+    } else if (row.startsWith("+++ ")) {
+      file = readHeaderName(row.slice(4));
+    } else {
+      const hunk = HUNK_RE.exec(row);
+      if (hunk) {
+        oldLeft = Number(hunk[1] ?? 1);
+        line = Number(hunk[2]);
+        newLeft = Number(hunk[3] ?? 1);
+      }
+    }
+  }
+
+  return added;
 }
 
 /**
@@ -275,9 +343,9 @@ export function checkGitignoreSanity(readFile = defaultReadFile) {
 }
 
 /**
- * Returns whether an added diff line contains a recognizable secret pattern.
+ * Returns whether an added line contains a recognizable secret pattern.
  *
- * @param {string} line - A single added line from a unified diff.
+ * @param {string} line - Content of a single added line.
  * @returns {boolean} True when the line matches a known credential pattern.
  */
 export function hasSecretPattern(line) {
@@ -285,13 +353,13 @@ export function hasSecretPattern(line) {
 }
 
 /**
- * Returns whether an added diff line carries a noscan suppression marker.
+ * Returns whether an added line carries a noscan suppression marker.
  *
  * Lines marked with the word "noscan" (case-insensitive, as a whole word) are
  * excluded from secret-pattern scanning. Use this for test fixtures or other
  * lines that intentionally contain credential-shaped strings.
  *
- * @param {string} line - A single added line from a unified diff.
+ * @param {string} line - Content of a single added line.
  * @returns {boolean} True when the line should be excluded from secret scanning.
  */
 export function isSuppressed(line) {
@@ -590,10 +658,11 @@ export function runEnforce({
   // Step 3: Secrets heuristic on added lines
   const addedLines = readDiff(getAddedLines);
   if (addedLines === null) return 1;
-  const secretLines = addedLines.filter((line) => hasSecretPattern(line) && !isSuppressed(line));
-  if (secretLines.length > 0) {
+  const secrets = addedLines.filter(({ text }) => hasSecretPattern(text) && !isSuppressed(text));
+  if (secrets.length > 0) {
+    // The location only: the line holds the secret, and push output is logged.
     error("Potential secrets detected in added lines:");
-    for (const line of secretLines) error(`  ${line}`);
+    for (const { file, line } of secrets) error(`  ${file}:${line}`);
     return 1;
   }
 

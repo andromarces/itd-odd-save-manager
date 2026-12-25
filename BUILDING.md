@@ -61,8 +61,10 @@ Steps run in this order, and the first failed step stops the hook:
 1. **Forbidden paths**: rejects `.env` and `.env.*` files among the changed files.
 2. **Gitignore sanity**: requires the `.env` entries in the working-tree `.gitignore`, also when the
    diff is empty.
-3. **Secret heuristic**: flags likely credentials in the added lines of the diff. To suppress a false
-   positive, put the word `noscan` on the line.
+3. **Secret heuristic**: flags likely credentials in the added lines of the diff. It prints the file
+   and line of each match, not the matched text. To suppress a false positive, put the word `noscan`
+   on the line. It reads a binary file as text, and the Git diff settings, such as `color.diff` or
+   `diff.external`, do not change what it reads.
 4. **Broad suppression scan**: rejects wide lint suppressions in the changed JS/TS/framework and Rust
    files, read from the working tree. In JS/TS, use a `//` comment with `eslint-disable-next-line`,
    `eslint-disable-line`, or the `oxlint` form, and name the rule. A block comment is rejected. In
@@ -82,6 +84,9 @@ Accepted limits:
 
 - An `oxfmt` or `oxlint` error in an unchanged, uncommitted, or untracked non-ignored file blocks
   the push.
+- The secret heuristic does not match the content of a UTF-16 file.
+- A false positive of the secret heuristic in a binary file can be suppressed only when the file can
+  hold `noscan` on the same line as the match.
 - The hook also runs on a branch deletion.
 - An error that exists only on a branch that is not checked out passes the hook.
 
