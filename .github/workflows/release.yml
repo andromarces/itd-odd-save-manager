@@ -95,20 +95,27 @@ jobs:
           New-Item -ItemType Directory -Force -Path artifacts
           $version = "${{ github.ref_name }}" -replace 'v',''
 
-          $installer = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          # SilentlyContinue: an absent bundle directory reaches the throw that names the artifact.
+          $installer = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($installer) {
             Copy-Item $installer.FullName -Destination "artifacts/$($installer.Name)"
+          } else {
+            throw "Missing NSIS installer: src-tauri/target/release/bundle/nsis/*.exe"
           }
 
-          $msi = Get-ChildItem -Path "src-tauri/target/release/bundle/msi/*.msi" | Select-Object -First 1
+          $msi = Get-ChildItem -Path "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($msi) {
             Copy-Item $msi.FullName -Destination "artifacts/$($msi.Name)"
+          } else {
+            throw "Missing MSI installer: src-tauri/target/release/bundle/msi/*.msi"
           }
 
           $exe = "src-tauri/target/release/ITD ODD Save Manager.exe"
           if (Test-Path $exe) {
             $zipName = "ITD-ODD-Save-Manager_${version}_portable_x64.zip"
             Compress-Archive -Path $exe -DestinationPath "artifacts/$zipName"
+          } else {
+            throw "Missing portable executable: $exe"
           }
 
           # Normalize filenames: Replace spaces with hyphens
@@ -133,6 +140,7 @@ jobs:
             $hash = Get-FileHash $file.Name -Algorithm SHA256
             "$($hash.Hash)  $($file.Name)" | Out-File -FilePath SHA256SUMS.txt -Append -Encoding ascii
           }
+          Get-ChildItem -Name
 
       - name: Create Release
         uses: softprops/action-gh-release@v3
