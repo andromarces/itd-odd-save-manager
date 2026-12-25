@@ -62,7 +62,7 @@ describe("getChangedFiles", () => {
   });
 
   it("returns an empty array when no files changed", () => {
-    // Req: empty diff produces no files and skips all file-level checks.
+    // Req: empty diff produces no files for the checks on changed files.
     const run = vi.fn(() => ({ status: 0, stdout: "" }));
     expect(getChangedFiles("@{upstream}", run)).toEqual([]);
   });
@@ -406,7 +406,7 @@ describe("runEnforce", () => {
   const REPO_WIDE_CHECKS = ["pnpm run format:oxfmt:check", "pnpm run lint"];
 
   it.each(REPO_WIDE_CHECKS)("blocks a push with no changed files when `%s` fails", (failing) => {
-    // Req: format and lint cover the whole checkout, including unchanged files.
+    // Req: the oxfmt and lint checks cover the whole checkout, including unchanged files.
     const run = fakeRun({ failing });
 
     expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile: soundGitignore })).toBe(1);

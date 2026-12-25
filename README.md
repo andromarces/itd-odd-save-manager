@@ -76,7 +76,7 @@ Windows only.
 
 1. Clone the repository.
 2. Run `pnpm install --frozen-lockfile` to install dependencies from `pnpm-lock.yaml` and configure git hooks. The `virtualStoreType: global` setting in `pnpm-workspace.yaml` keeps one shared copy of each dependency in the pnpm store.
-   - This project uses a `pre-commit` hook (format-only) and a `pre-push` hook (fail-fast: `oxfmt` and `oxlint` checks on the whole checkout; Rust and policy checks scoped by the diff from the resolved base to the checked-out `HEAD`, not by the pushed refs). See [BUILDING.md](BUILDING.md) for details, including the steps to migrate an existing clone from the previous Husky hooks.
+   - This project uses a `pre-commit` hook (format-only) and a `pre-push` hook (fail-fast format, lint, and policy checks). See [BUILDING.md](BUILDING.md) for details, including the steps to migrate an existing clone from the previous Husky hooks.
 
 ### Build
 

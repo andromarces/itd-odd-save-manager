@@ -100,7 +100,8 @@ function defaultReadFile(filePath) {
 }
 
 /**
- * Checks whether a preceding non-empty line is a documentation comment.
+ * Checks whether a comment precedes a declaration. Attribute and decorator lines are skipped.
+ * Rust needs a doc comment. For JS/TS, any comment counts.
  *
  * @param {string[]} lines - All lines of the file.
  * @param {number} index - Line index of the function declaration.
@@ -164,7 +165,7 @@ export function resolveBase(run = spawnSync) {
 }
 
 /**
- * Returns the files that the diff from base to HEAD adds or modifies. Deleted files are excluded.
+ * Returns the files in the diff from base to HEAD, deleted files excluded.
  *
  * @param {string} base - Diff base ref or SHA.
  * @param {(cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string }} [run] - Spawn implementation.
@@ -243,7 +244,7 @@ export function checkForbiddenPaths(files) {
 }
 
 /**
- * Verifies that .gitignore contains both .env and .env.* entries.
+ * Verifies that .gitignore has an .env entry and an .env.* or .env* entry.
  *
  * @param {(path: string) => string} [readFile] - Injectable file reader.
  * @returns {boolean} True when both required entries are present.
@@ -373,8 +374,8 @@ export function checkRustSuppressions(files, readFile = defaultReadFile) {
  * Scans changed JS/TS and Rust files for named functions or public Rust functions
  * that lack a preceding documentation comment.
  *
- * Intentionally narrow scope: named function declarations, exported const arrow
- * functions, and Rust pub fn declarations. Anonymous callbacks are excluded.
+ * Intentionally narrow scope: only the forms that NAMED_FUNCTION_RE, EXPORTED_ARROW_RE, and
+ * RUST_PUB_FN_RE match.
  *
  * @param {string[]} files - File paths to inspect.
  * @param {(path: string) => string} [readFile] - Injectable file reader.

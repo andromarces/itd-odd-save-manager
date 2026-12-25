@@ -39,77 +39,66 @@ Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) ho
 
 ### pre-commit
 
-Runs `vp staged` (the `staged` block in `vite.config.ts`) against staged files only:
+Runs `vp staged` (the `staged` block in `vite.config.ts`) on the staged files:
 
 - **All files** (`*`): formatted with `oxfmt --no-error-on-unmatched-pattern`. `oxfmt` selects the file types that it supports and skips the other files.
-- **Rust files** (`**/*.rs`): formatted with `rustfmt --edition 2021`.
+- **Rust files** (`**/*.rs`): formatted with `rustfmt --edition 2021`. `rustfmt` also formats the modules that those files declare.
 
 The hook does not lint.
 
 ### pre-push
 
-Runs `scripts/pre-push-enforce.mjs`. The diff base is `@{upstream}` when configured, otherwise
-the merge-base against `origin/main` or `origin/master`. The diff covers the commits from that
-base to the checked-out `HEAD`. The hook does not read the refs that are pushed.
+Runs `scripts/pre-push-enforce.mjs`. That script holds the exact patterns of each check.
 
-The scope of each step is:
+The diff base is `@{upstream}` when configured, otherwise the merge-base against `origin/main` or
+`origin/master`. The diff compares that base with the checked-out `HEAD`, not with the refs that
+are pushed. A changed file is a file in that diff that is not deleted. When no diff base resolves,
+only steps 5 and 7 run.
 
-- **Whole checkout** (steps 5 and 7): the `oxfmt` and `oxlint` checks.
-- **Changed files** (steps 1, 4, 6, and 8): the files that the diff adds or modifies. Deleted files
-  do not count. Steps 4, 6, and 8 read the working-tree copy of each file.
-- **Added lines** (step 3): the lines that the diff adds.
-- **Other** (steps 2 and 9): step 2 reads `.gitignore` on every run with a diff base. Step 9 checks
-  the `src-tauri/` crate when a `.rs` file changed.
+Steps run in this order, and the first failed step stops the hook:
 
-When no diff base resolves, only steps 5 and 7 run.
+1. **Forbidden paths**: rejects `.env` and `.env.*` files among the changed files.
+2. **Gitignore sanity**: requires the `.env` entries in the working-tree `.gitignore`, also when the
+   diff is empty.
+3. **Secret heuristic**: flags likely credentials in the added lines of the diff. To suppress a false
+   positive, put the word `noscan` on the line.
+4. **Broad suppression scan**: rejects wide lint suppressions in the changed JS/TS/framework and Rust
+   files, read from the working tree. In JS/TS, use a `//` comment with `eslint-disable-next-line`,
+   `eslint-disable-line`, or the `oxlint` form, and name the rule. A block comment is rejected. In
+   Rust, use `#[expect(<lint>, reason = "...")]` on the item.
+5. **oxfmt format check**: runs `pnpm run format:oxfmt:check` on the whole checkout.
+6. **Rust format check**: runs `rustfmt --check` on the changed `.rs` files and the modules that they
+   declare.
+7. **oxlint**: runs `pnpm run lint` on the whole checkout. A warning fails the step. To suppress a
+   false positive, use the JS/TS form in step 4.
+8. **Doc comment heuristic**: requires a comment before the function declarations that the script
+   matches, in the changed JS/TS/framework and Rust files. Class methods and private Rust functions
+   are manual review only.
+9. **Cargo clippy**: when a changed file is a `.rs` file, runs `cargo clippy` on the `src-tauri/`
+   crate with warnings as errors. To suppress a false positive, use the Rust form in step 4.
 
-Because the hook reads the checkout and not the pushed commits:
+Accepted limits:
 
 - An `oxfmt` or `oxlint` error in an unchanged, uncommitted, or untracked non-ignored file blocks
   the push.
-- The checks also run on a branch deletion.
-- An error that exists only on a branch that is not checked out passes the hook. CI runs the
-  format and lint checks for a pull request against `main`, but not the policy checks.
-
-Checks execute in fail-fast order. The first failure stops all subsequent checks:
-
-1. **Forbidden paths**: rejects `.env` and `.env.*` files.
-2. **Gitignore sanity**: verifies `.gitignore` contains both `.env` and `.env.*` (or `.env*`) entries.
-3. **Secret heuristic**: scans added diff lines for credential assignment patterns
-   (`password=`, `api_key=`, `private_key=`, `token=` / `secret=`, PEM private key headers). <!-- noscan -->
-   For the token and secret assignments, a value that is a function call or property access is
-   excluded. A line that contains the word `noscan` is excluded.
-4. **Broad suppression scan**: rejects `eslint-disable` and `oxlint-disable` comments in JS/TS/framework
-   files, except `-next-line` and `-line` comments that name a rule. In Rust files, rejects
-   `#![allow(...)]`, `#[allow(clippy::all)]`, and `#[allow(clippy::restriction)]`.
-5. **oxfmt format check**: runs `pnpm run format:oxfmt:check`, the script that CI runs.
-6. **Rust format check**: checks changed `.rs` files with `rustfmt --check --edition 2021`.
-   `rustfmt` also checks the modules that those files declare.
-7. **oxlint**: runs `pnpm run lint`, the script that CI runs, with `.oxlintrc.json`
-   (`no-debugger` enforced; jsdoc plugin loaded for future rule expansion). A warning fails the check (`--deny-warnings`). An unused disable directive is an error (`--report-unused-disable-directives-severity=error`).
-8. **Doc comment heuristic**: flags named JS/TS function declarations, exported const
-   arrow functions with a parenthesized parameter list, and Rust `pub fn` and `pub async fn`
-   declarations that lack a preceding comment (`//` or a block comment for JS/TS, `///` or `//!`
-   for Rust). Class methods and private Rust functions are out of scope (high false-positive risk
-   without an AST parser) and remain manual-review only.
-9. **Cargo clippy**: runs `cargo clippy --all-targets -- -D warnings -W clippy::allow_attributes -W clippy::allow_attributes_without_reason` in `src-tauri/` when
-   the diff adds or modifies at least one `.rs` file.
+- The hook also runs on a branch deletion.
+- An error that exists only on a branch that is not checked out passes the hook.
 
 **Automated enforcement coverage:**
 
-| Check                                                                | Automated                                                   |
-| -------------------------------------------------------------------- | ----------------------------------------------------------- |
-| Formatting (JS/TS/markup/config/Rust)                                | Yes                                                         |
-| Lint correctness (JS/TS/framework)                                   | Yes                                                         |
-| Rust lint (when Rust changed)                                        | Yes                                                         |
-| .env committed                                                       | Yes                                                         |
-| .gitignore protection                                                | Yes                                                         |
-| Obvious secret leakage                                               | Yes (heuristic; excludes function calls and property reads) |
-| Doc comment presence (named functions, exported arrows, Rust pub fn) | Yes (heuristic)                                             |
-| Doc comment presence (class methods, private Rust fn)                | Manual review only                                          |
-| KISS / YAGNI / DRY / SOLID                                           | Manual review only                                          |
-| TDD discipline / test organization                                   | Manual review only                                          |
-| Logging completeness                                                 | Manual review only                                          |
+| Check                                                 | Automated          |
+| ----------------------------------------------------- | ------------------ |
+| Formatting (JS/TS/markup/config/Rust)                 | Yes                |
+| Lint correctness (JS/TS/framework)                    | Yes                |
+| Rust lint (when Rust changed)                         | Yes                |
+| .env committed                                        | Yes                |
+| .gitignore protection                                 | Yes                |
+| Obvious secret leakage                                | Yes (heuristic)    |
+| Doc comment presence (matched function declarations)  | Yes (heuristic)    |
+| Doc comment presence (class methods, private Rust fn) | Manual review only |
+| KISS / YAGNI / DRY / SOLID                            | Manual review only |
+| TDD discipline / test organization                    | Manual review only |
+| Logging completeness                                  | Manual review only |
 
 3. **Build Frontend**
 
