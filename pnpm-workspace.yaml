@@ -1,6 +1,6 @@
 virtualStoreType: global
 catalog:
-  vite: npm:@voidzero-dev/vite-plus-core@1.1.0
+  vite: npm:@voidzero-dev/vite-plus-core@1.3.0
   vitest: 5.0.5
   vite-plus: 1.3.0
   "@vitest/coverage-v8": 5.0.5
