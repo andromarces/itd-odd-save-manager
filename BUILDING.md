@@ -129,10 +129,10 @@ The frontend toolchain runs through [Vite+](https://viteplus.dev/guide/) (`vp`),
 
 Scheduled Dependabot version updates skip the coupled packages, so a `vite-plus` pull request fails the check until they are aligned by hand on its branch. A security update can still open a standalone pull request for a coupled package, and the check rejects a drifted one until the versions are aligned. To align after a `vite-plus` update:
 
-1. Set the new version in both places in `pnpm-workspace.yaml`: the `vite-plus` catalog entry and the `vite: npm:@voidzero-dev/vite-plus-core@<version>` alias.
+1. Set the new version in `pnpm-workspace.yaml` for the `vite-plus` catalog entry.
 2. Run `pnpm install`.
 3. Run `node scripts/check-vite-plus-alignment.mjs`. It prints each version to set.
-4. Set those versions in `pnpm-workspace.yaml` (`vitest`, `@vitest/coverage-v8`) and in `package.json` (`oxlint`, `oxfmt`). Use exact versions.
+4. Set those versions in `pnpm-workspace.yaml` (`vite`, `vitest`, `@vitest/coverage-v8`) and in `package.json` (`oxlint`, `oxfmt`). Use exact versions.
 5. Run `pnpm install`, then the check again, until it passes.
 6. Verify: `pnpm peers check`, `pnpm run format:oxfmt:check`, `pnpm run lint`, `pnpm run test:run`, `pnpm run build`.
 

@@ -46,18 +46,18 @@ export function findDrift(files) {
       )
     : undefined;
   const required = (name) => snapshot && readEntry(snapshot, 6, name)?.split("(")[0];
+  const core = required("vite");
   const vitest = required("@vitest/browser");
   const oxlint = required("oxlint");
   const oxfmt = required("oxfmt");
 
-  if (!vitest || !oxlint || !oxfmt) {
+  if (!core || !vitest || !oxlint || !oxfmt) {
     return [
       "pnpm-lock.yaml: cannot read the vite-plus dependency list. Update scripts/check-vite-plus-alignment.mjs for the new layout.",
     ];
   }
 
   const catalog = readBlocks(workspace, "catalog", 0)[0] ?? "";
-  const core = `@voidzero-dev/vite-plus-core@${vitePlus}`;
   const checks = [
     ["pnpm-workspace.yaml catalog vite-plus", readEntry(catalog, 2, "vite-plus"), vitePlus],
     ["pnpm-workspace.yaml catalog vite", readEntry(catalog, 2, "vite"), `npm:${core}`],
