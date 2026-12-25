@@ -136,12 +136,11 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn bootstrap_config_detects_and_saves_path() {
         use std::env;
@@ -184,7 +183,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn bootstrap_config_does_not_override_existing_path() {
         use std::env;
