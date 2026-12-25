@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -226,8 +230,8 @@ describe("checkRustfmt", () => {
     const checked = [];
     for (const [command, args] of run.mock.calls) {
       expect([command, ...args].join(" ").length).toBeLessThan(8000);
-      expect(args.slice(0, 3)).toEqual(["--check", "--edition", "2021"]);
-      checked.push(...args.slice(3));
+      expect(args.slice(0, 4)).toEqual(["--check", "--edition", "2021", "--"]);
+      checked.push(...args.slice(4));
     }
     expect(checked).toEqual(files);
   });
@@ -262,6 +266,29 @@ describe("checkRustfmt", () => {
     expect(checkRustfmt(["src-tauri/src/lib.rs"], run)).toBe(1);
     expect(report).toHaveBeenCalledWith(expect.stringContaining("spawnSync rustfmt ENOENT"));
     report.mockRestore();
+  });
+
+  it("checks a path that starts with a dash as a file, not as an option", () => {
+    // Req: a formatted dash-led file passes and an unformatted one blocks the push; the fake runs of
+    // the other tests cannot show how rustfmt parses an argument.
+    // Starts real rustfmt processes, because the parsing of rustfmt is the behavior under test.
+    const cwd = mkdtempSync(path.join(tmpdir(), "rustfmt-dash-"));
+    let stdout = "";
+    const run = (command, args) => {
+      const result = spawnSync(command, args, { cwd, encoding: "utf8" });
+      stdout = result.stdout;
+      return result;
+    };
+    try {
+      writeFileSync(path.join(cwd, "-ok.rs"), "fn main() {}\n");
+      writeFileSync(path.join(cwd, "-bad.rs"), "fn  main ( ) { }\n");
+
+      expect(checkRustfmt(["-ok.rs"], run)).toBe(0);
+      expect(checkRustfmt(["-bad.rs"], run)).not.toBe(0);
+      expect(stdout).toMatch(/Diff in .*-bad\.rs/);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });
 

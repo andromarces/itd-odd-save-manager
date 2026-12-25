@@ -531,8 +531,9 @@ function checkOxfmt(run) {
 /**
  * Checks Rust file formatting using rustfmt in check mode.
  *
- * rustfmt runs without a shell, so each path stays one argument. The files are split into batches
- * that fit the Windows command-line limit. Every batch runs. A spawn failure is printed.
+ * rustfmt runs without a shell, so each path stays one argument. `--` keeps a path that starts with
+ * `-` from being read as an option. The files are split into batches that fit the Windows
+ * command-line limit. Every batch runs. A spawn failure is printed.
  *
  * @param {string[]} files - Rust files to check.
  * @param {(cmd: string, args: string[], opts?: object) => { status: number | null }} [run] - Spawn implementation.
@@ -552,7 +553,7 @@ export function checkRustfmt(files, run = spawnSync) {
 
   let code = 0;
   for (const batch of batches) {
-    const result = run("rustfmt", ["--check", "--edition", "2021", ...batch], {
+    const result = run("rustfmt", ["--check", "--edition", "2021", "--", ...batch], {
       stdio: "inherit",
     });
     if (result.error) console.error(`rustfmt could not start: ${result.error.message}`);
