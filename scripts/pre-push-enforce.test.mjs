@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -284,6 +285,14 @@ describe("checkRustfmt", () => {
         return result;
       };
       try {
+        // Without a default toolchain, rustup selects no rustfmt outside the checkout.
+        if (spawnSync("rustfmt", ["--version"], { cwd }).status !== 0) {
+          const pin = path.join(
+            path.dirname(fileURLToPath(import.meta.url)),
+            "../rust-toolchain.toml",
+          );
+          copyFileSync(pin, path.join(cwd, "rust-toolchain.toml"));
+        }
         writeFileSync(path.join(cwd, "-ok.rs"), "fn main() {}\n");
         writeFileSync(path.join(cwd, "-bad.rs"), "fn  main ( ) { }\n");
 
