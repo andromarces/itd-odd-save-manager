@@ -174,7 +174,7 @@ The core Tauri crates pin each other, so a new minor release of the crate needs 
 cargo --config "resolver.incompatible-rust-versions='fallback'" update -p tauri -p tauri-build -p tauri-plugin
 ```
 
-The `fallback` setting makes Cargo prefer crate versions that support the version of the active toolchain, which `rust-toolchain.toml` selects. Cargo uses that version because `src-tauri/Cargo.toml` sets no `rust-version`. Without it, the update can lock a crate that needs a newer Rust. Cargo still picks a newer one when no other version matches, and marks each version that it skips with `requires Rust`.
+The `fallback` setting makes Cargo prefer crate versions that support the version of the active toolchain, which `rust-toolchain.toml` selects. Cargo uses that version because `src-tauri/Cargo.toml` sets no `rust-version`. Without it, the update can lock a crate that needs a newer Rust. Cargo still picks a newer one when no other version matches. In its output, `(requires Rust ...)` without `available` marks a selected version that needs a newer Rust: look for this case. `(available: ..., requires Rust ...)` names a newer version that Cargo did not select, which is a safe result.
 
 ## Migrating an Existing Clone
 
