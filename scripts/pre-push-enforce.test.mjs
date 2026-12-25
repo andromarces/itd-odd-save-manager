@@ -268,28 +268,33 @@ describe("checkRustfmt", () => {
     report.mockRestore();
   });
 
-  it("checks a path that starts with a dash as a file, not as an option", () => {
-    // Req: a formatted dash-led file passes and an unformatted one blocks the push; the fake runs of
-    // the other tests cannot show how rustfmt parses an argument.
-    // Starts real rustfmt processes, because the parsing of rustfmt is the behavior under test.
-    const cwd = mkdtempSync(path.join(tmpdir(), "rustfmt-dash-"));
-    let stdout = "";
-    const run = (command, args) => {
-      const result = spawnSync(command, args, { cwd, encoding: "utf8" });
-      stdout = result.stdout;
-      return result;
-    };
-    try {
-      writeFileSync(path.join(cwd, "-ok.rs"), "fn main() {}\n");
-      writeFileSync(path.join(cwd, "-bad.rs"), "fn  main ( ) { }\n");
+  // A cold start of rustfmt on a Windows runner can come close to the default timeout of 5 seconds.
+  it(
+    "checks a path that starts with a dash as a file, not as an option",
+    { timeout: 30_000 },
+    () => {
+      // Req: a formatted dash-led file passes and an unformatted one blocks the push; the fake runs of
+      // the other tests cannot show how rustfmt parses an argument.
+      // Starts real rustfmt processes, because the parsing of rustfmt is the behavior under test.
+      const cwd = mkdtempSync(path.join(tmpdir(), "rustfmt-dash-"));
+      let stdout = "";
+      const run = (command, args) => {
+        const result = spawnSync(command, args, { cwd, encoding: "utf8" });
+        stdout = result.stdout;
+        return result;
+      };
+      try {
+        writeFileSync(path.join(cwd, "-ok.rs"), "fn main() {}\n");
+        writeFileSync(path.join(cwd, "-bad.rs"), "fn  main ( ) { }\n");
 
-      expect(checkRustfmt(["-ok.rs"], run)).toBe(0);
-      expect(checkRustfmt(["-bad.rs"], run)).not.toBe(0);
-      expect(stdout).toMatch(/Diff in .*-bad\.rs/);
-    } finally {
-      rmSync(cwd, { recursive: true, force: true });
-    }
-  });
+        expect(checkRustfmt(["-ok.rs"], run)).toBe(0);
+        expect(checkRustfmt(["-bad.rs"], run)).not.toBe(0);
+        expect(stdout).toMatch(/Diff in .*-bad\.rs/);
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("isForbiddenPath", () => {
