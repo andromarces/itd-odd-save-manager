@@ -19,7 +19,7 @@ import {
 
 describe("resolveBase", () => {
   it("returns '@{upstream}' when upstream is configured", () => {
-    // Req: configured upstream is used as the diff base to limit checks to new commits.
+    // Req: configured upstream is used as the diff base of the diff-scoped checks.
     const run = vi.fn(() => ({ status: 0 }));
     expect(resolveBase(run)).toBe("@{upstream}");
   });
@@ -48,7 +48,7 @@ describe("resolveBase", () => {
   });
 
   it("returns null when no upstream or remote default branch is reachable", () => {
-    // Req: null signals the orchestrator to skip checks rather than fail the push.
+    // Req: null signals the orchestrator to skip the diff-scoped checks rather than fail the push.
     const run = vi.fn(() => ({ status: 1 }));
     expect(resolveBase(run)).toBeNull();
   });
@@ -56,7 +56,7 @@ describe("resolveBase", () => {
 
 describe("getChangedFiles", () => {
   it("returns the list of files changed between base and HEAD", () => {
-    // Req: only files within the push diff are passed to subsequent checks.
+    // Req: only files within the diff are passed to the diff-scoped checks.
     const run = vi.fn(() => ({ status: 0, stdout: "src/a.ts\nsrc/b.ts\n" }));
     expect(getChangedFiles("@{upstream}", run)).toEqual(["src/a.ts", "src/b.ts"]);
   });
@@ -68,7 +68,7 @@ describe("getChangedFiles", () => {
   });
 
   it("excludes deleted files by passing --diff-filter=d to git", () => {
-    // Req: deleted files must not reach format or lint tools that require readable paths.
+    // Req: deleted files must not reach the diff-scoped checks that read each path.
     const run = vi.fn(() => ({ status: 0, stdout: "src/a.ts\n" }));
     getChangedFiles("@{upstream}", run);
     expect(run).toHaveBeenCalledWith(

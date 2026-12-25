@@ -164,7 +164,7 @@ export function resolveBase(run = spawnSync) {
 }
 
 /**
- * Returns the list of files changed between base and HEAD.
+ * Returns the files that the diff from base to HEAD adds or modifies. Deleted files are excluded.
  *
  * @param {string} base - Diff base ref or SHA.
  * @param {(cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string }} [run] - Spawn implementation.
@@ -521,8 +521,9 @@ export function checkCargoClippy(run = spawnSync, log = console.log) {
 /**
  * Orchestrates all pre-push enforcement checks in fail-fast order.
  *
- * The format and lint checks cover the whole checkout. The other checks cover files changed
- * between the resolved base and HEAD, and are skipped when no base can be determined.
+ * The oxfmt and oxlint checks cover the whole checkout. The other checks, the .gitignore check
+ * included, run only when a base resolves. The diff runs from that base to the checked-out HEAD,
+ * not over the pushed refs.
  *
  * @param {{
  *   run?: (cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string },
@@ -530,7 +531,7 @@ export function checkCargoClippy(run = spawnSync, log = console.log) {
  *   error?: (msg: string) => void,
  *   readFile?: (path: string) => string,
  * }} [options] - Injectable dependencies.
- * @returns {number} Exit code: 0 for pass, 1 for any violation.
+ * @returns {number} Exit code: 0 for pass, 1 for a policy violation, or the code of a failed tool.
  */
 export function runEnforce({
   run = spawnSync,

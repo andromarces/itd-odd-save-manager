@@ -48,35 +48,52 @@ The hook does not lint.
 
 ### pre-push
 
-Runs `scripts/pre-push-enforce.mjs`. The format and lint checks (steps 4 and 6) cover the whole
-checkout. The other checks cover files changed between the resolved base and HEAD. The diff base
-is `@{upstream}` when configured, otherwise the merge-base against `origin/main` or
-`origin/master`. When neither is reachable, only steps 4 and 6 run.
+Runs `scripts/pre-push-enforce.mjs`. The diff base is `@{upstream}` when configured, otherwise
+the merge-base against `origin/main` or `origin/master`. The diff covers the commits from that
+base to the checked-out `HEAD`. The hook does not read the refs that are pushed.
 
-The whole-checkout checks read the working tree, not the pushed commit:
+The scope of each step is:
 
-- A format or lint error in an unchanged, uncommitted, or untracked file blocks the push.
+- **Whole checkout** (steps 5 and 7): the `oxfmt` and `oxlint` checks.
+- **Changed files** (steps 1, 4, 6, and 8): the files that the diff adds or modifies. Deleted files
+  do not count. Steps 4, 6, and 8 read the working-tree copy of each file.
+- **Added lines** (step 3): the lines that the diff adds.
+- **Other** (steps 2 and 9): step 2 reads `.gitignore` on every run with a diff base. Step 9 checks
+  the `src-tauri/` crate when a `.rs` file changed.
+
+When no diff base resolves, only steps 5 and 7 run.
+
+Because the hook reads the checkout and not the pushed commits:
+
+- An `oxfmt` or `oxlint` error in an unchanged, uncommitted, or untracked non-ignored file blocks
+  the push.
 - The checks also run on a branch deletion.
-- An error on a pushed branch that is not checked out passes the hook. CI catches it.
+- An error that exists only on a branch that is not checked out passes the hook. CI runs the
+  format and lint checks for a pull request against `main`, but not the policy checks.
 
 Checks execute in fail-fast order. The first failure stops all subsequent checks:
 
 1. **Forbidden paths**: rejects `.env` and `.env.*` files.
-2. **Gitignore sanity**: verifies `.gitignore` contains both `.env` and `.env.*` entries.
+2. **Gitignore sanity**: verifies `.gitignore` contains both `.env` and `.env.*` (or `.env*`) entries.
 3. **Secret heuristic**: scans added diff lines for credential assignment patterns
-   (`password=`, `api_key=`, `private_key=`, `token=` / `secret=` when the value is not a <!-- noscan -->
-   function call or property access, PEM private key headers). Anonymous callbacks, property
-   reads, and function return values are excluded to reduce false positives.
-4. **oxfmt format check**: runs `pnpm run format:oxfmt:check`, the script that CI runs.
-5. **Rust format check**: checks changed `.rs` files with `rustfmt --check --edition 2021`.
-6. **oxlint**: runs `pnpm run lint`, the script that CI runs, with `.oxlintrc.json`
+   (`password=`, `api_key=`, `private_key=`, `token=` / `secret=`, PEM private key headers). <!-- noscan -->
+   For the token and secret assignments, a value that is a function call or property access is
+   excluded. A line that contains the word `noscan` is excluded.
+4. **Broad suppression scan**: rejects `eslint-disable` and `oxlint-disable` comments in JS/TS/framework
+   files, except `-next-line` and `-line` comments that name a rule. In Rust files, rejects
+   `#![allow(...)]`, `#[allow(clippy::all)]`, and `#[allow(clippy::restriction)]`.
+5. **oxfmt format check**: runs `pnpm run format:oxfmt:check`, the script that CI runs.
+6. **Rust format check**: checks changed `.rs` files with `rustfmt --check --edition 2021`.
+   `rustfmt` also checks the modules that those files declare.
+7. **oxlint**: runs `pnpm run lint`, the script that CI runs, with `.oxlintrc.json`
    (`no-debugger` enforced; jsdoc plugin loaded for future rule expansion). A warning fails the check (`--deny-warnings`). An unused disable directive is an error (`--report-unused-disable-directives-severity=error`).
-7. **Doc comment heuristic**: flags named JS/TS function declarations, exported const
-   arrow functions, and Rust `pub fn` declarations that lack a preceding documentation comment.
-   Class methods and private Rust functions are out of scope (high false-positive risk without
-   an AST parser) and remain manual-review only.
-8. **Cargo clippy**: runs `cargo clippy --all-targets -- -D warnings -W clippy::allow_attributes -W clippy::allow_attributes_without_reason` in `src-tauri/` when
-   at least one `.rs` file changed.
+8. **Doc comment heuristic**: flags named JS/TS function declarations, exported const
+   arrow functions with a parenthesized parameter list, and Rust `pub fn` and `pub async fn`
+   declarations that lack a preceding comment (`//` or a block comment for JS/TS, `///` or `//!`
+   for Rust). Class methods and private Rust functions are out of scope (high false-positive risk
+   without an AST parser) and remain manual-review only.
+9. **Cargo clippy**: runs `cargo clippy --all-targets -- -D warnings -W clippy::allow_attributes -W clippy::allow_attributes_without_reason` in `src-tauri/` when
+   the diff adds or modifies at least one `.rs` file.
 
 **Automated enforcement coverage:**
 
