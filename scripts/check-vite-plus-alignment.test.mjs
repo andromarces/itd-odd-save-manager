@@ -4,7 +4,8 @@ import { findDrift } from "./check-vite-plus-alignment.mjs";
 
 /** Builds the three project files; every value defaults to the aligned state. */
 function createProject({
-  alias = "2.0.0",
+  alias = "8.4.4001",
+  core = "8.4.4001",
   vitest = "5.1.0",
   coverage = "5.1.0",
   oxlint = "1.91.0",
@@ -52,6 +53,7 @@ snapshots:
       '@vitest/browser': 5.1.0(vitest@${vitest})
       oxfmt: 0.76.0(vite-plus@2.0.0)
       oxlint: 1.91.0
+      vite: '@voidzero-dev/vite-plus-core@${core}(yaml@2.9.1)'
       vitest: ${vitest}(yaml@2.9.1)
 
   yaml@2.9.1: {}
@@ -65,10 +67,10 @@ describe("findDrift", () => {
     expect(findDrift(createProject())).toEqual([]);
   });
 
-  it("rejects a vite alias that differs from the locked vite-plus version", () => {
-    // Req: the alias that Dependabot skips fails with the value to set.
-    expect(findDrift(createProject({ alias: "1.9.0" })).join("\n")).toContain(
-      "npm:@voidzero-dev/vite-plus-core@2.0.0",
+  it("rejects a vite alias that differs from the core version vite-plus requires", () => {
+    // Req: the alias that Dependabot skips fails with the core version vite-plus requires.
+    expect(findDrift(createProject({ alias: "1.9.0", core: "8.4.4001" })).join("\n")).toContain(
+      "npm:@voidzero-dev/vite-plus-core@8.4.4001",
     );
   });
 
