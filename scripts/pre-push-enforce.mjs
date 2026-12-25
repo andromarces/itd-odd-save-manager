@@ -4,11 +4,11 @@ import process from "node:process";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { runOxfmt } from "./run-oxfmt-tracked.mjs";
-
 const GIT_COMMAND = process.platform === "win32" ? "git.exe" : "git";
 const RUST_EXT = ".rs";
 const SHELL_ON_WIN = { shell: process.platform === "win32" };
+// cmd.exe limits a command line to 8191 characters. The rest is room for the command and flags.
+const MAX_FILE_ARGS_LENGTH = 7500;
 
 const JSTS_EXTENSIONS = new Set([
   ".js",
@@ -22,24 +22,6 @@ const JSTS_EXTENSIONS = new Set([
   ".vue",
   ".svelte",
   ".astro",
-]);
-
-const OXFMT_EXTENSIONS = new Set([
-  ".css",
-  ".html",
-  ".json",
-  ".json5",
-  ".jsonc",
-  ".js",
-  ".jsx",
-  ".md",
-  ".mdx",
-  ".ts",
-  ".tsx",
-  ".toml",
-  ".vue",
-  ".yaml",
-  ".yml",
 ]);
 
 /** Named JS/TS function declaration — captures name in group 4. */
@@ -118,7 +100,8 @@ function defaultReadFile(filePath) {
 }
 
 /**
- * Checks whether a preceding non-empty line is a documentation comment.
+ * Checks whether a comment precedes a declaration. Attribute and decorator lines are skipped.
+ * Rust needs a doc comment. For JS/TS, any comment counts.
  *
  * @param {string[]} lines - All lines of the file.
  * @param {number} index - Line index of the function declaration.
@@ -182,7 +165,7 @@ export function resolveBase(run = spawnSync) {
 }
 
 /**
- * Returns the list of files changed between base and HEAD.
+ * Returns the files in the diff from base to HEAD, deleted files excluded.
  *
  * @param {string} base - Diff base ref or SHA.
  * @param {(cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string }} [run] - Spawn implementation.
@@ -220,28 +203,23 @@ export function getAddedLines(base, run = spawnSync) {
 }
 
 /**
- * Classifies changed files by tool scope.
+ * Classifies changed files for the diff-scoped checks.
  *
  * @param {string[]} files - Changed file paths.
- * @returns {{ jsTs: string[], rust: string[], oxfmt: string[] }} Classified file lists.
+ * @returns {{ jsTs: string[], rust: string[] }} Classified file lists.
  */
 export function classifyFiles(files) {
   const jsTs = [];
   const rust = [];
-  const oxfmt = [];
 
   for (const file of files) {
     const ext = path.extname(file).toLowerCase();
 
-    if (ext === RUST_EXT) {
-      rust.push(file);
-    } else {
-      if (JSTS_EXTENSIONS.has(ext)) jsTs.push(file);
-      if (OXFMT_EXTENSIONS.has(ext)) oxfmt.push(file);
-    }
+    if (ext === RUST_EXT) rust.push(file);
+    else if (JSTS_EXTENSIONS.has(ext)) jsTs.push(file);
   }
 
-  return { jsTs, rust, oxfmt };
+  return { jsTs, rust };
 }
 
 /**
@@ -266,7 +244,7 @@ export function checkForbiddenPaths(files) {
 }
 
 /**
- * Verifies that .gitignore contains both .env and .env.* entries.
+ * Verifies that .gitignore has an .env entry and an .env.* or .env* entry.
  *
  * @param {(path: string) => string} [readFile] - Injectable file reader.
  * @returns {boolean} True when both required entries are present.
@@ -396,8 +374,8 @@ export function checkRustSuppressions(files, readFile = defaultReadFile) {
  * Scans changed JS/TS and Rust files for named functions or public Rust functions
  * that lack a preceding documentation comment.
  *
- * Intentionally narrow scope: named function declarations, exported const arrow
- * functions, and Rust pub fn declarations. Anonymous callbacks are excluded.
+ * Intentionally narrow scope: only the forms that NAMED_FUNCTION_RE, EXPORTED_ARROW_RE, and
+ * RUST_PUB_FN_RE match.
  *
  * @param {string[]} files - File paths to inspect.
  * @param {(path: string) => string} [readFile] - Injectable file reader.
@@ -450,25 +428,13 @@ export function findMissingDocComments(files, readFile = defaultReadFile) {
 }
 
 /**
- * Runs oxfmt in check mode against the provided file list.
+ * Checks formatting of the whole checkout with the script that CI runs.
  *
- * @param {string[]} files - Non-Rust files to check.
- * @param {{ run?: Function, log?: Function, error?: Function }} [deps] - Injectable dependencies.
+ * @param {(cmd: string, args: string[], opts?: object) => { status: number | null }} run - Spawn implementation.
  * @returns {number} Process exit code.
  */
-export function checkOxfmt(files, deps = {}) {
-  return runOxfmt(["--check", ...files], deps);
-}
-
-/**
- * Checks Rust file formatting using rustfmt in check mode.
- *
- * @param {string[]} files - Rust files to check.
- * @param {(cmd: string, args: string[], opts?: object) => { status: number | null }} [run] - Spawn implementation.
- * @returns {number} Process exit code.
- */
-export function checkRustfmt(files, run = spawnSync) {
-  const result = run("rustfmt", ["--check", "--edition", "2021", ...files], {
+function checkOxfmt(run) {
+  const result = run("pnpm", ["run", "format:oxfmt:check"], {
     stdio: "inherit",
     ...SHELL_ON_WIN,
   });
@@ -476,21 +442,49 @@ export function checkRustfmt(files, run = spawnSync) {
 }
 
 /**
- * Runs oxlint against the provided JS/TS/framework files.
+ * Checks Rust file formatting using rustfmt in check mode.
  *
- * @param {string[]} files - Files to lint.
+ * The files are split into batches that fit the cmd.exe command-line limit. Every batch runs.
+ *
+ * @param {string[]} files - Rust files to check.
  * @param {(cmd: string, args: string[], opts?: object) => { status: number | null }} [run] - Spawn implementation.
- * @returns {number} Process exit code.
+ * @returns {number} Exit code of the first failing batch, or 0.
  */
-export function checkOxlint(files, run = spawnSync) {
-  const result = run(
-    "oxlint",
-    ["--config", ".oxlintrc.json", "--report-unused-disable-directives-severity=error", ...files],
-    {
+export function checkRustfmt(files, run = spawnSync) {
+  const batches = [];
+  let length = Infinity;
+  for (const file of files) {
+    if (length + file.length + 1 > MAX_FILE_ARGS_LENGTH) {
+      batches.push([]);
+      length = 0;
+    }
+    batches.at(-1).push(file);
+    length += file.length + 1;
+  }
+
+  let code = 0;
+  for (const batch of batches) {
+    const result = run("rustfmt", ["--check", "--edition", "2021", ...batch], {
       stdio: "inherit",
       ...SHELL_ON_WIN,
-    },
-  );
+    });
+    const status = typeof result.status === "number" ? result.status : 1;
+    code ||= status;
+  }
+  return code;
+}
+
+/**
+ * Lints the whole checkout with the script that CI runs.
+ *
+ * @param {(cmd: string, args: string[], opts?: object) => { status: number | null }} run - Spawn implementation.
+ * @returns {number} Process exit code.
+ */
+function checkOxlint(run) {
+  const result = run("pnpm", ["run", "lint"], {
+    stdio: "inherit",
+    ...SHELL_ON_WIN,
+  });
   return typeof result.status === "number" ? result.status : 1;
 }
 
@@ -528,8 +522,9 @@ export function checkCargoClippy(run = spawnSync, log = console.log) {
 /**
  * Orchestrates all pre-push enforcement checks in fail-fast order.
  *
- * Checks run against files changed between the resolved base and HEAD only.
- * Returns 0 when all checks pass or when no base can be determined.
+ * The oxfmt and oxlint checks cover the whole checkout. The other checks, the .gitignore check
+ * included, run only when a base resolves. The diff runs from that base to the checked-out HEAD,
+ * not over the pushed refs.
  *
  * @param {{
  *   run?: (cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string },
@@ -537,7 +532,7 @@ export function checkCargoClippy(run = spawnSync, log = console.log) {
  *   error?: (msg: string) => void,
  *   readFile?: (path: string) => string,
  * }} [options] - Injectable dependencies.
- * @returns {number} Exit code: 0 for pass, 1 for any violation.
+ * @returns {number} Exit code: 0 for pass, 1 for a policy violation, or the code of a failed tool.
  */
 export function runEnforce({
   run = spawnSync,
@@ -548,12 +543,12 @@ export function runEnforce({
   const base = resolveBase(run);
 
   if (base === null) {
-    log("No upstream and no remote default branch found. Skipping pre-push checks.");
-    return 0;
+    log("No upstream and no remote default branch found. Skipping diff-scoped checks.");
+    return checkOxfmt(run) || checkOxlint(run);
   }
 
   const files = getChangedFiles(base, run);
-  const { jsTs, rust, oxfmt } = classifyFiles(files);
+  const { jsTs, rust } = classifyFiles(files);
 
   // Step 1: Forbidden paths
   const forbidden = checkForbiddenPaths(files);
@@ -591,11 +586,9 @@ export function runEnforce({
     return 1;
   }
 
-  // Step 5: oxfmt format check on changed supported files
-  if (oxfmt.length > 0) {
-    const code = checkOxfmt(oxfmt, { run, log, error });
-    if (code !== 0) return code;
-  }
+  // Step 5: oxfmt format check on the whole checkout
+  const formatCode = checkOxfmt(run);
+  if (formatCode !== 0) return formatCode;
 
   // Step 6: Rust format check on changed .rs files
   if (rust.length > 0) {
@@ -603,11 +596,9 @@ export function runEnforce({
     if (code !== 0) return code;
   }
 
-  // Step 7: oxlint on changed JS/TS/framework files
-  if (jsTs.length > 0) {
-    const code = checkOxlint(jsTs, run);
-    if (code !== 0) return code;
-  }
+  // Step 7: oxlint on the whole checkout
+  const lintCode = checkOxlint(run);
+  if (lintCode !== 0) return lintCode;
 
   // Step 8: Doc comment heuristic on changed JS/TS and Rust files
   const docViolations = findMissingDocComments([...jsTs, ...rust], readFile);

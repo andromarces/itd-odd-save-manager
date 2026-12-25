@@ -39,52 +39,66 @@ Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) ho
 
 ### pre-commit
 
-Runs `vp staged` (the `staged` block in `vite.config.ts`) against staged files only:
+Runs `vp staged` (the `staged` block in `vite.config.ts`) on the staged files:
 
-- **Tracked non-Rust files supported by `oxfmt`** (`*.{css,html,json,json5,jsonc,js,jsx,md,mdx,ts,tsx,toml,vue,yaml,yml}`): formatted with `oxfmt`.
-- **Rust files** (`src-tauri/**/*.rs`): formatted with `rustfmt --edition 2021`.
+- **All files** (`*`): formatted with `oxfmt --no-error-on-unmatched-pattern`. `oxfmt` selects the file types that it supports and skips the other files.
+- **Rust files** (`**/*.rs`): formatted with `rustfmt --edition 2021`. `rustfmt` also formats the modules that those files declare.
+
+The hook does not lint.
 
 ### pre-push
 
-Runs `scripts/pre-push-enforce.mjs` against files changed between the resolved base and HEAD.
-The diff base is resolved as follows: `@{upstream}` when configured, otherwise the merge-base
-against `origin/main` or `origin/master`, and skipped entirely when neither is reachable.
+Runs `scripts/pre-push-enforce.mjs`. That script holds the exact patterns of each check.
 
-Checks execute in fail-fast order. The first failure stops all subsequent checks:
+The diff base is `@{upstream}` when configured, otherwise the merge-base against `origin/main` or
+`origin/master`. The diff compares that base with the checked-out `HEAD`, not with the refs that
+are pushed. A changed file is a file in that diff that is not deleted. When no diff base resolves,
+only steps 5 and 7 run.
 
-1. **Forbidden paths**: rejects `.env` and `.env.*` files.
-2. **Gitignore sanity**: verifies `.gitignore` contains both `.env` and `.env.*` entries.
-3. **Secret heuristic**: scans added diff lines for credential assignment patterns
-   (`password=`, `api_key=`, `private_key=`, `token=` / `secret=` when the value is not a <!-- noscan -->
-   function call or property access, PEM private key headers). Anonymous callbacks, property
-   reads, and function return values are excluded to reduce false positives.
-4. **oxfmt format check**: checks changed files supported by oxfmt
-   (`*.{css,html,json,json5,jsonc,js,jsx,md,mdx,ts,tsx,toml,vue,yaml,yml}`).
-5. **Rust format check**: checks changed `.rs` files with `rustfmt --check --edition 2021`.
-6. **oxlint**: lints changed JS/TS/framework files using `.oxlintrc.json`
-   (`no-debugger` enforced; jsdoc plugin loaded for future rule expansion). An unused disable directive is an error (`--report-unused-disable-directives-severity=error`).
-7. **Doc comment heuristic**: flags named JS/TS function declarations, exported const
-   arrow functions, and Rust `pub fn` declarations that lack a preceding documentation comment.
-   Class methods and private Rust functions are out of scope (high false-positive risk without
-   an AST parser) and remain manual-review only.
-8. **Cargo clippy**: runs `cargo clippy --all-targets -- -D warnings -W clippy::allow_attributes -W clippy::allow_attributes_without_reason` in `src-tauri/` when
-   at least one `.rs` file changed.
+Steps run in this order, and the first failed step stops the hook:
+
+1. **Forbidden paths**: rejects `.env` and `.env.*` files among the changed files.
+2. **Gitignore sanity**: requires the `.env` entries in the working-tree `.gitignore`, also when the
+   diff is empty.
+3. **Secret heuristic**: flags likely credentials in the added lines of the diff. To suppress a false
+   positive, put the word `noscan` on the line.
+4. **Broad suppression scan**: rejects wide lint suppressions in the changed JS/TS/framework and Rust
+   files, read from the working tree. In JS/TS, use a `//` comment with `eslint-disable-next-line`,
+   `eslint-disable-line`, or the `oxlint` form, and name the rule. A block comment is rejected. In
+   Rust, use `#[expect(<lint>, reason = "...")]` on the item.
+5. **oxfmt format check**: runs `pnpm run format:oxfmt:check` on the whole checkout.
+6. **Rust format check**: runs `rustfmt --check` on the changed `.rs` files and the modules that they
+   declare.
+7. **oxlint**: runs `pnpm run lint` on the whole checkout. A warning fails the step. To suppress a
+   false positive, use the JS/TS form in step 4.
+8. **Doc comment heuristic**: requires a comment before the function declarations that the script
+   matches, in the changed JS/TS/framework and Rust files. Class methods and private Rust functions
+   are manual review only.
+9. **Cargo clippy**: when a changed file is a `.rs` file, runs `cargo clippy` on the `src-tauri/`
+   crate with warnings as errors. To suppress a false positive, use the Rust form in step 4.
+
+Accepted limits:
+
+- An `oxfmt` or `oxlint` error in an unchanged, uncommitted, or untracked non-ignored file blocks
+  the push.
+- The hook also runs on a branch deletion.
+- An error that exists only on a branch that is not checked out passes the hook.
 
 **Automated enforcement coverage:**
 
-| Check                                                                | Automated                                                   |
-| -------------------------------------------------------------------- | ----------------------------------------------------------- |
-| Formatting (JS/TS/markup/config/Rust)                                | Yes                                                         |
-| Lint correctness (JS/TS/framework)                                   | Yes                                                         |
-| Rust lint (when Rust changed)                                        | Yes                                                         |
-| .env committed                                                       | Yes                                                         |
-| .gitignore protection                                                | Yes                                                         |
-| Obvious secret leakage                                               | Yes (heuristic; excludes function calls and property reads) |
-| Doc comment presence (named functions, exported arrows, Rust pub fn) | Yes (heuristic)                                             |
-| Doc comment presence (class methods, private Rust fn)                | Manual review only                                          |
-| KISS / YAGNI / DRY / SOLID                                           | Manual review only                                          |
-| TDD discipline / test organization                                   | Manual review only                                          |
-| Logging completeness                                                 | Manual review only                                          |
+| Check                                                 | Automated          |
+| ----------------------------------------------------- | ------------------ |
+| Formatting (JS/TS/markup/config/Rust)                 | Yes                |
+| Lint correctness (JS/TS/framework)                    | Yes                |
+| Rust lint (when Rust changed)                         | Yes                |
+| .env committed                                        | Yes                |
+| .gitignore protection                                 | Yes                |
+| Obvious secret leakage                                | Yes (heuristic)    |
+| Doc comment presence (matched function declarations)  | Yes (heuristic)    |
+| Doc comment presence (class methods, private Rust fn) | Manual review only |
+| KISS / YAGNI / DRY / SOLID                            | Manual review only |
+| TDD discipline / test organization                    | Manual review only |
+| Logging completeness                                  | Manual review only |
 
 3. **Build Frontend**
 
@@ -92,7 +106,7 @@ Checks execute in fail-fast order. The first failure stops all subsequent checks
    pnpm run build
    ```
 
-   To format the tracked non-Rust files that `oxfmt` supports, run:
+   To format the non-Rust files that `oxfmt` supports, run:
 
    ```bash
    pnpm run format:oxfmt
@@ -112,16 +126,16 @@ Checks execute in fail-fast order. The first failure stops all subsequent checks
 
 The frontend toolchain runs through [Vite+](https://viteplus.dev/guide/) (`vp`), installed as the `vite-plus` devDependency. No global `vp` install is needed.
 
-| Script                   | Command                                                                            |
-| ------------------------ | ---------------------------------------------------------------------------------- |
-| `pnpm run dev`           | `vp dev`, serves `http://localhost:5173`                                           |
-| `pnpm run build`         | `tsc && vp build`, type-checks `src` before the bundle                             |
-| `pnpm run preview`       | `vp preview`, serves `dist/`                                                       |
-| `pnpm run test`          | `vp test watch`                                                                    |
-| `pnpm run test:run`      | `vp test`, a single run of all frontend and `scripts/` tests                       |
-| `pnpm run test:coverage` | `vp test run --coverage`, writes `coverage/`                                       |
-| `pnpm run lint`          | `oxlint --config .oxlintrc.json --report-unused-disable-directives-severity=error` |
-| `pnpm run format:oxfmt`  | `node ./scripts/run-oxfmt-tracked.mjs`                                             |
+| Script                   | Command                                                                                            |
+| ------------------------ | -------------------------------------------------------------------------------------------------- |
+| `pnpm run dev`           | `vp dev`, serves `http://localhost:5173`                                                           |
+| `pnpm run build`         | `tsc && vp build`, type-checks `src` before the bundle                                             |
+| `pnpm run preview`       | `vp preview`, serves `dist/`                                                                       |
+| `pnpm run test`          | `vp test watch`                                                                                    |
+| `pnpm run test:run`      | `vp test`, a single run of all frontend and `scripts/` tests                                       |
+| `pnpm run test:coverage` | `vp test run --coverage`, writes `coverage/`                                                       |
+| `pnpm run lint`          | `oxlint --config .oxlintrc.json --report-unused-disable-directives-severity=error --deny-warnings` |
+| `pnpm run format:oxfmt`  | `oxfmt`                                                                                            |
 
 ## Updating Vite+
 

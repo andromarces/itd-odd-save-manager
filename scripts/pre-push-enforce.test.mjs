@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   checkForbiddenPaths,
   checkGitignoreSanity,
-  checkOxlint,
+  checkRustfmt,
   checkRustSuppressions,
   checkSuppressionComments,
   classifyFiles,
@@ -19,7 +19,7 @@ import {
 
 describe("resolveBase", () => {
   it("returns '@{upstream}' when upstream is configured", () => {
-    // Req: configured upstream is used as the diff base to limit checks to new commits.
+    // Req: configured upstream is used as the diff base of the diff-scoped checks.
     const run = vi.fn(() => ({ status: 0 }));
     expect(resolveBase(run)).toBe("@{upstream}");
   });
@@ -48,7 +48,7 @@ describe("resolveBase", () => {
   });
 
   it("returns null when no upstream or remote default branch is reachable", () => {
-    // Req: null signals the orchestrator to skip checks rather than fail the push.
+    // Req: null signals the orchestrator to skip the diff-scoped checks rather than fail the push.
     const run = vi.fn(() => ({ status: 1 }));
     expect(resolveBase(run)).toBeNull();
   });
@@ -56,19 +56,19 @@ describe("resolveBase", () => {
 
 describe("getChangedFiles", () => {
   it("returns the list of files changed between base and HEAD", () => {
-    // Req: only files within the push diff are passed to subsequent checks.
+    // Req: only files within the diff are passed to the diff-scoped checks.
     const run = vi.fn(() => ({ status: 0, stdout: "src/a.ts\nsrc/b.ts\n" }));
     expect(getChangedFiles("@{upstream}", run)).toEqual(["src/a.ts", "src/b.ts"]);
   });
 
   it("returns an empty array when no files changed", () => {
-    // Req: empty diff produces no files and skips all file-level checks.
+    // Req: empty diff produces no files for the checks on changed files.
     const run = vi.fn(() => ({ status: 0, stdout: "" }));
     expect(getChangedFiles("@{upstream}", run)).toEqual([]);
   });
 
   it("excludes deleted files by passing --diff-filter=d to git", () => {
-    // Req: deleted files must not reach format or lint tools that require readable paths.
+    // Req: deleted files must not reach the diff-scoped checks that read each path.
     const run = vi.fn(() => ({ status: 0, stdout: "src/a.ts\n" }));
     getChangedFiles("@{upstream}", run);
     expect(run).toHaveBeenCalledWith(
@@ -89,17 +89,41 @@ describe("getAddedLines", () => {
 });
 
 describe("classifyFiles", () => {
-  it("separates JS/TS/framework files, Rust files, and oxfmt-supported files", () => {
-    // Req: correct classification routes each changed file to the appropriate check.
-    const files = ["src/a.ts", "src/lib.rs", "README.md", "styles.css", "app.vue"];
-    const result = classifyFiles(files);
-    expect(result.jsTs).toEqual(["src/a.ts", "app.vue"]);
-    expect(result.rust).toEqual(["src/lib.rs"]);
-    expect(result.oxfmt).toContain("src/a.ts");
-    expect(result.oxfmt).toContain("README.md");
-    expect(result.oxfmt).toContain("styles.css");
-    expect(result.oxfmt).toContain("app.vue");
-    expect(result.oxfmt).not.toContain("src/lib.rs");
+  it("separates the JS/TS/framework and Rust files that the policy scans read", () => {
+    // Req: the suppression and doc-comment scans read JS/TS and Rust files, not prose or styles.
+    const files = ["src/a.ts", "src/lib.rs", "README.md", "styles.css", "app.vue", "b.mjs"];
+    expect(classifyFiles(files)).toEqual({
+      jsTs: ["src/a.ts", "app.vue", "b.mjs"],
+      rust: ["src/lib.rs"],
+    });
+  });
+});
+
+describe("checkRustfmt", () => {
+  const files = Array.from({ length: 600 }, (_, i) => `src-tauri/src/generated/module_${i}.rs`);
+
+  it("checks every file in command lines below the cmd.exe limit of 8191 characters", () => {
+    // Req: a push of several hundred Rust files must not exceed the Windows command-line limit.
+    const run = vi.fn(() => ({ status: 0 }));
+
+    expect(checkRustfmt(files, run)).toBe(0);
+
+    const checked = [];
+    for (const [command, args] of run.mock.calls) {
+      expect([command, ...args].join(" ").length).toBeLessThan(8000);
+      expect(args.slice(0, 3)).toEqual(["--check", "--edition", "2021"]);
+      checked.push(...args.slice(3));
+    }
+    expect(checked).toEqual(files);
+  });
+
+  it("fails when any batch fails and still checks the later batches", () => {
+    // Req: splitting the file list must not hide a format error or later diffs.
+    const run = vi.fn(() => ({ status: 0 })).mockReturnValueOnce({ status: 1 });
+
+    expect(checkRustfmt(files, run)).toBe(1);
+    expect(run.mock.calls.length).toBeGreaterThan(1);
+    expect(run.mock.calls.at(-1)[1].at(-1)).toBe(files.at(-1));
   });
 });
 
@@ -366,43 +390,45 @@ describe("checkRustSuppressions", () => {
   });
 });
 
-describe("checkOxlint", () => {
-  it("makes an unused disable directive an error and lints the supplied files", () => {
-    // Req: the standalone lint step must fail on an unused disable directive, which oxlint
-    //      reports only as a warning (exit 0) unless the severity flag is set to error.
-    const run = vi.fn(() => ({ status: 0 }));
-
-    expect(checkOxlint(["src/a.ts", "scripts/b.mjs"], run)).toBe(0);
-
-    const [, args] = run.mock.calls[0];
-    expect(args).toContain("--report-unused-disable-directives-severity=error");
-    expect(args.slice(-2)).toEqual(["src/a.ts", "scripts/b.mjs"]);
-  });
-
-  it("returns the lint exit code and treats a spawn failure as a failure", () => {
-    // Req: lint failures block the push, including when the tool cannot be spawned.
-    expect(
-      checkOxlint(
-        ["src/a.ts"],
-        vi.fn(() => ({ status: 1 })),
-      ),
-    ).toBe(1);
-    expect(
-      checkOxlint(
-        ["src/a.ts"],
-        vi.fn(() => ({ status: null })),
-      ),
-    ).toBe(1);
-  });
-});
-
 describe("runEnforce", () => {
-  it("exits with 0 and logs a skip message when no upstream base can be resolved", () => {
-    // Req: pre-push is skipped rather than failing when git base resolution yields no result.
-    const run = vi.fn(() => ({ status: 1 }));
+  /**
+   * Fakes git and the check tools. `failing` names one command line that exits 1.
+   */
+  function fakeRun({ hasBase = true, changed = "", failing } = {}) {
+    return vi.fn((command, args) => {
+      if ([command, ...args].join(" ") === failing) return { status: 1 };
+      if (args[0] === "rev-parse") return { status: hasBase ? 0 : 1 };
+      return { status: 0, stdout: args.includes("--name-only") ? changed : "" };
+    });
+  }
+
+  const soundGitignore = () => ".env\n.env.*\n";
+  const REPO_WIDE_CHECKS = ["pnpm run format:oxfmt:check", "pnpm run lint"];
+
+  it.each(REPO_WIDE_CHECKS)("blocks a push with no changed files when `%s` fails", (failing) => {
+    // Req: the oxfmt and lint checks cover the whole checkout, including unchanged files.
+    const run = fakeRun({ failing });
+
+    expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile: soundGitignore })).toBe(1);
+  });
+
+  it.each(REPO_WIDE_CHECKS)("blocks a push with no diff base when `%s` fails", (failing) => {
+    // Req: an unresolved base must not skip the repo-wide checks.
+    const run = fakeRun({ hasBase: false, failing });
+
+    expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile: soundGitignore })).toBe(1);
+  });
+
+  it("skips only the diff-scoped checks and passes when no base can be resolved", () => {
+    // Req: without a base, the diff-scoped checks are skipped and a sound checkout passes.
+    const run = fakeRun({ hasBase: false });
     const log = vi.fn();
-    expect(runEnforce({ run, log, error: vi.fn(), readFile: vi.fn() })).toBe(0);
+    const readFile = vi.fn();
+
+    expect(runEnforce({ run, log, error: vi.fn(), readFile })).toBe(0);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("Skipping"));
+    expect(readFile).not.toHaveBeenCalled();
+    expect(run.mock.calls.some(([, args]) => args[0] === "diff")).toBe(false);
   });
 
   it("returns 1 immediately on forbidden-path detection without running further checks", () => {
@@ -428,7 +454,8 @@ describe("runEnforce", () => {
       .fn()
       .mockReturnValueOnce({ status: 0 }) // resolveBase
       .mockReturnValueOnce({ status: 0, stdout: "" }) // getChangedFiles: no files
-      .mockReturnValueOnce({ status: 0, stdout: "" }); // getAddedLines: no added lines
+      .mockReturnValueOnce({ status: 0, stdout: "" }) // getAddedLines: no added lines
+      .mockReturnValue({ status: 0 }); // repo-wide checks
     const readFile = vi.fn(() => ".env\n.env.*\n");
 
     expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile })).toBe(0);
@@ -482,7 +509,8 @@ describe("runEnforce", () => {
       .fn()
       .mockReturnValueOnce({ status: 0 }) // resolveBase
       .mockReturnValueOnce({ status: 0, stdout: "" }) // getChangedFiles: no files
-      .mockReturnValueOnce({ status: 0, stdout: "+password=supersecret // noscan\n" }); // getAddedLines
+      .mockReturnValueOnce({ status: 0, stdout: "+password=supersecret // noscan\n" }) // getAddedLines
+      .mockReturnValue({ status: 0 }); // repo-wide checks
     const readFile = vi.fn(() => ".env\n.env.*\n");
 
     expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile })).toBe(0);

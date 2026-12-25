@@ -2,7 +2,7 @@ import { defineConfig } from "vite-plus";
 
 export default defineConfig({
   staged: {
-    "!(*.rs)": "node ./scripts/run-oxfmt-tracked.mjs",
+    "*": "oxfmt --no-error-on-unmatched-pattern",
     "**/*.rs": "rustfmt --edition 2021",
   },
   server: {
