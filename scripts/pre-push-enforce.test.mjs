@@ -293,6 +293,8 @@ describe("checkRustfmt", () => {
           );
           copyFileSync(pin, path.join(cwd, "rust-toolchain.toml"));
         }
+        // An empty configuration keeps rustfmt from using one of a parent or user directory.
+        writeFileSync(path.join(cwd, "rustfmt.toml"), "");
         writeFileSync(path.join(cwd, "-ok.rs"), "fn main() {}\n");
         writeFileSync(path.join(cwd, "-bad.rs"), "fn  main ( ) { }\n");
 
