@@ -1,6 +1,6 @@
 # Building from Source
 
-This document outlines how to build the ITD ODD Save Manager from source. The project strives for reproducible builds to ensure trust and security.
+This document outlines how to build the ITD ODD Save Manager from source.
 
 ## Prerequisites
 
@@ -191,10 +191,40 @@ Run these steps in a clone that used the previous Husky hooks:
 
 ## Verifying Reproducibility
 
-To verify that the build matches the official release:
+To compare a local build with an official release, run these steps in PowerShell on Windows. The commands use `v1.0.0`. For another release, replace the version.
 
-1. Check out the specific tag (e.g., `git checkout v1.0.0`).
-2. Build using the steps above.
-3. Compare the SHA256 hash of `src-tauri/target/release/ITD ODD Save Manager.exe` with the `SHA256SUMS.txt` provided in the GitHub Release.
+1. In the root of the clone, check out the tag:
 
-_Note: Minor binary differences may occur due to timestamps or path variations, but are minimized via deterministic build flags in the CI._
+   ```powershell
+   git checkout v1.0.0
+   ```
+
+2. Build with the Build Steps in the `BUILDING.md` of that tag. The checkout replaces this file with that version, and its prerequisites and commands can differ.
+3. From the root of the clone, create a `verify` folder next to the clone:
+
+   ```powershell
+   mkdir ..\verify
+   cd ..\verify
+   ```
+
+4. Download `ITD-ODD-Save-Manager_1.0.0_portable_x64.zip` and `SHA256SUMS.txt` from the [GitHub Release](https://github.com/andromarces/itd-odd-save-manager/releases/tag/v1.0.0) into the `verify` folder.
+5. Check the ZIP. The two commands must show the same hash:
+
+   ```powershell
+   (Get-FileHash ITD-ODD-Save-Manager_1.0.0_portable_x64.zip -Algorithm SHA256).Hash
+   Select-String portable_x64.zip SHA256SUMS.txt
+   ```
+
+6. Extract the executable from the ZIP:
+
+   ```powershell
+   Expand-Archive ITD-ODD-Save-Manager_1.0.0_portable_x64.zip -DestinationPath release
+   ```
+
+7. Compare the hash of the release executable with the hash of the local build:
+
+   ```powershell
+   Get-FileHash "release\ITD ODD Save Manager.exe", "..\itd-odd-save-manager\src-tauri\target\release\ITD ODD Save Manager.exe" | Format-List
+   ```
+
+_Note: A different hash does not prove a different source, because the build is not set up to be reproducible._
