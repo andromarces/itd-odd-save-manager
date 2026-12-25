@@ -159,8 +159,10 @@ A security alert on one of the coupled packages is fixed the same way, through a
 The core Tauri crates pin each other, so a new minor release of the crate needs a joint update, which Dependabot reports as not possible. Run this in `src-tauri`, then the check from the repository root:
 
 ```bash
-cargo update -p tauri -p tauri-build -p tauri-plugin
+cargo --config "resolver.incompatible-rust-versions='fallback'" update -p tauri -p tauri-build -p tauri-plugin
 ```
+
+The `fallback` setting makes Cargo prefer crate versions that declare the `rust-version` of `src-tauri/Cargo.toml` or lower. Without it, the update can lock a crate that needs a newer Rust. Cargo still picks a newer one when no other version matches, and marks each version that it skips with `requires Rust`.
 
 ## Migrating an Existing Clone
 
