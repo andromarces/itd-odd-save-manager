@@ -191,44 +191,43 @@ Run these steps in a clone that used the previous Husky hooks:
 
 ## Verifying Reproducibility
 
-To compare a local build with an official release, run these steps in order, in one PowerShell session on Windows. Start in the root of a clone that has no uncommitted changes, and stay there. Keep this page open, because step 1 replaces `BUILDING.md` with the version of the tag. The commands use `v1.0.0`. For another release, replace the version.
+To compare a local build with an official release, run these steps in order, in one PowerShell session on Windows, from a directory that has no `itd-verify` folder. The commands use `v1.0.0`. For another release, replace the version.
 
-1. Check out the tag, and delete the executable of any earlier build:
+1. Clone the tag into a new folder:
 
    ```powershell
-   git fetch origin tag v1.0.0
-   git checkout v1.0.0
-   $built = "$PWD\src-tauri\target\release\ITD ODD Save Manager.exe"
-   Remove-Item -LiteralPath $built -ErrorAction Ignore
+   git clone --branch v1.0.0 https://github.com/andromarces/itd-odd-save-manager.git itd-verify
+   cd itd-verify
    ```
 
-2. Follow the Build Steps in the `BUILDING.md` of the tag, but skip "Clone the Repository". Run the other steps in this checkout. The prerequisites and commands of the tag can differ from those above.
-3. Download the release files into a new temporary folder:
+2. Follow the Build Steps in the `BUILDING.md` of this new clone, but skip "Clone the Repository". The prerequisites and commands of the tag can differ from those above.
+3. Download the release files into the clone:
 
    ```powershell
-   $verify = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "itd-verify-$(New-Guid)")).FullName
    $release = "https://github.com/andromarces/itd-odd-save-manager/releases/download/v1.0.0"
-   Invoke-WebRequest "$release/ITD-ODD-Save-Manager_1.0.0_portable_x64.zip" -OutFile "$verify\portable.zip" -UseBasicParsing
-   Invoke-WebRequest "$release/SHA256SUMS.txt" -OutFile "$verify\SHA256SUMS.txt" -UseBasicParsing
+   Invoke-WebRequest "$release/ITD-ODD-Save-Manager_1.0.0_portable_x64.zip" -OutFile portable.zip -UseBasicParsing
+   Invoke-WebRequest "$release/SHA256SUMS.txt" -OutFile SHA256SUMS.txt -UseBasicParsing
    ```
 
 4. Check the ZIP. The two commands must show the same hash:
 
    ```powershell
-   (Get-FileHash -LiteralPath "$verify\portable.zip" -Algorithm SHA256).Hash
-   Select-String -LiteralPath "$verify\SHA256SUMS.txt" -Pattern portable_x64.zip
+   (Get-FileHash portable.zip -Algorithm SHA256).Hash
+   Select-String portable_x64.zip SHA256SUMS.txt
    ```
 
 5. Extract the executable from the ZIP:
 
    ```powershell
-   Expand-Archive -LiteralPath "$verify\portable.zip" -DestinationPath "$verify\release"
+   Expand-Archive -LiteralPath "$PWD\portable.zip" -DestinationPath "$PWD\release"
    ```
 
 6. Compare the hash of the release executable with the hash of the local build:
 
    ```powershell
-   Get-FileHash -LiteralPath "$verify\release\ITD ODD Save Manager.exe", $built | Format-List
+   Get-FileHash "release\ITD ODD Save Manager.exe", "src-tauri\target\release\ITD ODD Save Manager.exe" | Format-List
    ```
+
+Afterwards, the `itd-verify` folder can be deleted.
 
 _Note: A different hash does not prove a different source, because the build is not set up to be reproducible._
