@@ -382,7 +382,7 @@ export function isSuppressed(line) {
  *
  * @param {string[]} files - File paths to inspect.
  * @param {(path: string) => string} [readFile] - Injectable file reader.
- * @returns {{ file: string, line: number, text: string }[]} Violations found.
+ * @returns {{ file: string, line: number }[]} Violations found.
  */
 export function checkSuppressionComments(files, readFile = defaultReadFile) {
   const violations = [];
@@ -397,7 +397,6 @@ export function checkSuppressionComments(files, readFile = defaultReadFile) {
       continue;
     }
 
-    const originalLines = content.split("\n");
     // Blank multiline template literal bodies in the full content first so that
     // directive-shaped text on interior lines does not trigger false positives.
     // Non-newline characters are replaced with spaces to preserve line numbers.
@@ -413,7 +412,7 @@ export function checkSuppressionComments(files, readFile = defaultReadFile) {
         (JSTS_BLOCK_SUPPRESS_RE.test(stripped) || JSTS_LINE_SUPPRESS_RE.test(stripped)) &&
         !JSTS_SUPPRESS_ALLOWED_RE.test(stripped)
       ) {
-        violations.push({ file, line: i + 1, text: originalLines[i].trim() });
+        violations.push({ file, line: i + 1 });
       }
     }
   }
@@ -430,7 +429,7 @@ export function checkSuppressionComments(files, readFile = defaultReadFile) {
  *
  * @param {string[]} files - Rust file paths to inspect.
  * @param {(path: string) => string} [readFile] - Injectable file reader.
- * @returns {{ file: string, line: number, text: string }[]} Violations found.
+ * @returns {{ file: string, line: number }[]} Violations found.
  */
 export function checkRustSuppressions(files, readFile = defaultReadFile) {
   const violations = [];
@@ -449,7 +448,7 @@ export function checkRustSuppressions(files, readFile = defaultReadFile) {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (RUST_INNER_ALLOW_RE.test(line) || RUST_BROAD_ALLOW_RE.test(line)) {
-        violations.push({ file, line: i + 1, text: line.trim() });
+        violations.push({ file, line: i + 1 });
       }
     }
   }
@@ -681,7 +680,7 @@ export function runEnforce({
     error(
       "Broad lint suppression comments are prohibited (use line-scoped forms with explicit rule names):",
     );
-    for (const v of suppressionViolations) error(`  ${v.file}:${v.line}: ${v.text}`);
+    for (const { file, line } of suppressionViolations) error(`  ${file}:${line}`);
     return 1;
   }
 

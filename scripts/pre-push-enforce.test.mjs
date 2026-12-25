@@ -23,9 +23,10 @@ const CREDENTIAL = `${["pass", "word"].join("")}=${VALUE}`;
 
 /**
  * Runs the hook and captures its output channels, so that a failed assertion cannot show diff
- * content. `printed` states whether the whole output is the given messages on `error`.
+ * content. `printed` states whether the whole output is the given messages on `error`. A file that
+ * is not in `sources` reads as a sound `.gitignore`.
  */
-function enforceCaptured(run) {
+function enforceCaptured(run, sources = {}) {
   const output = [];
   const capture =
     (channel) =>
@@ -47,7 +48,7 @@ function enforceCaptured(run) {
       run,
       log: capture("log"),
       error: capture("error"),
-      readFile: () => ".env\n.env.*\n",
+      readFile: (file) => sources[file] ?? ".env\n.env.*\n",
     });
   } catch {
     // The cause can quote the diff, so it is not passed on.
@@ -656,6 +657,36 @@ describe("runEnforce", () => {
     expect(exitCode).toBe(1);
     expect(run).toHaveBeenCalledTimes(3); // no rustfmt or clippy invocations
     expect(error).toHaveBeenCalledWith(expect.stringContaining("suppression"));
+  });
+
+  it.each([
+    [
+      "JS/TS",
+      "src/a.ts",
+      `const a = 1;\nconst b = "${CREDENTIAL}"; /* eslint-disable */\n\n/* oxlint-disable */ // ${CREDENTIAL}\n`,
+    ],
+    [
+      "Rust",
+      "src-tauri/src/lib.rs",
+      `use std::fs;\n#![allow(dead_code)] // ${CREDENTIAL}\n\n#[allow(clippy::all)] // ${CREDENTIAL}\n`,
+    ],
+  ])("reports each %s suppression by file and line only", (_language, file, source) => {
+    // Req: a blocked push names each violation without its line, which can hold a secret; no other test reads the whole step 4 output.
+    const run = vi
+      .fn()
+      .mockReturnValueOnce({ status: 0 }) // resolveBase
+      .mockReturnValueOnce({ status: 0, stdout: `${file}\0` }) // getChangedFiles
+      .mockReturnValueOnce({ status: 0, stdout: "" }); // getAddedLines: no secrets
+    const { code, printed } = enforceCaptured(run, { [file]: source });
+
+    expect(
+      printed(
+        "Broad lint suppression comments are prohibited (use line-scoped forms with explicit rule names):",
+        `  ${file}:2`,
+        `  ${file}:4`,
+      ),
+    ).toBe(true);
+    expect(code).toBe(1);
   });
 
   it("does not block a push when a secret-pattern line carries the noscan marker", () => {
