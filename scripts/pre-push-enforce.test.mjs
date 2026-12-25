@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -227,8 +232,8 @@ describe("checkRustfmt", () => {
     const checked = [];
     for (const [command, args] of run.mock.calls) {
       expect([command, ...args].join(" ").length).toBeLessThan(8000);
-      expect(args.slice(0, 3)).toEqual(["--check", "--edition", "2021"]);
-      checked.push(...args.slice(3));
+      expect(args.slice(0, 4)).toEqual(["--check", "--edition", "2021", "--"]);
+      checked.push(...args.slice(4));
     }
     expect(checked).toEqual(files);
   });
@@ -264,6 +269,44 @@ describe("checkRustfmt", () => {
     expect(report).toHaveBeenCalledWith(expect.stringContaining("spawnSync rustfmt ENOENT"));
     report.mockRestore();
   });
+
+  // A cold start of rustfmt on a Windows runner can come close to the default timeout of 5 seconds.
+  it(
+    "checks a path that starts with a dash as a file, not as an option",
+    { timeout: 30_000 },
+    () => {
+      // Req: a formatted dash-led file passes and an unformatted one blocks the push; the fake runs of
+      // the other tests cannot show how rustfmt parses an argument.
+      // Starts real rustfmt processes, because the parsing of rustfmt is the behavior under test.
+      const cwd = mkdtempSync(path.join(tmpdir(), "rustfmt-dash-"));
+      let stdout = "";
+      let rustfmt = "rustfmt";
+      const run = (command, args) => {
+        expect(command).toBe("rustfmt");
+        const result = spawnSync(rustfmt, args, { cwd, encoding: "utf8" });
+        stdout = result.stdout;
+        return result;
+      };
+      try {
+        // With no rustfmt selected outside the checkout, the one that the checkout selects runs.
+        if (spawnSync("rustfmt", ["--version"], { cwd }).status !== 0) {
+          const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+          const found = spawnSync("rustup", ["which", "rustfmt"], { cwd: root, encoding: "utf8" });
+          rustfmt = found.stdout.trim();
+        }
+        // An empty configuration keeps rustfmt from using one of a parent or user directory.
+        writeFileSync(path.join(cwd, "rustfmt.toml"), "");
+        writeFileSync(path.join(cwd, "-ok.rs"), "fn main() {}\n");
+        writeFileSync(path.join(cwd, "-bad.rs"), "fn  main ( ) { }\n");
+
+        expect(checkRustfmt(["-ok.rs"], run)).toBe(0);
+        expect(checkRustfmt(["-bad.rs"], run)).not.toBe(0);
+        expect(stdout).toMatch(/Diff in .*-bad\.rs/);
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("isForbiddenPath", () => {
