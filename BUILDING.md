@@ -41,14 +41,23 @@ Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) ho
 
 Runs `vp staged` (the `staged` block in `vite.config.ts`) against staged files only:
 
-- **Tracked non-Rust files supported by `oxfmt`** (`*.{css,html,json,json5,jsonc,js,jsx,md,mdx,ts,tsx,toml,vue,yaml,yml}`): formatted with `oxfmt`.
-- **Rust files** (`src-tauri/**/*.rs`): formatted with `rustfmt --edition 2021`.
+- **All files** (`*`): formatted with `oxfmt --no-error-on-unmatched-pattern`. `oxfmt` selects the file types that it supports and skips the other files.
+- **Rust files** (`**/*.rs`): formatted with `rustfmt --edition 2021`.
+
+The hook does not lint.
 
 ### pre-push
 
-Runs `scripts/pre-push-enforce.mjs` against files changed between the resolved base and HEAD.
-The diff base is resolved as follows: `@{upstream}` when configured, otherwise the merge-base
-against `origin/main` or `origin/master`, and skipped entirely when neither is reachable.
+Runs `scripts/pre-push-enforce.mjs`. The format and lint checks (steps 4 and 6) cover the whole
+checkout. The other checks cover files changed between the resolved base and HEAD. The diff base
+is `@{upstream}` when configured, otherwise the merge-base against `origin/main` or
+`origin/master`. When neither is reachable, only steps 4 and 6 run.
+
+The whole-checkout checks read the working tree, not the pushed commit:
+
+- A format or lint error in an unchanged, uncommitted, or untracked file blocks the push.
+- The checks also run on a branch deletion.
+- An error on a pushed branch that is not checked out passes the hook. CI catches it.
 
 Checks execute in fail-fast order. The first failure stops all subsequent checks:
 
@@ -58,11 +67,10 @@ Checks execute in fail-fast order. The first failure stops all subsequent checks
    (`password=`, `api_key=`, `private_key=`, `token=` / `secret=` when the value is not a <!-- noscan -->
    function call or property access, PEM private key headers). Anonymous callbacks, property
    reads, and function return values are excluded to reduce false positives.
-4. **oxfmt format check**: checks changed files supported by oxfmt
-   (`*.{css,html,json,json5,jsonc,js,jsx,md,mdx,ts,tsx,toml,vue,yaml,yml}`).
+4. **oxfmt format check**: runs `pnpm run format:oxfmt:check`, the script that CI runs.
 5. **Rust format check**: checks changed `.rs` files with `rustfmt --check --edition 2021`.
-6. **oxlint**: lints changed JS/TS/framework files using `.oxlintrc.json`
-   (`no-debugger` enforced; jsdoc plugin loaded for future rule expansion). An unused disable directive is an error (`--report-unused-disable-directives-severity=error`).
+6. **oxlint**: runs `pnpm run lint`, the script that CI runs, with `.oxlintrc.json`
+   (`no-debugger` enforced; jsdoc plugin loaded for future rule expansion). A warning fails the check (`--deny-warnings`). An unused disable directive is an error (`--report-unused-disable-directives-severity=error`).
 7. **Doc comment heuristic**: flags named JS/TS function declarations, exported const
    arrow functions, and Rust `pub fn` declarations that lack a preceding documentation comment.
    Class methods and private Rust functions are out of scope (high false-positive risk without
@@ -92,7 +100,7 @@ Checks execute in fail-fast order. The first failure stops all subsequent checks
    pnpm run build
    ```
 
-   To format the tracked non-Rust files that `oxfmt` supports, run:
+   To format the non-Rust files that `oxfmt` supports, run:
 
    ```bash
    pnpm run format:oxfmt
@@ -112,16 +120,16 @@ Checks execute in fail-fast order. The first failure stops all subsequent checks
 
 The frontend toolchain runs through [Vite+](https://viteplus.dev/guide/) (`vp`), installed as the `vite-plus` devDependency. No global `vp` install is needed.
 
-| Script                   | Command                                                                            |
-| ------------------------ | ---------------------------------------------------------------------------------- |
-| `pnpm run dev`           | `vp dev`, serves `http://localhost:5173`                                           |
-| `pnpm run build`         | `tsc && vp build`, type-checks `src` before the bundle                             |
-| `pnpm run preview`       | `vp preview`, serves `dist/`                                                       |
-| `pnpm run test`          | `vp test watch`                                                                    |
-| `pnpm run test:run`      | `vp test`, a single run of all frontend and `scripts/` tests                       |
-| `pnpm run test:coverage` | `vp test run --coverage`, writes `coverage/`                                       |
-| `pnpm run lint`          | `oxlint --config .oxlintrc.json --report-unused-disable-directives-severity=error` |
-| `pnpm run format:oxfmt`  | `node ./scripts/run-oxfmt-tracked.mjs`                                             |
+| Script                   | Command                                                                                            |
+| ------------------------ | -------------------------------------------------------------------------------------------------- |
+| `pnpm run dev`           | `vp dev`, serves `http://localhost:5173`                                                           |
+| `pnpm run build`         | `tsc && vp build`, type-checks `src` before the bundle                                             |
+| `pnpm run preview`       | `vp preview`, serves `dist/`                                                                       |
+| `pnpm run test`          | `vp test watch`                                                                                    |
+| `pnpm run test:run`      | `vp test`, a single run of all frontend and `scripts/` tests                                       |
+| `pnpm run test:coverage` | `vp test run --coverage`, writes `coverage/`                                                       |
+| `pnpm run lint`          | `oxlint --config .oxlintrc.json --report-unused-disable-directives-severity=error --deny-warnings` |
+| `pnpm run format:oxfmt`  | `oxfmt`                                                                                            |
 
 ## Migrating an Existing Clone
 
