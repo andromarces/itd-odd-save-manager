@@ -10,7 +10,7 @@ This document outlines how to build the ITD ODD Save Manager from source. The pr
 - **Node.js**: Version 26 for CI and release builds (the version is set in `.nvmrc`). Local development also works on Node.js 24.15.0 or a later 24.x release. Node.js 25 is not supported.
   - `nvm-windows` users (checked on 2.0.1-hotfix.1): plain `nvm use` does not read `.nvmrc`. Run `nvm install 26` and `nvm use 26`. The [nvm-windows documentation](https://docs.nvm-windows.com/features/modes) states that shim mode (`nvm use shim`) selects the version from `.nvmrc` automatically. That behavior is not tested, and `nvm use shim` changes the global operating mode of the machine.
 - **pnpm**: The exact version in the `packageManager` field of `package.json` (12.10.1). Install it with the [standalone installer](https://pnpm.io/installation). Corepack is not used.
-- **Rust**: Minimum supported version 1.101.0. The build toolchain is pinned in `rust-toolchain.toml`, and `rustup` installs it automatically on the first build.
+- **Rust**: The minimum supported version is the toolchain version pinned in `rust-toolchain.toml`, and `rustup` installs it automatically on the first build.
 
 ### Windows
 
@@ -163,7 +163,7 @@ The core Tauri crates pin each other, so a new minor release of the crate needs 
 cargo --config "resolver.incompatible-rust-versions='fallback'" update -p tauri -p tauri-build -p tauri-plugin
 ```
 
-The `fallback` setting makes Cargo prefer crate versions that declare the `rust-version` of `src-tauri/Cargo.toml` or lower. Without it, the update can lock a crate that needs a newer Rust. Cargo still picks a newer one when no other version matches, and marks each version that it skips with `requires Rust`.
+The `fallback` setting makes Cargo prefer crate versions that support the version of the active toolchain, which `rust-toolchain.toml` selects. Cargo uses that version because `src-tauri/Cargo.toml` sets no `rust-version`. Without it, the update can lock a crate that needs a newer Rust. Cargo still picks a newer one when no other version matches, and marks each version that it skips with `requires Rust`.
 
 ## Migrating an Existing Clone
 
