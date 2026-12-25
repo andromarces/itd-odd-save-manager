@@ -32,7 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backup file hashing is improved.
 - `main.test.ts` is refactored to import domain-specific UI modules.
 - Linux support is removed. The application targets Windows only.
-- CI skips tests and build for Dependabot pull requests.
 - Dependencies are updated through Dependabot.
 
 ### Fixed
