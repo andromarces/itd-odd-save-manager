@@ -212,31 +212,34 @@ function gitRun(branch, { config = {}, extraEnv = {}, cwd = "" } = {}) {
 
 /**
  * Runs the hook on one branch and captures its output channels. No raw output leaves this function,
- * so that a failed assertion cannot show a secret value or a part of one. `exact` states that the
- * output is the heading and the lines of `locations`, and nothing else. `has` states whether the
- * output holds a text. `checked` holds the fixture files that reached rustfmt.
+ * so that a failed assertion cannot show a secret value or a part of one. `printed` states whether
+ * the whole output is the given messages on `error`. `exact` states the same for the heading and
+ * the lines of `locations`, and `readFailed` for the message of a failed Git read. `checked` holds
+ * the fixture files that reached rustfmt.
  */
 function enforce(branch, options) {
   const output = [];
-  const capture = (...parts) => {
-    output.push(parts.join(" "));
-    return true;
-  };
+  const capture =
+    (channel) =>
+    (...parts) => {
+      output.push(`${channel} ${parts.join(" ")}`);
+      return true;
+    };
   const run = gitRun(branch, options);
   const spies = [
     ...Object.keys(console)
       .filter((name) => typeof console[name] === "function")
-      .map((name) => vi.spyOn(console, name).mockImplementation(capture)),
+      .map((name) => vi.spyOn(console, name).mockImplementation(capture("console"))),
     ...[process.stdout, process.stderr].map((stream) =>
-      vi.spyOn(stream, "write").mockImplementation((chunk) => capture(chunk)),
+      vi.spyOn(stream, "write").mockImplementation((chunk) => capture("stream")(chunk)),
     ),
   ];
   let code;
   try {
     code = runEnforce({
       run,
-      log: capture,
-      error: capture,
+      log: capture("log"),
+      error: capture("error"),
       readFile: (file) =>
         file === ".gitignore" ? ".env\n.env.*\n" : String(BRANCHES[branch]?.[file] ?? ""),
     });
@@ -248,10 +251,13 @@ function enforce(branch, options) {
   }
 
   const locations = output.flatMap((entry) => {
-    const [, file, line] = /^ {2}(.*?):(\d+)/.exec(entry) ?? [];
+    const [, file, line] = /^error {3}(.*?):(\d+)/.exec(entry) ?? [];
     return FIXTURE_PATHS.has(file) ? [`${file}:${line}`] : [];
   });
-  const expected = locations.length ? [SECRET_HEADING, ...locations.map((at) => `  ${at}`)] : [];
+  const printed = (...messages) =>
+    output.join("\n") === messages.map((message) => `error ${message}`).join("\n");
+  const heading = locations.length ? [SECRET_HEADING] : [];
+  const gitError = run.mock.results.find(({ value }) => value.status !== 0)?.value.stderr.trim();
   const checked = run.mock.calls
     .filter(([command]) => command === "rustfmt")
     .flatMap(([, args]) => args.filter((arg) => FIXTURE_PATHS.has(arg)));
@@ -259,8 +265,9 @@ function enforce(branch, options) {
   return {
     code,
     locations,
-    exact: output.join("\n") === expected.join("\n"),
-    has: (part) => output.join("\n").includes(part),
+    exact: printed(...heading, ...locations.map((at) => `  ${at}`)),
+    printed,
+    readFailed: printed(`Push blocked, cannot read the diff. git diff failed: ${gitError}`),
     checked,
   };
 }
@@ -411,8 +418,13 @@ describe("secret scan on a real Git diff", () => {
   });
 
   it("passes a line that carries the noscan marker", () => {
-    // Req: the noscan marker still works on the parsed content of a real patch.
-    expect(enforce("noscan").code).toBe(0);
+    // Req: the noscan marker still works on the parsed content of a real patch, and a suppressed
+    // line is not printed.
+    const { code, locations, exact } = enforce("noscan");
+
+    expect(exact).toBe(true);
+    expect(locations).toEqual([]);
+    expect(code).toBe(0);
   });
 
   it("passes a push that adds the current icon files", () => {
@@ -427,18 +439,18 @@ describe("secret scan on a real Git diff", () => {
 describe("changed files of a real Git diff", () => {
   it("blocks a .env file in a directory with a non-ASCII name", () => {
     // Req: Git path quoting must not hide a forbidden path.
-    const { code, has } = enforce("dotenv");
+    const { code, printed } = enforce("dotenv");
 
     expect(code).toBe(1);
-    expect(has("Forbidden paths staged for commit: dé/.env")).toBe(true);
+    expect(printed("Forbidden paths staged for commit: dé/.env")).toBe(true);
   });
 
   it("passes non-ASCII Rust and JS/TS files to their checks", () => {
     // Req: the changed-file checks match a file with a non-ASCII name.
-    const { checked, has } = enforce("sources");
+    const { checked, printed } = enforce("sources");
 
     expect(checked).toEqual(["é.rs"]);
-    expect(has("é.ts:1 - undocumented")).toBe(true);
+    expect(printed("Missing documentation comments:", "  é.ts:1 - undocumented")).toBe(true);
   });
 
   it("returns every path unchanged, also from a subdirectory with diff.relative", () => {
@@ -450,17 +462,18 @@ describe("changed files of a real Git diff", () => {
 
   it("skips a submodule that .gitmodules tells Git to ignore", () => {
     // Req: an ignored submodule with a source extension must not reach the file checks.
-    const { code, checked } = enforce("ignored");
+    const { code, checked, printed } = enforce("ignored");
 
+    expect(printed()).toBe(true);
     expect(checked).toEqual([]);
     expect(code).toBe(0);
   });
 
   it("blocks the push when real Git cannot read the diff", () => {
     // Req: a diff that Git rejects fails closed; the fake-run cases do not exercise real arguments.
-    const { code, has } = enforce("missing-branch");
+    const { code, readFailed } = enforce("missing-branch");
 
     expect(code).toBe(1);
-    expect(has("git diff failed")).toBe(true);
+    expect(readFailed).toBe(true);
   });
 });
