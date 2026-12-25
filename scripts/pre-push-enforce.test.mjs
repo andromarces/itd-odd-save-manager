@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -279,19 +279,19 @@ describe("checkRustfmt", () => {
       // Starts real rustfmt processes, because the parsing of rustfmt is the behavior under test.
       const cwd = mkdtempSync(path.join(tmpdir(), "rustfmt-dash-"));
       let stdout = "";
+      let rustfmt = "rustfmt";
       const run = (command, args) => {
-        const result = spawnSync(command, args, { cwd, encoding: "utf8" });
+        expect(command).toBe("rustfmt");
+        const result = spawnSync(rustfmt, args, { cwd, encoding: "utf8" });
         stdout = result.stdout;
         return result;
       };
       try {
-        // Without a default toolchain, rustup selects no rustfmt outside the checkout.
+        // With no rustfmt selected outside the checkout, the one that the checkout selects runs.
         if (spawnSync("rustfmt", ["--version"], { cwd }).status !== 0) {
-          const pin = path.join(
-            path.dirname(fileURLToPath(import.meta.url)),
-            "../rust-toolchain.toml",
-          );
-          copyFileSync(pin, path.join(cwd, "rust-toolchain.toml"));
+          const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+          const found = spawnSync("rustup", ["which", "rustfmt"], { cwd: root, encoding: "utf8" });
+          rustfmt = found.stdout.trim();
         }
         // An empty configuration keeps rustfmt from using one of a parent or user directory.
         writeFileSync(path.join(cwd, "rustfmt.toml"), "");
