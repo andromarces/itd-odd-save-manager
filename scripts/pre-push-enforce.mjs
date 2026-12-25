@@ -165,6 +165,29 @@ export function resolveBase(run = spawnSync) {
 }
 
 /**
+ * Runs `git diff` without an output limit and returns its stdout.
+ *
+ * @param {string[]} args - Arguments after `diff`.
+ * @param {(cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string, stderr?: string, signal?: string | null, error?: Error }} run - Spawn implementation.
+ * @returns {string} Diff output.
+ * @throws {Error} When the diff cannot be read in full. The message names the failure.
+ */
+function readGitDiff(args, run) {
+  const result = run(GIT_COMMAND, ["diff", ...args], { encoding: "utf8", maxBuffer: Infinity });
+
+  if (result.error || result.status !== 0) {
+    const reason =
+      result.error?.message ||
+      result.stderr?.trim() ||
+      result.signal ||
+      `exit status ${result.status}`;
+    throw new Error(`git diff failed: ${reason}`);
+  }
+
+  return result.stdout ?? "";
+}
+
+/**
  * Returns the files in the diff from base to HEAD, deleted files excluded.
  *
  * @param {string} base - Diff base ref or SHA.
@@ -172,15 +195,10 @@ export function resolveBase(run = spawnSync) {
  * @returns {string[]} Changed file paths.
  */
 export function getChangedFiles(base, run = spawnSync) {
-  const result = run(GIT_COMMAND, ["diff", "--name-only", "--diff-filter=d", `${base}...HEAD`], {
-    encoding: "utf8",
-  });
-
-  if (result.status !== 0) {
-    throw new Error((result.stderr ?? "") || "Failed to retrieve changed files from git.");
-  }
-
-  return (result.stdout ?? "").trim().split("\n").filter(Boolean);
+  return readGitDiff(["--name-only", "--diff-filter=d", `${base}...HEAD`], run)
+    .trim()
+    .split("\n")
+    .filter(Boolean);
 }
 
 /**
@@ -191,13 +209,7 @@ export function getChangedFiles(base, run = spawnSync) {
  * @returns {string[]} Added lines (prefixed with "+").
  */
 export function getAddedLines(base, run = spawnSync) {
-  const result = run(GIT_COMMAND, ["diff", `${base}...HEAD`, "--unified=0"], {
-    encoding: "utf8",
-  });
-
-  if (result.status !== 0) return [];
-
-  return (result.stdout ?? "")
+  return readGitDiff([`${base}...HEAD`, "--unified=0"], run)
     .split("\n")
     .filter((line) => line.startsWith("+") && !line.startsWith("+++"));
 }
@@ -524,7 +536,7 @@ export function checkCargoClippy(run = spawnSync, log = console.log) {
  *
  * The oxfmt and oxlint checks cover the whole checkout. The other checks, the .gitignore check
  * included, run only when a base resolves. The diff runs from that base to the checked-out HEAD,
- * not over the pushed refs.
+ * not over the pushed refs. A diff that cannot be read fails the run.
  *
  * @param {{
  *   run?: (cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string },
@@ -547,7 +559,17 @@ export function runEnforce({
     return checkOxfmt(run) || checkOxlint(run);
   }
 
-  const files = getChangedFiles(base, run);
+  const readDiff = (read) => {
+    try {
+      return read(base, run);
+    } catch (cause) {
+      error(`Push blocked, cannot read the diff. ${cause.message}`);
+      return null;
+    }
+  };
+
+  const files = readDiff(getChangedFiles);
+  if (files === null) return 1;
   const { jsTs, rust } = classifyFiles(files);
 
   // Step 1: Forbidden paths
@@ -564,9 +586,9 @@ export function runEnforce({
   }
 
   // Step 3: Secrets heuristic on added lines
-  const secretLines = getAddedLines(base, run).filter(
-    (line) => hasSecretPattern(line) && !isSuppressed(line),
-  );
+  const addedLines = readDiff(getAddedLines);
+  if (addedLines === null) return 1;
+  const secretLines = addedLines.filter((line) => hasSecretPattern(line) && !isSuppressed(line));
   if (secretLines.length > 0) {
     error("Potential secrets detected in added lines:");
     for (const line of secretLines) error(`  ${line}`);

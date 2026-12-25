@@ -53,7 +53,8 @@ Runs `scripts/pre-push-enforce.mjs`. That script holds the exact patterns of eac
 The diff base is `@{upstream}` when configured, otherwise the merge-base against `origin/main` or
 `origin/master`. The diff compares that base with the checked-out `HEAD`, not with the refs that
 are pushed. A changed file is a file in that diff that is not deleted. When no diff base resolves,
-only steps 5 and 7 run.
+only steps 5 and 7 run. When `git diff` fails or its output cannot be read in full,
+the hook stops with an error that names the failure.
 
 Steps run in this order, and the first failed step stops the hook:
 

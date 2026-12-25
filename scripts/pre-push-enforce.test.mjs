@@ -88,6 +88,57 @@ describe("getAddedLines", () => {
   });
 });
 
+describe("runEnforce diff reads", () => {
+  const DEFAULT_MAX_BUFFER = 1024 * 1024;
+
+  /**
+   * Fakes git and the check tools. Like spawnSync, a diff larger than `maxBuffer` ends with
+   * ENOBUFS.
+   */
+  function diffRun({ names = "", patch = "", failedRead, failure }) {
+    return vi.fn((command, args, options) => {
+      if (args[0] !== "diff") return { status: 0 };
+      const read = args.includes("--name-only") ? "names" : "patch";
+      if (read === failedRead) return failure;
+      const stdout = read === "names" ? names : patch;
+      if (stdout.length > (options.maxBuffer ?? DEFAULT_MAX_BUFFER)) {
+        return { status: null, error: new Error("spawnSync git ENOBUFS"), stdout: "" };
+      }
+      return { status: 0, stdout };
+    });
+  }
+
+  const enforce = (run, error = vi.fn()) =>
+    runEnforce({ run, log: vi.fn(), error, readFile: () => ".env\n.env.*\n" });
+
+  const FAILURES = [
+    ["a nonzero status", { status: 128, stderr: "fatal: bad object" }, "fatal: bad object"],
+    ["a null status", { status: null, signal: "SIGKILL" }, "SIGKILL"],
+    ["a spawn error", { status: 0, error: new Error("spawnSync git ENOBUFS") }, "ENOBUFS"],
+  ];
+
+  describe.each(["names", "patch"])("of the %s", (failedRead) => {
+    it.each(FAILURES)("blocks the push and names %s", (_, failure, named) => {
+      // Req: an unreadable diff must block the push, not read as "no changes"; covers each read.
+      const error = vi.fn();
+
+      expect(enforce(diffRun({ failedRead, failure }), error)).toBe(1);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining(named));
+    });
+  });
+
+  it.each([
+    ["blocks a secret", "+password=supersecret\n", 1], // noscan
+    ["passes a clean change", "+const x = 1;\n", 0],
+  ])("%s in a diff over 1 MiB", (_, lastLine, code) => {
+    // Req: a large valid push is still read and scanned to its last line by both diff reads.
+    const names = "docs/page.md\n".repeat(100_000);
+    const patch = "+filler text\n".repeat(100_000) + lastLine;
+
+    expect(enforce(diffRun({ names, patch }))).toBe(code);
+  });
+});
+
 describe("classifyFiles", () => {
   it("separates the JS/TS/framework and Rust files that the policy scans read", () => {
     // Req: the suppression and doc-comment scans read JS/TS and Rust files, not prose or styles.
