@@ -99,7 +99,13 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
     };
 
     thread::spawn(move || {
-        let mut sys = System::new();
+        let mut sys = match System::new() {
+            Ok(sys) => sys,
+            Err(e) => {
+                log::error!("Failed to initialize game process monitor: {}", e);
+                return;
+            }
+        };
         let mut game_was_running = false;
 
         loop {
