@@ -17,6 +17,49 @@ import {
   runEnforce,
 } from "./pre-push-enforce.mjs";
 
+// No part of the value occurs in this source, so a search of the test output for a part is exact.
+const VALUE = Array.from("ABCDEF", (letter) => `q${letter}z`).join("");
+const CREDENTIAL = `${["pass", "word"].join("")}=${VALUE}`;
+
+/**
+ * Runs the hook and captures its output channels, so that a failed assertion cannot show diff
+ * content. `printed` states whether the whole output is the given messages on `error`.
+ */
+function enforceCaptured(run) {
+  const output = [];
+  const capture =
+    (channel) =>
+    (...parts) => {
+      output.push(`${channel} ${parts.join(" ")}`);
+      return true;
+    };
+  const spies = [
+    ...Object.keys(console)
+      .filter((name) => typeof console[name] === "function")
+      .map((name) => vi.spyOn(console, name).mockImplementation(capture("console"))),
+    ...[process.stdout, process.stderr].map((stream) =>
+      vi.spyOn(stream, "write").mockImplementation((chunk) => capture("stream")(chunk)),
+    ),
+  ];
+  let code;
+  try {
+    code = runEnforce({
+      run,
+      log: capture("log"),
+      error: capture("error"),
+      readFile: () => ".env\n.env.*\n",
+    });
+  } catch {
+    // The cause can quote the diff, so it is not passed on.
+    throw new Error("runEnforce threw");
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+  const printed = (...messages) =>
+    output.join("\n") === messages.map((message) => `error ${message}`).join("\n");
+  return { code, printed };
+}
+
 describe("resolveBase", () => {
   it("returns '@{upstream}' when upstream is configured", () => {
     // Req: configured upstream is used as the diff base of the diff-scoped checks.
@@ -57,7 +100,7 @@ describe("resolveBase", () => {
 describe("getChangedFiles", () => {
   it("returns the list of files changed between base and HEAD", () => {
     // Req: only files within the diff are passed to the diff-scoped checks.
-    const run = vi.fn(() => ({ status: 0, stdout: "src/a.ts\nsrc/b.ts\n" }));
+    const run = vi.fn(() => ({ status: 0, stdout: "src/a.ts\0src/b.ts\0" }));
     expect(getChangedFiles("@{upstream}", run)).toEqual(["src/a.ts", "src/b.ts"]);
   });
 
@@ -69,7 +112,7 @@ describe("getChangedFiles", () => {
 
   it("excludes deleted files by passing --diff-filter=d to git", () => {
     // Req: deleted files must not reach the diff-scoped checks that read each path.
-    const run = vi.fn(() => ({ status: 0, stdout: "src/a.ts\n" }));
+    const run = vi.fn(() => ({ status: 0, stdout: "src/a.ts\0" }));
     getChangedFiles("@{upstream}", run);
     expect(run).toHaveBeenCalledWith(
       expect.any(String),
@@ -80,11 +123,15 @@ describe("getChangedFiles", () => {
 });
 
 describe("getAddedLines", () => {
-  it("extracts lines starting with '+' while excluding diff headers", () => {
+  it("returns the added content and excludes diff headers", () => {
     // Req: only genuinely added content is passed to secret-pattern detection.
-    const diffOutput = "diff --git a/f b/f\n+++ b/f\n+secret=abc\n+normal line\n"; // noscan
+    const diffOutput =
+      "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n-old\n+first\n+second\n";
     const run = vi.fn(() => ({ status: 0, stdout: diffOutput }));
-    expect(getAddedLines("@{upstream}", run)).toEqual(["+secret=abc", "+normal line"]); // noscan
+    expect(getAddedLines("@{upstream}", run)).toEqual([
+      { file: "f", line: 1, text: "first" },
+      { file: "f", line: 2, text: "second" },
+    ]);
   });
 });
 
@@ -97,7 +144,7 @@ describe("runEnforce diff reads", () => {
    */
   function diffRun({ names = "", patch = "", failedRead, failure }) {
     return vi.fn((command, args, options) => {
-      if (args[0] !== "diff") return { status: 0 };
+      if (!args.includes("diff")) return { status: 0 };
       const read = args.includes("--name-only") ? "names" : "patch";
       if (read === failedRead) return failure;
       const stdout = read === "names" ? names : patch;
@@ -108,34 +155,51 @@ describe("runEnforce diff reads", () => {
     });
   }
 
-  const enforce = (run, error = vi.fn()) =>
-    runEnforce({ run, log: vi.fn(), error, readFile: () => ".env\n.env.*\n" });
-
+  // Diff output that a failed read can hold.
+  const partial = `@@ -0,0 +1 @@\n+${CREDENTIAL}`;
   const FAILURES = [
-    ["a nonzero status", { status: 128, stderr: "fatal: bad object" }, "fatal: bad object"],
-    ["a null status", { status: null, signal: "SIGKILL" }, "SIGKILL"],
-    ["a spawn error", { status: 0, error: new Error("spawnSync git ENOBUFS") }, "ENOBUFS"],
+    [
+      "a nonzero status",
+      { status: 128, stderr: `fatal: bad object ${VALUE}`, stdout: partial },
+      `fatal: bad object ${VALUE}`,
+    ],
+    ["a null status", { status: null, signal: "SIGKILL", stdout: partial }, "SIGKILL"],
+    [
+      "a spawn error",
+      { status: 0, error: new Error(`spawnSync git ENOBUFS ${VALUE}`), stdout: partial },
+      `spawnSync git ENOBUFS ${VALUE}`,
+    ],
   ];
 
   describe.each(["names", "patch"])("of the %s", (failedRead) => {
     it.each(FAILURES)("blocks the push and names %s", (_, failure, named) => {
-      // Req: an unreadable diff must block the push, not read as "no changes"; covers each read.
-      const error = vi.fn();
+      // Req: an unreadable diff must block the push, not read as "no changes", and print the reason
+      // only; covers each read.
+      const { code, printed } = enforceCaptured(diffRun({ failedRead, failure }));
 
-      expect(enforce(diffRun({ failedRead, failure }), error)).toBe(1);
-      expect(error).toHaveBeenCalledWith(expect.stringContaining(named));
+      expect(code).toBe(1);
+      expect(printed(`Push blocked, cannot read the diff. git diff failed: ${named}`)).toBe(true);
     });
   });
 
   it.each([
-    ["blocks a secret", "+password=supersecret\n", 1], // noscan
-    ["passes a clean change", "+const x = 1;\n", 0],
-  ])("%s in a diff over 1 MiB", (_, lastLine, code) => {
-    // Req: a large valid push is still read and scanned to its last line by both diff reads.
-    const names = "docs/page.md\n".repeat(100_000);
-    const patch = "+filler text\n".repeat(100_000) + lastLine;
+    [
+      "blocks a secret",
+      `+${CREDENTIAL}\n`,
+      1,
+      ["Potential secrets detected in added lines:", "  big.txt:100001"],
+    ],
+    ["passes a clean change", "+const x = 1;\n", 0, []],
+  ])("%s in a diff over 1 MiB", (_, lastLine, code, messages) => {
+    // Req: a large valid push is still read and scanned to its last line by both diff reads, and
+    // the output holds the location of a match only.
+    const names = "docs/page.md\0".repeat(100_000);
+    const hunk = `+++ b/big.txt\n@@ -0,0 +1,100001 @@\n`;
+    const patch = `${hunk}${"+filler text\n".repeat(100_000)}${lastLine}`;
+    const result = enforceCaptured(diffRun({ names, patch }));
 
-    expect(enforce(diffRun({ names, patch }))).toBe(code);
+    expect(result.printed(...messages)).toBe(true);
+    expect(result.code).toBe(code);
   });
 });
 
@@ -502,7 +566,7 @@ describe("runEnforce", () => {
     "blocks a push when `%s` cannot start",
     (unstartable) => {
       // Req: a format or lint step without an exit status must not pass the push.
-      const run = fakeRun({ changed: "src-tauri/src/lib.rs\n", unstartable });
+      const run = fakeRun({ changed: "src-tauri/src/lib.rs\0", unstartable });
       const report = vi.spyOn(console, "error").mockImplementation(() => {});
 
       expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile: soundGitignore })).toBe(1);
@@ -519,7 +583,7 @@ describe("runEnforce", () => {
     expect(runEnforce({ run, log, error: vi.fn(), readFile })).toBe(0);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("Skipping"));
     expect(readFile).not.toHaveBeenCalled();
-    expect(run.mock.calls.some(([, args]) => args[0] === "diff")).toBe(false);
+    expect(run.mock.calls.some(([, args]) => args.includes("diff"))).toBe(false);
   });
 
   it("returns 1 immediately on forbidden-path detection without running further checks", () => {
@@ -527,7 +591,7 @@ describe("runEnforce", () => {
     const run = vi
       .fn()
       .mockReturnValueOnce({ status: 0 }) // resolveBase: upstream found
-      .mockReturnValueOnce({ status: 0, stdout: ".env\n" }); // getChangedFiles
+      .mockReturnValueOnce({ status: 0, stdout: ".env\0" }); // getChangedFiles
     const error = vi.fn();
     const readFile = vi.fn();
 
@@ -558,7 +622,7 @@ describe("runEnforce", () => {
     const run = vi
       .fn()
       .mockReturnValueOnce({ status: 0 }) // resolveBase
-      .mockReturnValueOnce({ status: 0, stdout: "src/a.ts\n" }) // getChangedFiles
+      .mockReturnValueOnce({ status: 0, stdout: "src/a.ts\0" }) // getChangedFiles
       .mockReturnValueOnce({ status: 0, stdout: "" }); // getAddedLines: no secrets
     const readFile = vi
       .fn()
@@ -579,7 +643,7 @@ describe("runEnforce", () => {
     const run = vi
       .fn()
       .mockReturnValueOnce({ status: 0 }) // resolveBase
-      .mockReturnValueOnce({ status: 0, stdout: "src-tauri/src/lib.rs\n" }) // getChangedFiles
+      .mockReturnValueOnce({ status: 0, stdout: "src-tauri/src/lib.rs\0" }) // getChangedFiles
       .mockReturnValueOnce({ status: 0, stdout: "" }); // getAddedLines: no secrets
     const readFile = vi
       .fn()
@@ -595,15 +659,20 @@ describe("runEnforce", () => {
   });
 
   it("does not block a push when a secret-pattern line carries the noscan marker", () => {
-    // Req: intentionally suppressed lines must not cause false-positive push rejections.
+    // Req: intentionally suppressed lines must not cause false-positive push rejections, and are not
+    // printed.
     const run = vi
       .fn()
       .mockReturnValueOnce({ status: 0 }) // resolveBase
       .mockReturnValueOnce({ status: 0, stdout: "" }) // getChangedFiles: no files
-      .mockReturnValueOnce({ status: 0, stdout: "+password=supersecret // noscan\n" }) // getAddedLines
+      .mockReturnValueOnce({
+        status: 0,
+        stdout: `@@ -0,0 +1 @@\n+${CREDENTIAL} // noscan\n`,
+      }) // getAddedLines
       .mockReturnValue({ status: 0 }); // repo-wide checks
-    const readFile = vi.fn(() => ".env\n.env.*\n");
+    const { code, printed } = enforceCaptured(run);
 
-    expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile })).toBe(0);
+    expect(printed()).toBe(true);
+    expect(code).toBe(0);
   });
 });
