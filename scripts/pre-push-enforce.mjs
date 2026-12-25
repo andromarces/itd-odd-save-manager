@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 const GIT_COMMAND = process.platform === "win32" ? "git.exe" : "git";
 const RUST_EXT = ".rs";
 const SHELL_ON_WIN = { shell: process.platform === "win32" };
-// cmd.exe limits a command line to 8191 characters. The rest is room for the command and flags.
+// Windows limits the command line of a process to 32767 characters. The bound leaves room for the
+// command, the flags, and the quotes and escapes that Node.js adds to an argument.
 const MAX_FILE_ARGS_LENGTH = 7500;
 
 const JSTS_EXTENSIONS = new Set([
@@ -444,7 +445,8 @@ function checkOxfmt(run) {
 /**
  * Checks Rust file formatting using rustfmt in check mode.
  *
- * The files are split into batches that fit the cmd.exe command-line limit. Every batch runs.
+ * rustfmt runs without a shell, so each path stays one argument. The files are split into batches
+ * that fit the Windows command-line limit. Every batch runs. A spawn failure is printed.
  *
  * @param {string[]} files - Rust files to check.
  * @param {(cmd: string, args: string[], opts?: object) => { status: number | null }} [run] - Spawn implementation.
@@ -466,8 +468,8 @@ export function checkRustfmt(files, run = spawnSync) {
   for (const batch of batches) {
     const result = run("rustfmt", ["--check", "--edition", "2021", ...batch], {
       stdio: "inherit",
-      ...SHELL_ON_WIN,
     });
+    if (result.error) console.error(`rustfmt could not start: ${result.error.message}`);
     const status = typeof result.status === "number" ? result.status : 1;
     code ||= status;
   }

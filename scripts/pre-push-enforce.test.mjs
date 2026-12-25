@@ -102,7 +102,7 @@ describe("classifyFiles", () => {
 describe("checkRustfmt", () => {
   const files = Array.from({ length: 600 }, (_, i) => `src-tauri/src/generated/module_${i}.rs`);
 
-  it("checks every file in command lines below the cmd.exe limit of 8191 characters", () => {
+  it("checks every file in command lines below 8000 characters", () => {
     // Req: a push of several hundred Rust files must not exceed the Windows command-line limit.
     const run = vi.fn(() => ({ status: 0 }));
 
@@ -124,6 +124,29 @@ describe("checkRustfmt", () => {
     expect(checkRustfmt(files, run)).toBe(1);
     expect(run.mock.calls.length).toBeGreaterThan(1);
     expect(run.mock.calls.at(-1)[1].at(-1)).toBe(files.at(-1));
+  });
+
+  it("passes a path with a space to rustfmt as one argument, without a shell", () => {
+    // Req: a shell splits an unquoted path, which blocks a push of a formatted file.
+    const run = vi.fn(() => ({ status: 0 }));
+
+    checkRustfmt(["src-tauri/sp ace/a.rs"], run);
+
+    expect(run).toHaveBeenCalledWith(
+      "rustfmt",
+      expect.arrayContaining(["src-tauri/sp ace/a.rs"]),
+      expect.not.objectContaining({ shell: true }),
+    );
+  });
+
+  it("reports why rustfmt cannot start", () => {
+    // Req: without a shell, nothing else prints the reason for a rustfmt that cannot start.
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    const run = vi.fn(() => ({ status: null, error: new Error("spawnSync rustfmt ENOENT") }));
+
+    expect(checkRustfmt(["src-tauri/src/lib.rs"], run)).toBe(1);
+    expect(report).toHaveBeenCalledWith(expect.stringContaining("spawnSync rustfmt ENOENT"));
+    report.mockRestore();
   });
 });
 
@@ -392,11 +415,16 @@ describe("checkRustSuppressions", () => {
 
 describe("runEnforce", () => {
   /**
-   * Fakes git and the check tools. `failing` names one command line that exits 1.
+   * Fakes git and the check tools. `failing` names one command line that exits 1. `unstartable`
+   * names the start of one command line that cannot start.
    */
-  function fakeRun({ hasBase = true, changed = "", failing } = {}) {
+  function fakeRun({ hasBase = true, changed = "", failing, unstartable } = {}) {
     return vi.fn((command, args) => {
-      if ([command, ...args].join(" ") === failing) return { status: 1 };
+      const line = [command, ...args].join(" ");
+      if (line === failing) return { status: 1 };
+      if (unstartable && line.startsWith(unstartable)) {
+        return { status: null, error: new Error("spawn ENOENT") };
+      }
       if (args[0] === "rev-parse") return { status: hasBase ? 0 : 1 };
       return { status: 0, stdout: args.includes("--name-only") ? changed : "" };
     });
@@ -418,6 +446,18 @@ describe("runEnforce", () => {
 
     expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile: soundGitignore })).toBe(1);
   });
+
+  it.each([...REPO_WIDE_CHECKS, "rustfmt"])(
+    "blocks a push when `%s` cannot start",
+    (unstartable) => {
+      // Req: a format or lint step without an exit status must not pass the push.
+      const run = fakeRun({ changed: "src-tauri/src/lib.rs\n", unstartable });
+      const report = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile: soundGitignore })).toBe(1);
+      report.mockRestore();
+    },
+  );
 
   it("skips only the diff-scoped checks and passes when no base can be resolved", () => {
     // Req: without a base, the diff-scoped checks are skipped and a sound checkout passes.
