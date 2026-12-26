@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-2025]
+        platform: [windows-2025, macos-latest]
 
     defaults:
       run:
@@ -41,6 +41,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      # Clippy and the tests pass with an invalid icon, but `tauri dev` stops at startup on macOS.
+      - name: Check the macOS icon
+        if: runner.os == 'macOS'
+        run: |
+          if [[ "$(head -c 4 icons/icon.icns)" != "icns" ]]; then
+            echo "::error::src-tauri/icons/icon.icns does not start with 'icns'."
+            exit 1
+          fi
 
       - name: Setup Rust
         run: rustup toolchain install --no-self-update
