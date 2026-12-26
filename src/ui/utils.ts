@@ -172,17 +172,21 @@ export function updateStatus(
 }
 
 /**
- * Formats an ISO date string as dd/MMM/yyyy hh:mm:ss AM/PM in local time. Returns the input
- * for an invalid date.
+ * Formats an ISO date string as dd/MMM/yyyy hh:mm:ss AM/PM. The output shows the date and time
+ * fields of the text, with no conversion by its offset or to the zone of the webview. Returns the
+ * input for an invalid date.
  */
 export function formatDate(isoString: string): string {
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) {
+  // The fields, read and formatted as UTC, so that no zone changes them.
+  const date = new Date(isoString.replace(/(Z|[+-]\d{2}:\d{2})?$/i, "Z"));
+  // The first check rejects a bad offset, which the replacement above removes.
+  if (Number.isNaN(new Date(isoString).getTime()) || Number.isNaN(date.getTime())) {
     return isoString;
   }
 
   // Parts, because the en-US order and spacing differ from the output format.
   const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
     day: "2-digit",
     month: "short",
     year: "numeric",
