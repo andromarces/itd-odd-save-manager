@@ -2,15 +2,30 @@ use super::common::{BACKUP_DIR_NAME, INDEX_FILE_NAME};
 use super::data::SourceMetadata;
 use crate::atomic_file::{load_json, write_atomic};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+static STORE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Locks the backup store. An operation that changes the index or checks and then changes a
+/// backup folder holds the guard from its first read to its last write.
+///
+/// The lock is not reentrant: only an outer operation takes it, never `BackupStore`,
+/// `load_index`, `save_index`, or a listing. It is the innermost lock: a holder takes no other
+/// application lock, and never calls `FileWatcher::start` or `stop`, which join a thread that
+/// takes this lock.
+pub(crate) fn lock_store() -> MutexGuard<'static, ()> {
+    STORE_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub(crate) struct BackupIndex {
-    pub(crate) games: HashMap<u32, IndexEntry>,
+    // Sorted maps give equal indexes equal bytes, so an unchanged index is not written again.
+    pub(crate) games: BTreeMap<u32, IndexEntry>,
     #[serde(default)]
-    pub(crate) notes: HashMap<String, String>,
+    pub(crate) notes: BTreeMap<String, String>,
 }
 
 impl BackupIndex {
@@ -91,8 +106,16 @@ pub(crate) fn load_index(backup_root: &Path) -> BackupIndex {
 }
 
 /// Saves the given index to the backup root directory using an atomic write.
+/// An empty index creates no file.
 pub(crate) fn save_index(backup_root: &Path, index: &BackupIndex) -> Result<(), String> {
     let index_path = backup_root.join(INDEX_FILE_NAME);
+    // An absent file already loads as an empty index.
+    if index.games.is_empty()
+        && index.notes.is_empty()
+        && matches!(index_path.try_exists(), Ok(false))
+    {
+        return Ok(());
+    }
     let content = serde_json::to_string(index).map_err(|e| e.to_string())?;
     write_atomic::<BackupIndex>(&index_path, content.as_bytes()).map_err(|e| e.to_string())
 }
@@ -117,6 +140,32 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .ends_with(".tmp")));
+    }
+
+    /// Requirement: an index that an earlier version wrote still loads, in any key order and
+    /// without a `notes` key. Not redundant: the other load tests read bytes of this version.
+    #[test]
+    fn test_load_index_of_earlier_format() {
+        let dir = tempdir().unwrap();
+        let entry = |folder: &str| {
+            format!(
+                r#"{{"last_hash":"h","last_source_size":1,"last_source_modified":1700000000000000000,"last_backup_path":"{folder}"}}"#
+            )
+        };
+        let games = format!(r#""games":{{"10":{},"2":{}}}"#, entry("ten"), entry("two"));
+
+        for (content, notes) in [
+            (format!(r#"{{"notes":{{"b":"2","a":"1"}},{games}}}"#), 2),
+            (format!("{{{games}}}"), 0),
+        ] {
+            fs::write(dir.path().join(INDEX_FILE_NAME), &content).unwrap();
+
+            let loaded = load_index(dir.path());
+
+            assert_eq!(loaded.games[&2].last_backup_path, "two", "{content}");
+            assert_eq!(loaded.games[&10].last_backup_path, "ten", "{content}");
+            assert_eq!(loaded.notes.len(), notes, "{content}");
+        }
     }
 
     /// Verifies a missing index loads as empty and creates no quarantine file.

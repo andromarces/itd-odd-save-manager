@@ -1,4 +1,4 @@
-use crate::backup::cleanup::delete_backups_batch;
+use crate::backup::cleanup::{delete_backup, delete_backups_batch};
 use crate::backup::common::{BACKUP_DIR_NAME, INDEX_FILE_NAME};
 use crate::backup::create::{perform_backup_for_game, perform_backup_for_game_internal};
 use crate::backup::data::{build_save_paths, BackupInfo};
@@ -719,22 +719,20 @@ fn test_persist_failure_propagates_from_restore() {
         let mut f = File::create(&main_sav).unwrap();
         writeln!(f, "original").unwrap();
     }
-    let backup_folder = perform_backup_for_game(save_dir, game_number, 100)
+    let older_backup = perform_backup_for_game(save_dir, game_number, 100)
         .unwrap()
         .unwrap();
     assert!(index_path.exists());
 
-    // Modify the save so the restore has content to copy back.
-    {
-        let mut f = File::create(&main_sav).unwrap();
-        writeln!(f, "corrupted").unwrap();
-    }
+    // A newer backup, so that the restore of the older one must change the index.
+    write_save(&main_sav, "newer", 1);
+    perform_backup_for_game(save_dir, game_number, 100).unwrap();
 
     let mut perms = fs::metadata(&index_path).unwrap().permissions();
     perms.set_readonly(true);
     fs::set_permissions(&index_path, perms.clone()).unwrap();
 
-    let result = restore_backup(&backup_folder, save_dir);
+    let result = restore_backup(&older_backup, save_dir);
 
     perms.set_readonly(false);
     fs::set_permissions(&index_path, perms).unwrap();
@@ -979,4 +977,101 @@ fn test_equal_instants_order_by_numeric_suffix() {
         .collect();
     let expected = [" (10)", " (9)", " (2)", ""].map(|s| format!("{base}{s}"));
     assert_eq!(listed, expected);
+}
+
+/// Gives the index file an old modified time and returns it. A later write replaces the time.
+fn age_index(save_dir: &Path) -> SystemTime {
+    let aged = epoch(1_600_000_000);
+    File::options()
+        .write(true)
+        .open(save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME))
+        .unwrap()
+        .set_modified(aged)
+        .unwrap();
+    aged
+}
+
+fn index_modified(save_dir: &Path) -> SystemTime {
+    fs::metadata(save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME))
+        .unwrap()
+        .modified()
+        .unwrap()
+}
+
+/// Requirement: a note edit that changes nothing does not rewrite the index file.
+/// Not redundant: the other note tests change the stored note.
+#[test]
+fn test_unchanged_note_edits_do_not_rewrite_index() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    set_backup_note(save_dir, "kept", Some("note".to_string())).unwrap();
+    let aged = age_index(save_dir);
+
+    for (case, folder, note) in [
+        ("clear a missing note", "other", None),
+        ("blank a missing note", "other", Some("  ")),
+        ("save the same note", "kept", Some(" note ")),
+    ] {
+        set_backup_note(save_dir, folder, note.map(str::to_string)).unwrap();
+        assert_eq!(index_modified(save_dir), aged, "{case}");
+    }
+}
+
+/// Requirement: a delete that removes no index entry does not rewrite the index file.
+/// Not redundant: the other delete tests remove entries.
+#[test]
+fn test_deletes_without_index_entries_do_not_rewrite_index() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folder = save_dir
+        .join(BACKUP_DIR_NAME)
+        .join("Game 1 - 01-Jan-2024 10-00-00 AM");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("gamesave_0.sav"), "data").unwrap();
+    set_backup_note(save_dir, "kept", Some("note".to_string())).unwrap();
+    let aged = age_index(save_dir);
+
+    assert_eq!(
+        delete_backups_batch(save_dir, &[5], false, true).unwrap(),
+        0
+    );
+    assert_eq!(index_modified(save_dir), aged, "batch delete");
+
+    delete_backup(save_dir, &folder).unwrap();
+    assert!(!folder.exists());
+    assert_eq!(index_modified(save_dir), aged, "single delete");
+}
+
+/// Requirement: an operation that changes nothing does not create an absent index file.
+/// Not redundant: the other no-op tests start with an index file.
+#[test]
+fn test_no_op_operations_create_no_index_file() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folder = save_dir
+        .join(BACKUP_DIR_NAME)
+        .join("Game 1 - 01-Jan-2024 10-00-00 AM");
+    fs::create_dir_all(&folder).unwrap();
+    let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+
+    set_backup_note(save_dir, "other", None).unwrap();
+    assert!(!index_path.exists(), "clear note");
+
+    delete_backups_batch(save_dir, &[5], false, true).unwrap();
+    assert!(!index_path.exists(), "batch delete");
+
+    delete_backup(save_dir, &folder).unwrap();
+    assert!(!index_path.exists(), "single delete");
+}
+
+/// Requirement: clearing a note does not create the backup folder.
+/// Not redundant: the other no-op tests start with a backup folder.
+#[test]
+fn test_clearing_a_note_creates_no_backup_folder() {
+    let dir = tempdir().unwrap();
+
+    set_backup_note(dir.path(), "folder", None).unwrap();
+    set_backup_note(dir.path(), "folder", Some(" ".to_string())).unwrap();
+
+    assert!(!dir.path().join(BACKUP_DIR_NAME).exists());
 }

@@ -1,12 +1,12 @@
 use super::data::BackupInfo;
-use super::index::{BackupIndex, BackupStore};
+use super::index::{lock_store, BackupIndex, BackupStore};
 use super::listing::get_backups;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Deletes a specific backup folder.
-pub fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
+fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
     if !backup_folder_path.exists() {
         return Err("Backup folder does not exist".to_string());
     }
@@ -22,6 +22,24 @@ pub fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Deletes one backup folder of `save_dir` and prunes its index entries.
+pub fn delete_backup(save_dir: &Path, backup_folder_path: &Path) -> Result<(), String> {
+    let folder_name = backup_folder_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _store_lock = lock_store();
+
+    delete_backup_folder(backup_folder_path)?;
+
+    if let Some(mut store) = BackupStore::load_if_exists(save_dir)? {
+        store.index.prune_deleted(&folder_name);
+        store.save()?;
+    }
+
+    Ok(())
+}
+
 /// Batch deletes backups based on criteria.
 pub fn delete_backups_batch(
     save_dir: &Path,
@@ -29,6 +47,7 @@ pub fn delete_backups_batch(
     keep_latest: bool,
     delete_locked: bool,
 ) -> Result<usize, String> {
+    let _store_lock = lock_store();
     let mut backups = get_backups(save_dir, false, None)?;
     let mut deleted_count = 0;
     let mut store_opt = BackupStore::load_if_exists(save_dir)?;

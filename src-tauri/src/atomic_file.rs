@@ -72,6 +72,7 @@ fn preserve_copy(path: &Path, bytes: &[u8], stamp: &str) -> io::Result<PathBuf> 
 }
 
 /// Writes `contents` to `path` so that readers see either the old or the new file, never a partial one.
+/// A file that already holds `contents` is not written again.
 ///
 /// If `path` already holds a file that does not parse as `T`, the bytes are first copied to
 /// `<name>.corrupt-<timestamp>[-n]`. If that copy fails, or the file cannot be read, the save
@@ -91,6 +92,7 @@ fn write_atomic_with_stamp<T: DeserializeOwned>(
     stamp: &str,
 ) -> io::Result<()> {
     match fs::read(path) {
+        Ok(existing) if existing == contents => return Ok(()),
         Ok(existing) => {
             if serde_json::from_slice::<T>(&existing).is_err() {
                 let preserved = preserve_copy(path, &existing, stamp).inspect_err(|e| {

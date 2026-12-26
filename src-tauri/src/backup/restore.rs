@@ -1,7 +1,7 @@
 use super::common::{BACKUP_DIR_NAME, HASH_FILE_NAME};
 use super::data::{build_save_paths, read_source_metadata};
 use super::hashing::calculate_hash;
-use super::index::{BackupStore, IndexEntry};
+use super::index::{lock_store, BackupStore, IndexEntry};
 use crate::filename_utils;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,6 +35,7 @@ fn validate_backup_source(
 
 /// Restores a backup folder to the save directory.
 pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Result<(), String> {
+    let _store_lock = lock_store();
     if !backup_folder_path.exists() {
         return Err("Backup folder does not exist".to_string());
     }
