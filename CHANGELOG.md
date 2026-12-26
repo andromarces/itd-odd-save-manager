@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backup index persistence prunes entries for deleted backups.
 - Batch backup logic in the watcher fetches backups per game number.
 - Backup list loading deduplicates requests and limits concurrency.
-- `jiff` replaces the unmaintained `chrono` crate for backup timestamps. A backup folder named with a local time that a clock change skips is now listed. A backup folder named under another time zone offset now takes its time from the saved file, if that file time is finer than 10 ms, as an NTFS drive stores it; otherwise from the folder name.
+- `jiff` replaces the unmaintained `chrono` crate for backup timestamps. A backup folder named with a local time that a clock change skips is now listed. A backup is listed with the time of its saved file when that time matches the folder name, also in whole seconds. A file time in an even second at most 2 seconds later, as a copy through FAT32 or a Windows Explorer ZIP file rounds it, also counts, and the backup is then listed at the second that matches the name. When neither matches, a folder named under another time zone offset takes the file time only if it is finer than 10 ms, as an NTFS drive stores it; otherwise the folder name applies.
 - Watcher reliability and state consistency are improved.
 - Backup file hashing is improved.
 - Linux support is removed. The application targets Windows only.
