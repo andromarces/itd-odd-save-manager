@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { logActivity, safeInvoke, withBusyButton } from "./utils";
-import type { AppElements } from "./dom";
+import { showSettings, type AppElements } from "./dom";
 import type { AppConfig } from "./types";
 
 type SettingsElements = Pick<
@@ -24,24 +24,24 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
   /**
    * Shows the settings that the running backend uses, as `get_config` returns
    * them, without a second alert or log entry. A save that fails can still change
-   * a part of them. A limit that is being typed stays.
+   * a part of them. A failed read leaves the controls unknown. A limit that is
+   * being typed stays.
    */
   async function showStoredSettings(): Promise<void> {
+    let config: AppConfig | null = null;
     try {
-      const config = await invoke<AppConfig>("get_config");
-      // A save that was queued during the read holds newer control values.
-      if (pendingSaves > 1) return;
-      elements.autoLaunchCheck.checked = config.auto_launch_game;
-      elements.autoCloseCheck.checked = config.auto_close;
-      const limit = String(config.max_backups_per_game);
-      // Without focus, a draft either fired `change`, which queued a save, or ended unchanged.
-      if (limitTyped && document.activeElement === elements.maxBackupsInput) {
-        skippedLimit = limit;
-      } else {
-        elements.maxBackupsInput.value = limit;
-      }
+      config = await invoke<AppConfig>("get_config");
     } catch (error) {
       console.error("Failed to read the stored settings:", error);
+    }
+    // A save that was queued during the read holds newer control values.
+    if (pendingSaves > 1) return;
+    const limit = showSettings(elements, config);
+    // Without focus, a draft either fired `change`, which queued a save, or ended unchanged.
+    if (limitTyped && document.activeElement === elements.maxBackupsInput) {
+      skippedLimit = limit;
+    } else {
+      elements.maxBackupsInput.value = limit;
     }
   }
 
@@ -55,7 +55,9 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
 
     const rawMax = Math.trunc(elements.maxBackupsInput.valueAsNumber);
     const maxBackups = isNaN(rawMax) ? 100 : Math.max(0, rawMax);
-    elements.maxBackupsInput.value = String(maxBackups);
+    // An empty unknown limit stays empty, so that the fallback does not look saved.
+    const input = elements.maxBackupsInput;
+    if (input.value !== "" || !input.hasAttribute("data-unknown")) input.value = String(maxBackups);
     limitTyped = false;
     skippedLimit = null;
 

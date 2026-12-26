@@ -1,3 +1,4 @@
+use crate::atomic_file::failing_reads;
 use crate::backup::cleanup::{delete_backup, delete_backups_batch};
 use crate::backup::common::{BACKUP_DIR_NAME, INDEX_FILE_NAME};
 use crate::backup::create::{perform_backup_for_game, perform_backup_for_game_internal};
@@ -1314,4 +1315,87 @@ fn test_restore_and_deletion_log_the_backup_once() {
     let (result, entries) = crate::test_log::capture(|| delete_backup(save_dir, &backup));
     result.unwrap();
     assert_eq!(info_entries_naming(&entries, &name, "private note"), 1);
+}
+
+/// Reads every file below `dir`, keyed by path.
+fn file_snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(file_snapshot(&path));
+        } else {
+            files.insert(path.clone(), fs::read(&path).unwrap());
+        }
+    }
+    files
+}
+
+/// Requirement: a note edit with an index that one read cannot get returns an error and keeps the
+/// old notes.
+/// Not redundant: the other note tests read the index without a failure.
+#[test]
+fn test_note_edit_with_unreadable_index_keeps_old_notes() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folders = noted_backups(save_dir, 0..2);
+    let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+    let before = fs::read(&index_path).unwrap();
+
+    let result = {
+        let _fail = failing_reads::inject(&index_path, 0, 1);
+        set_backup_note(save_dir, &folder_name(&folders[0]), Some("new".to_string()))
+    };
+
+    let error = result.expect_err("the edit must fail");
+    assert!(
+        error.contains("backup index could not be read"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(fs::read(&index_path).unwrap(), before);
+}
+
+/// Requirement: restore, delete, batch delete, lock change, and listing with an unreadable index
+/// return the error before they change a file.
+/// Not redundant: the note test covers only the operation that already loads before its change.
+#[test]
+fn test_operations_with_unreadable_index_change_no_file() {
+    type Operation = fn(&Path, &[PathBuf]) -> Result<(), String>;
+    let operations: [(&str, Operation); 6] = [
+        ("restore", |save_dir, folders| {
+            restore_backup(&folders[0], save_dir)
+        }),
+        ("delete", |save_dir, folders| {
+            delete_backup(save_dir, &folders[0])
+        }),
+        ("batch delete", |save_dir, _| {
+            delete_backups_batch(save_dir, &[1], false, true).map(|_| ())
+        }),
+        ("lock", |_, folders| set_backup_lock(&folders[0], true)),
+        ("unlock", |_, folders| set_backup_lock(&folders[1], false)),
+        ("list", |save_dir, _| {
+            get_backups(save_dir, false, None).map(|_| ())
+        }),
+    ];
+
+    for (name, operation) in operations {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let folders = noted_backups(save_dir, 0..2);
+        set_backup_lock(&folders[1], true).unwrap();
+        let before = file_snapshot(save_dir);
+        let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+
+        let result = {
+            let _fail = failing_reads::inject(&index_path, 0, 1);
+            operation(save_dir, &folders)
+        };
+
+        let error = result.expect_err(name);
+        assert!(
+            error.contains("backup index could not be read"),
+            "{name}: {error}"
+        );
+        assert_eq!(file_snapshot(save_dir), before, "{name}");
+    }
 }

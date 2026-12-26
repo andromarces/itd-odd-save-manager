@@ -47,6 +47,7 @@ fn bootstrap_config(config_path: &Path) -> (AppConfig, Vec<startup_log::Message>
         // Auto-detect save path if not set (Windows only)
         #[cfg(target_os = "windows")]
         if config.save_path.is_none()
+            && !config.file_unreadable
             && let Some(path) = save_paths::detect_windows_local_save_path()
         {
             let path_str = path.to_string_lossy().to_string();
@@ -314,12 +315,13 @@ mod tests {
         assert!(entries[3].1.contains("preserved at"));
     }
 
-    /// Requirement: a read error of the settings file and a failed save of the detected path are
-    /// returned as errors.
-    /// Not redundant: the damaged-file test covers only a successful save.
+    /// Requirement: a settings file that cannot be read gives default settings that are marked
+    /// unreadable, without path detection or a write, and a failed save of the detected path for a
+    /// missing file is returned as an error.
+    /// Not redundant: the other bootstrap tests use a file that is readable or damaged.
     #[test]
     fn bootstrap_config_returns_read_and_save_errors() {
-        use log::Level::{Error, Info};
+        use log::Level::{Error, Info, Warn};
 
         let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
         let mock_profile = temp_dir.path().join("UserProfile");
@@ -331,6 +333,23 @@ mod tests {
         )
         .expect("failed to create mock save dir");
 
+        let (config, messages) = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
+
+        assert!(config.file_unreadable);
+        assert_eq!(config.save_path, None, "no detection");
+        assert!(config_path.is_dir());
+        let ((), entries) = test_log::capture(|| startup_log::replay(messages));
+        assert_entries(
+            &entries,
+            &[
+                (Info, "Loading configuration from:"),
+                (Warn, "Failed to read Configuration file, trying again"),
+                (Error, "Failed to read Configuration file"),
+            ],
+        );
+
+        // A failed save of the detected path: the folder of the settings file is missing.
+        let config_path = temp_dir.path().join("missing").join("config.json");
         let (_, messages) = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
 
         let ((), entries) = test_log::capture(|| startup_log::replay(messages));
@@ -338,9 +357,8 @@ mod tests {
             &entries,
             &[
                 (Info, "Loading configuration from:"),
-                (Error, "Failed to read Configuration file"),
+                (Info, "Configuration file not found"),
                 (Info, "Auto-detected save path:"),
-                (Error, "Failed to read"),
                 (Error, "Failed to write config file:"),
                 (Error, "Failed to save auto-detected config:"),
             ],

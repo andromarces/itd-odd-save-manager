@@ -56,6 +56,12 @@ impl FileWatcher {
         self.limit.store(limit, Ordering::SeqCst);
     }
 
+    /// Returns the limit that the next batch reads.
+    #[cfg(test)]
+    pub(crate) fn limit(&self) -> usize {
+        self.limit.load(Ordering::SeqCst)
+    }
+
     /// Serializes "read the save path, then start" sequences, so a start cannot use a path that
     /// another caller replaced. Lock order: take this before the config mutex, never after it.
     pub fn lock_path_changes(&self) -> MutexGuard<'_, ()> {
@@ -139,7 +145,10 @@ pub(crate) fn resolve_watch_target(path: &Path) -> Result<PathBuf, String> {
 ///
 /// Returns `true` if at least one backup was successfully created. Holds the backup store lock
 /// until the index is saved.
-fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: usize) -> bool {
+///
+/// Empties `game_numbers`, except when the index cannot be read. The batch then changes no file,
+/// and the caller's next batch covers the games.
+fn perform_batch_backups(save_dir: &Path, game_numbers: &mut HashSet<u32>, limit: usize) -> bool {
     if game_numbers.is_empty() {
         return false;
     }
@@ -152,8 +161,14 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
             save_dir, e
         )
     }) {
+        let mut index = match load_index(&backup_root) {
+            Ok(index) => index,
+            Err(e) => {
+                error!("No backup is made until the next change: {}", e);
+                return false;
+            }
+        };
         remove_stale_staging_dirs(&backup_root);
-        let mut index = load_index(&backup_root);
         let loaded = index.clone();
 
         // One enumeration for the whole batch. Each game only reads and prunes its own
@@ -166,18 +181,20 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
             );
         }
 
-        for &game_number in game_numbers {
+        for &game_number in game_numbers.iter() {
             // A listing error must only affect the game that owns the failing folder, so on
             // failure each game lists on its own, as before the shared listing.
             let own_listing;
             let backups = match &shared {
                 Ok(all) => all,
                 Err(_) => {
-                    own_listing = crate::backup::get_backups(save_dir, true, Some(game_number))
-                        .inspect_err(|e| {
-                            warn!("Backup listing failed for game {}: {}", game_number, e)
-                        })
-                        .unwrap_or_default();
+                    own_listing = crate::backup::get_backups_for_games(
+                        save_dir,
+                        true,
+                        &HashSet::from([game_number]),
+                    )
+                    .inspect_err(|e| warn!("Backup listing failed for game {}: {}", game_number, e))
+                    .unwrap_or_default();
                     &own_listing
                 }
             };
@@ -200,6 +217,7 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
             error!("Failed to persist backup index: {}", e);
         }
     }
+    game_numbers.clear();
     backups_created
 }
 
@@ -207,11 +225,16 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
 ///
 /// Returns `true` if at least one backup was successfully created during the scan.
 pub(crate) fn scan_and_backup_existing(save_dir: &Path, limit: usize) -> bool {
+    scan_into(save_dir, limit, &mut HashSet::new())
+}
+
+/// Like `scan_and_backup_existing`, but leaves the games in `pending_games` when the index cannot
+/// be read.
+fn scan_into(save_dir: &Path, limit: usize, pending_games: &mut HashSet<u32>) -> bool {
     info!("Performing initial scan of {:?}", save_dir);
     if let Ok(entries) = std::fs::read_dir(save_dir)
         .inspect_err(|e| error!("Failed to read the save folder {:?}: {}", save_dir, e))
     {
-        let mut pending_games = HashSet::new();
         let entries = entries.filter_map(|entry| {
             entry
                 .inspect_err(|e| error!("Failed to read an entry of {:?}: {}", save_dir, e))
@@ -230,7 +253,7 @@ pub(crate) fn scan_and_backup_existing(save_dir: &Path, limit: usize) -> bool {
                 pending_games.insert(info.game_number);
             }
         }
-        return perform_batch_backups(save_dir, &pending_games, limit);
+        return perform_batch_backups(save_dir, pending_games, limit);
     }
     false
 }
@@ -242,14 +265,15 @@ fn debounce_loop(
     limit: Arc<AtomicUsize>,
     on_backup: Option<BackupCallback>,
 ) {
+    let mut pending_games: HashSet<u32> = HashSet::new();
+
     // Initial Scan: Check for existing saves that need backup
-    if scan_and_backup_existing(&save_dir, limit.load(Ordering::SeqCst))
+    if scan_into(&save_dir, limit.load(Ordering::SeqCst), &mut pending_games)
         && let Some(cb) = &on_backup
     {
         cb();
     }
 
-    let mut pending_games: HashSet<u32> = HashSet::new();
     let mut last_change_time = std::time::Instant::now();
     let mut pending_change = false;
 
@@ -262,12 +286,14 @@ fn debounce_loop(
                     "Debounce timeout. Backing up {} games.",
                     pending_games.len()
                 );
-                if perform_batch_backups(&save_dir, &pending_games, limit.load(Ordering::SeqCst))
-                    && let Some(cb) = &on_backup
+                if perform_batch_backups(
+                    &save_dir,
+                    &mut pending_games,
+                    limit.load(Ordering::SeqCst),
+                ) && let Some(cb) = &on_backup
                 {
                     cb();
                 }
-                pending_games.clear();
                 pending_change = false;
                 Duration::from_secs(60)
             } else {
@@ -304,6 +330,7 @@ fn debounce_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atomic_file::failing_reads;
     use crate::config::{AppConfig, ConfigState};
     use crate::game_manager::back_up_before_exit;
     use tempfile::tempdir;
@@ -343,7 +370,7 @@ mod tests {
 
         let _reset = ClearFailingGames;
         FAILING_GAMES.with(|games| games.borrow_mut().insert(1));
-        let created = perform_batch_backups(save_dir, &HashSet::from([0, 1]), 2);
+        let created = perform_batch_backups(save_dir, &mut HashSet::from([0, 1]), 2);
 
         assert!(created);
         let game_0 = crate::backup::get_backups(save_dir, true, Some(0)).unwrap();
@@ -376,7 +403,11 @@ mod tests {
         let file = backup_root.join(".staging-1-1");
         std::fs::write(&file, "a file, not a folder").unwrap();
 
-        assert!(perform_batch_backups(save_dir, &HashSet::from([0]), 100));
+        assert!(perform_batch_backups(
+            save_dir,
+            &mut HashSet::from([0]),
+            100
+        ));
 
         assert!(
             !leftover.exists(),
@@ -408,7 +439,11 @@ mod tests {
             .open(leftover.join("stray"))
             .unwrap();
 
-        assert!(perform_batch_backups(save_dir, &HashSet::from([0]), 100));
+        assert!(perform_batch_backups(
+            save_dir,
+            &mut HashSet::from([0]),
+            100
+        ));
 
         let backups = crate::backup::get_backups(save_dir, false, None).unwrap();
         assert_eq!(backups.len(), 1);
@@ -433,7 +468,11 @@ mod tests {
             std::fs::write(folder.join("stray"), "partial").unwrap();
         }
 
-        assert!(perform_batch_backups(save_dir, &HashSet::from([0]), 100));
+        assert!(perform_batch_backups(
+            save_dir,
+            &mut HashSet::from([0]),
+            100
+        ));
 
         assert!(live.join("stray").exists(), "live folder must survive");
         assert!(!leftover.exists(), "leftover of another process must go");
@@ -461,7 +500,7 @@ mod tests {
             std::fs::create_dir_all(save_dir.join(".backups").join(format!("folder {n}"))).unwrap();
         }
         write_saves(0);
-        assert!(perform_batch_backups(save_dir, &games, 2));
+        assert!(perform_batch_backups(save_dir, &mut games.clone(), 2));
 
         let start = std::sync::Barrier::new(2);
         thread::scope(|scope| {
@@ -480,14 +519,14 @@ mod tests {
             // Each round has new saves, so each batch copies files and changes the index.
             for round in 1.. {
                 write_saves(round);
-                perform_batch_backups(save_dir, &games, 2);
+                perform_batch_backups(save_dir, &mut games.clone(), 2);
                 if notes.is_finished() {
                     break;
                 }
             }
         });
 
-        let index = load_index(&ensure_backup_root(save_dir).unwrap());
+        let index = load_index(&ensure_backup_root(save_dir).unwrap()).unwrap();
         assert_eq!(index.notes.len(), NOTES);
     }
 
@@ -662,7 +701,7 @@ mod tests {
         std::fs::write(&not_a_folder, "data").unwrap();
 
         let (created, entries) = crate::test_log::capture(|| {
-            perform_batch_backups(&not_a_folder, &HashSet::from([0]), 100)
+            perform_batch_backups(&not_a_folder, &mut HashSet::from([0]), 100)
         });
 
         assert!(!created);
@@ -691,5 +730,111 @@ mod tests {
                 == 1,
             "unexpected entries: {entries:#?}"
         );
+    }
+
+    /// Creates a save folder with a noted backup of game 0 and a newer, not yet backed up save.
+    /// Returns the folder and its index path.
+    fn folder_with_noted_backup_and_new_save() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempdir().unwrap();
+        let save = dir.path().join("gamesave_0.sav");
+        std::fs::write(&save, "old").unwrap();
+        assert!(scan_and_backup_existing(dir.path(), 100));
+        let backup = &crate::backup::get_backups(dir.path(), false, None).unwrap()[0];
+        crate::backup::set_backup_note(dir.path(), &backup.filename, Some("keep".to_string()))
+            .unwrap();
+        std::fs::write(&save, "newer data").unwrap();
+        let index_path = dir.path().join(".backups").join("index.json");
+        (dir, index_path)
+    }
+
+    /// Requirement: a batch with an unreadable index logs one error, changes no file, and keeps
+    /// its games pending.
+    /// Not redundant: no other batch test fails the index read.
+    #[test]
+    fn test_batch_with_unreadable_index_changes_nothing() {
+        let (dir, index_path) = folder_with_noted_backup_and_new_save();
+        let save_dir = dir.path();
+        let leftover = save_dir
+            .join(".backups")
+            .join(format!(".staging-{}-1", std::process::id() + 1));
+        std::fs::create_dir(&leftover).unwrap();
+        let before = std::fs::read(&index_path).unwrap();
+        let mut pending = HashSet::from([0]);
+
+        let (created, entries) = crate::test_log::capture(|| {
+            let _fail = failing_reads::inject(&index_path, 0, 1);
+            perform_batch_backups(save_dir, &mut pending, 100)
+        });
+
+        assert!(!created);
+        assert_eq!(pending, HashSet::from([0]));
+        assert!(leftover.exists(), "no file may change");
+        assert_eq!(std::fs::read(&index_path).unwrap(), before);
+        assert_eq!(
+            std::fs::read_dir(save_dir.join(".backups"))
+                .unwrap()
+                .count(),
+            3
+        );
+        assert!(
+            entries.iter().any(|(level, _)| *level == log::Level::Error),
+            "unexpected entries: {entries:#?}"
+        );
+    }
+
+    /// Requirement: the next change of any game also covers the games of a batch that the
+    /// unreadable index stopped, the initial scan included.
+    /// Not redundant: the other test calls one batch and cannot see the pending set of the loop.
+    #[test]
+    fn test_next_change_covers_games_of_unreadable_index_batch() {
+        let (dir, index_path) = folder_with_noted_backup_and_new_save();
+        let save_dir = dir.path().to_path_buf();
+        let (tx, rx) = channel();
+        // A change of another game, which is read after the initial scan.
+        tx.send(Ok(
+            notify::Event::new(notify::EventKind::Any).add_path(save_dir.join("gamesave_1.sav"))
+        ))
+        .unwrap();
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        let (done_tx, done_rx) = channel::<()>();
+        // Ends the loop after the first backup, or after a bound.
+        let stopper = thread::spawn(move || {
+            let _ = done_rx.recv_timeout(Duration::from_secs(10));
+            tx.lock().unwrap().take();
+        });
+        let on_backup: BackupCallback = Arc::new(move || {
+            let _ = done_tx.send(());
+        });
+
+        {
+            let _fail = failing_reads::inject(&index_path, 0, 1);
+            debounce_loop(
+                rx,
+                save_dir.clone(),
+                Arc::new(AtomicUsize::new(100)),
+                Some(on_backup),
+            );
+        }
+        stopper.join().unwrap();
+
+        let backups = crate::backup::get_backups(&save_dir, false, None).unwrap();
+        assert_eq!(backups.len(), 2, "game 0 must be backed up");
+        assert!(backups.iter().any(|b| b.note.as_deref() == Some("keep")));
+    }
+
+    /// Requirement: an index that cannot be read after the batch loaded it causes no duplicate
+    /// backup and no skipped limit.
+    /// Not redundant: the other test fails the first read, which stops the batch.
+    #[test]
+    fn test_batch_reads_unreadable_index_only_once() {
+        let (dir, index_path) = folder_with_noted_backup_and_new_save();
+        let save_dir = dir.path();
+        let _fail = failing_reads::inject(&index_path, 1, usize::MAX);
+
+        assert!(perform_batch_backups(save_dir, &mut HashSet::from([0]), 1));
+
+        drop(_fail);
+        let backups = crate::backup::get_backups(save_dir, false, None).unwrap();
+        assert_eq!(backups.len(), 1, "the limit must apply");
     }
 }

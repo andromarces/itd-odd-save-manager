@@ -33,7 +33,8 @@ fn validate_backup_source(
     Ok((source, folder_name, info))
 }
 
-/// Restores a backup folder to the save directory.
+/// Restores a backup folder to the save directory. An index that cannot be read is an error, and no
+/// file is copied.
 pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Result<(), String> {
     let _store_lock = lock_store();
     if !backup_folder_path.exists() {
@@ -45,6 +46,9 @@ pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Resu
     // Validate before any file is copied.
     let (backup_folder_path, _, _) = validate_backup_source(backup_folder_path, target_save_dir)?;
     let backup_folder_path = backup_folder_path.as_path();
+    // Loaded before the copy, so an index that cannot be read stops the operation.
+    // `new` creates no folder here: the check above found `.backups`.
+    let store = BackupStore::new(target_save_dir)?;
 
     let mut restored_any = false;
 
@@ -69,7 +73,7 @@ pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Resu
             backup_folder_path,
             target_save_dir
         );
-        update_index_after_restore(backup_folder_path, target_save_dir)
+        update_index_after_restore(store, backup_folder_path, target_save_dir)
     } else {
         Err("No valid save files found in backup folder to restore".to_string())
     }
@@ -77,6 +81,7 @@ pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Resu
 
 /// Updates the backup index after a successful restore when possible.
 fn update_index_after_restore(
+    mut store: BackupStore,
     backup_folder_path: &Path,
     target_save_dir: &Path,
 ) -> Result<(), String> {
@@ -103,7 +108,6 @@ fn update_index_after_restore(
         hash
     };
 
-    let mut store = BackupStore::new(target_save_dir)?;
     store.index.games.insert(
         info.game_number,
         IndexEntry::from_source(hash, &source, folder_name),

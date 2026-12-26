@@ -130,24 +130,72 @@ fn write_atomic_with_stamp<T: DeserializeOwned>(
     result
 }
 
-/// Loads and parses a JSON file. Returns `None` if the file is missing or damaged.
+/// Injects read failures into `load_json`, for one path on the current thread.
+#[cfg(test)]
+pub(crate) mod failing_reads {
+    use std::cell::RefCell;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        /// The path, the reads that still pass, and the reads that then fail.
+        static SEAM: RefCell<Option<(PathBuf, usize, usize)>> = const { RefCell::new(None) };
+    }
+
+    /// Removes the failure on drop, so a panic cannot leak it to a later test.
+    #[must_use]
+    pub(crate) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SEAM.with(|seam| seam.borrow_mut().take());
+        }
+    }
+
+    /// After `pass` reads of `path`, the next `fail` reads of it fail with an injected error.
+    pub(crate) fn inject(path: &Path, pass: usize, fail: usize) -> Guard {
+        SEAM.with(|seam| *seam.borrow_mut() = Some((path.to_path_buf(), pass, fail)));
+        Guard
+    }
+
+    pub(super) fn check(path: &Path) -> io::Result<()> {
+        SEAM.with(|seam| match seam.borrow_mut().as_mut() {
+            Some((target, pass, _)) if target == path && *pass > 0 => {
+                *pass -= 1;
+                Ok(())
+            }
+            Some((target, _, fail)) if target == path && *fail > 0 => {
+                *fail -= 1;
+                Err(io::Error::other("injected read failure"))
+            }
+            _ => Ok(()),
+        })
+    }
+}
+
+fn read_json_file(path: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    failing_reads::check(path)?;
+    fs::read(path)
+}
+
+/// Loads and parses a JSON file. Returns `Ok(None)` if the file is missing or damaged, and `Err`
+/// if it cannot be read, which is each read error other than not found.
 ///
-/// A damaged file (parse error, invalid UTF-8, or a read error other than not found) is logged at
-/// error level and left in place. The next `write_atomic` preserves it before replacing it.
-pub(crate) fn load_json<T: DeserializeOwned>(path: &Path, label: &str) -> Option<T> {
-    let bytes = match fs::read(path) {
+/// A damaged file (parse error or invalid UTF-8) is logged at error level and left in place. The
+/// next `write_atomic` preserves it before replacing it. A file that cannot be read is not logged
+/// here: the caller logs it, and must not save a value in its place.
+pub(crate) fn load_json<T: DeserializeOwned>(path: &Path, label: &str) -> io::Result<Option<T>> {
+    let bytes = match read_json_file(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             startup_log!(Info, "{} file not found at {:?}", label, path);
-            return None;
+            return Ok(None);
         }
-        Err(e) => {
-            startup_log!(Error, "Failed to read {} file {:?}: {}", label, path, e);
-            return None;
-        }
+        Err(e) => return Err(e),
     };
     match serde_json::from_slice(&bytes) {
-        Ok(value) => Some(value),
+        Ok(value) => Ok(Some(value)),
         Err(e) => {
             // A data error quotes the unexpected value, which can be note text.
             let detail = if e.is_data() {
@@ -162,7 +210,7 @@ pub(crate) fn load_json<T: DeserializeOwned>(path: &Path, label: &str) -> Option
                 path,
                 detail
             );
-            None
+            Ok(None)
         }
     }
 }
@@ -192,7 +240,7 @@ mod tests {
         let path = dir.path().join("data.json");
         write_atomic::<Value>(&path, br#"{"a":1}"#).unwrap();
         write_atomic::<Value>(&path, br#"{"a":2}"#).unwrap();
-        assert_eq!(load_json::<Value>(&path, "test").unwrap()["a"], 2);
+        assert_eq!(load_json::<Value>(&path, "test").unwrap().unwrap()["a"], 2);
         assert_eq!(dir_entries(dir.path()), vec![path]);
     }
 
@@ -200,7 +248,8 @@ mod tests {
     #[test]
     fn test_load_json_missing() {
         let dir = tempdir().unwrap();
-        assert!(load_json::<Value>(&dir.path().join("data.json"), "test").is_none());
+        let loaded = load_json::<Value>(&dir.path().join("data.json"), "test");
+        assert!(matches!(loaded, Ok(None)));
         assert!(dir_entries(dir.path()).is_empty());
     }
 
@@ -260,7 +309,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("data.json");
         fs::write(&path, b"{trunc").unwrap();
-        assert!(load_json::<Value>(&path, "test").is_none());
+        assert!(matches!(load_json::<Value>(&path, "test"), Ok(None)));
         assert_eq!(fs::read(&path).unwrap(), b"{trunc");
         assert_eq!(dir_entries(dir.path()), vec![path]);
     }
@@ -271,7 +320,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("data.json");
         fs::write(&path, b"{trunc").unwrap();
-        assert!(load_json::<Value>(&path, "test").is_none());
+        assert!(matches!(load_json::<Value>(&path, "test"), Ok(None)));
 
         write_atomic::<Value>(&path, b"{}").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"{}");
@@ -286,7 +335,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("data.json");
         fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
-        assert!(load_json::<Value>(&path, "test").is_none());
+        assert!(matches!(load_json::<Value>(&path, "test"), Ok(None)));
 
         write_atomic::<Value>(&path, b"{}").unwrap();
         let preserved = others(dir.path(), &path);
@@ -333,7 +382,7 @@ mod tests {
             load_json::<HashMap<String, HashMap<String, String>>>(&path, "test")
         });
 
-        assert!(loaded.is_none());
+        assert!(matches!(loaded, Ok(None)));
         assert!(
             matches!(&entries[..], [(log::Level::Error, m)] if !m.contains("private note")),
             "unexpected entries: {entries:#?}"

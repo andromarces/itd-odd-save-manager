@@ -75,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Log tab opens at the newest entry.
 - A failure to watch for backup updates is written to the activity log.
 - An error in the configuration status keeps the normal status layout and changes only its color.
+- A backup index that exists but cannot be read is no longer replaced by an empty one, which lost all backup notes. Listing, note edits, lock changes, restores, and deletes show an error and change nothing. Automatic backups wait for the next save change.
+- A settings file that exists but cannot be read at startup is no longer replaced by default settings. The app says so at startup and in each refused settings save, shows no default value as saved, and makes no automatic backup until it is quit from the tray and started again.
 
 ### Removed
 

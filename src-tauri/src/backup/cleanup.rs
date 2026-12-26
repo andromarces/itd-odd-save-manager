@@ -22,7 +22,8 @@ fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes one backup folder of `save_dir` and prunes its index entries.
+/// Deletes one backup folder of `save_dir` and prunes its index entries. An index that cannot be
+/// read is an error, and the folder stays.
 pub fn delete_backup(save_dir: &Path, backup_folder_path: &Path) -> Result<(), String> {
     let folder_name = backup_folder_path
         .file_name()
@@ -30,9 +31,14 @@ pub fn delete_backup(save_dir: &Path, backup_folder_path: &Path) -> Result<(), S
         .unwrap_or_default();
     let _store_lock = lock_store();
 
+    if !backup_folder_path.exists() {
+        return Err("Backup folder does not exist".to_string());
+    }
+    // Loaded before the delete, so an index that cannot be read stops the operation.
+    let store = BackupStore::load_if_exists(save_dir)?;
     delete_backup_folder(backup_folder_path)?;
 
-    if let Some(mut store) = BackupStore::load_if_exists(save_dir)? {
+    if let Some(mut store) = store {
         store.index.prune_deleted(&folder_name);
         store.save()?;
     }

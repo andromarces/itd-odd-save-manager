@@ -1,4 +1,4 @@
-use super::common::{HASH_FILE_NAME, LOCKED_FILE_NAME};
+use super::common::{BACKUP_DIR_NAME, HASH_FILE_NAME, LOCKED_FILE_NAME};
 use super::data::BackupInfo;
 use super::index::BackupStore;
 use crate::filename_utils;
@@ -29,15 +29,22 @@ pub fn get_backups(
 ///
 /// Each entry still gets a directory check. Folders of other games are then rejected before the
 /// per-folder reads: main-save existence check, metadata read, locked-marker check, and hash read.
+///
+/// Does not read the index, so `note` is `None` for each backup.
 pub fn get_backups_for_games(
     save_dir: &Path,
     include_hash: bool,
     games: &HashSet<u32>,
 ) -> Result<Vec<BackupInfo>, String> {
-    list_backups(save_dir, include_hash, Some(games))
+    list_folders(
+        &save_dir.join(BACKUP_DIR_NAME),
+        save_dir,
+        include_hash,
+        Some(games),
+    )
 }
 
-/// Shared listing; `None` lists every game.
+/// Shared listing with notes; `None` lists every game. An index that cannot be read is an error.
 fn list_backups(
     save_dir: &Path,
     include_hash: bool,
@@ -48,20 +55,36 @@ fn list_backups(
         None => return Ok(Vec::new()),
     };
 
-    let mut backups = Vec::new();
+    let mut backups = list_folders(&store.root, save_dir, include_hash, game_filter)?;
+    for info in &mut backups {
+        info.note = store.index.notes.get(&info.filename).cloned();
+    }
 
-    for entry in fs::read_dir(&store.root).map_err(|e| e.to_string())? {
+    Ok(backups)
+}
+
+/// Lists the backup folders of `backup_root`, newest first and without notes. A missing root is
+/// an empty list.
+fn list_folders(
+    backup_root: &Path,
+    save_dir: &Path,
+    include_hash: bool,
+    game_filter: Option<&HashSet<u32>>,
+) -> Result<Vec<BackupInfo>, String> {
+    let mut backups = Vec::new();
+    if !backup_root.exists() {
+        return Ok(backups);
+    }
+
+    for entry in fs::read_dir(backup_root).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
 
         if path.is_dir() {
             let folder_name = entry.file_name().to_string_lossy().to_string();
-            if let Some(mut info) =
+            if let Some(info) =
                 backup_info_from_folder(&path, &folder_name, save_dir, include_hash, game_filter)?
             {
-                if let Some(note) = store.index.notes.get(&info.filename) {
-                    info.note = Some(note.clone());
-                }
                 backups.push(info);
             }
         }
