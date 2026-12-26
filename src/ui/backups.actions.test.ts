@@ -108,6 +108,53 @@ describe("batch delete", () => {
     vi.unstubAllGlobals();
   });
 
+  // Requirement: a partly failed batch delete gives one alert and one log entry, and reloads the list; the failed actions cases never change the list.
+  it("reloads the list after a partly failed batch delete", async () => {
+    const message = "Deleted 1 backup. 1 backup could not be deleted.";
+    const backup = (name: string) => ({
+      path: `C:\\Backups\\${name}`,
+      filename: name,
+      original_filename: "gamesave_0.sav",
+      original_path: "C:\\Saves\\gamesave_0.sav",
+      size: 1,
+      modified: "2025-01-01T12:00:00Z",
+      game_number: 0,
+      locked: false,
+      hash: "hash",
+    });
+    let listed = [backup("gone"), backup("held")];
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_backups_command") {
+        return Promise.resolve({ save_path: "C:\\Saves", backups: listed });
+      }
+      listed = [backup("held")];
+      return Promise.reject(message);
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("alert", vi.fn());
+
+    const elements = renderAppShell();
+    elements.masterDeleteDialog.showModal = vi.fn();
+    elements.masterDeleteDialog.close = vi.fn();
+    const feature = createBackupsFeature(elements);
+    await feature.loadBackups();
+    elements.masterDeleteButton.click();
+    const log = document.querySelector("#activity-log") as HTMLElement;
+    log.innerHTML = "";
+
+    elements.masterDeleteConfirmBtn.click();
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(alert).toHaveBeenCalledExactlyOnceWith(`Failed to batch delete: ${message}`);
+    expect(log.childElementCount).toBe(1);
+    expect(log.textContent).toContain(message);
+    expect(log.textContent).not.toContain("Batch delete completed");
+    const rows = elements.backupsList.querySelectorAll<HTMLElement>('[data-action="delete"]');
+    expect(Array.from(rows, (button) => button.dataset.backupId)).toEqual([backup("held").path]);
+    expect(elements.masterDeleteDialog.close).not.toHaveBeenCalled();
+    feature.destroy();
+  });
+
   // Requirement: a list that was requested before a batch delete is not shown after it; no other test covers this.
   it("discards a list load that started before the batch delete", async () => {
     const lists: ((value: unknown) => void)[] = [];

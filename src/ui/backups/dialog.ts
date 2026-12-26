@@ -18,14 +18,15 @@ type DialogElements = Pick<
  */
 export class MasterDeleteController {
   private elements: DialogElements;
-  private onComplete: () => Promise<void>;
+  private onComplete: (logLoaded: boolean) => Promise<void>;
   /** Save folder of the listed backups, fixed when the dialog opens. */
   private savePath: string | null = null;
 
   /**
-   * Creates a new MasterDeleteController.
+   * Creates a new MasterDeleteController. `onComplete` reloads the list after a delete request;
+   * `logLoaded` is false after a failed one, whose error is the only log entry.
    */
-  constructor(elements: DialogElements, onComplete: () => Promise<void>) {
+  constructor(elements: DialogElements, onComplete: (logLoaded: boolean) => Promise<void>) {
     this.elements = elements;
     this.onComplete = onComplete;
 
@@ -147,11 +148,13 @@ export class MasterDeleteController {
         );
       });
 
-      if (deletedCount !== undefined) {
+      const succeeded = deletedCount !== undefined;
+      if (succeeded) {
         logActivity(`Batch delete completed. Removed ${deletedCount} backups.`);
         this.close();
-        await this.onComplete();
       }
+      // A failed batch can have deleted some backups.
+      await this.onComplete(succeeded);
     } catch (error) {
       console.error("Master delete flow failed:", error);
     }

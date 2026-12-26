@@ -45,7 +45,9 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   let idleButtonText: string | null = null; // Set while the refresh button shows busy.
   let buttonShouldBeEnabled = !elements.refreshBackupsButton.disabled;
 
-  const masterDelete = new MasterDeleteController(elements, () => loadBackups(true));
+  const masterDelete = new MasterDeleteController(elements, (logLoaded) =>
+    loadBackups(true, logLoaded),
+  );
 
   const unlistenPromise = listen("backups-updated", () => {
     void loadBackups();
@@ -123,9 +125,10 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
    * The closed-over promise reference in .finally() ensures only the currently
    * active load changes shared state, so an abandoned request's cleanup changes
    * nothing. The refresh button is busy while a load is current, a queued
-   * follow-up included.
+   * follow-up included. When logLoaded is false, a successful load of this
+   * request adds no log entry.
    */
-  function loadBackups(force = false): Promise<void> {
+  function loadBackups(force = false, logLoaded = true): Promise<void> {
     if (force) {
       loadGeneration++; // Invalidate any in-flight result
       loadInFlight = null; // Abandon deduplication so a fresh request starts
@@ -161,7 +164,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         currentList = list;
         currentBackupsMap = new Map(backups.map((b) => [b.path, b]));
         renderBackups(backups);
-        logActivity(`Loaded ${backups.length} backups.`);
+        if (logLoaded) logActivity(`Loaded ${backups.length} backups.`);
       }
       // After the render, so that no click on a stale row passes.
       awaitingReload.clear();

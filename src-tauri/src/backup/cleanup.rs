@@ -22,7 +22,10 @@ pub fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Batch deletes backups based on criteria.
+/// Batch deletes backups based on criteria and returns the number deleted.
+///
+/// A folder that cannot be deleted does not stop the batch. The call then returns an error that
+/// states both counts. The index is saved only when a backup was deleted.
 pub fn delete_backups_batch(
     save_dir: &Path,
     target_games: &[u32],
@@ -31,6 +34,7 @@ pub fn delete_backups_batch(
 ) -> Result<usize, String> {
     let mut backups = get_backups(save_dir, false, None)?;
     let mut deleted_count = 0;
+    let mut failed_count = 0;
     let mut store_opt = BackupStore::load_if_exists(save_dir)?;
 
     // Group backups by game number
@@ -65,6 +69,7 @@ pub fn delete_backups_batch(
                 let path = PathBuf::from(&backup.path);
                 if let Err(e) = delete_backup_folder(&path) {
                     log::error!("Failed to delete backup {:?}: {}", path, e);
+                    failed_count += 1;
                 } else {
                     if let Some(ref mut store) = store_opt {
                         store.index.prune_deleted(&backup.filename);
@@ -75,11 +80,25 @@ pub fn delete_backups_batch(
         }
     }
 
-    if let Some(ref store) = store_opt {
-        store.save()?;
+    let saved = match store_opt {
+        Some(ref store) if deleted_count > 0 => store.save(),
+        _ => Ok(()),
+    };
+
+    if failed_count == 0 {
+        return saved.map(|()| deleted_count);
     }
 
-    Ok(deleted_count)
+    let backups = |count: usize| if count == 1 { "backup" } else { "backups" };
+    let mut message = format!(
+        "Deleted {deleted_count} {}. {failed_count} {} could not be deleted.",
+        backups(deleted_count),
+        backups(failed_count)
+    );
+    if let Err(e) = saved {
+        message.push_str(&format!(" The backup index could not be saved: {e}"));
+    }
+    Err(message)
 }
 
 /// Enforces the backup limit for a specific game, pruning the index for any deleted backups.

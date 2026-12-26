@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Batch delete runs only in the save folder that the list showed when the dialog opened. It deletes nothing when another save path is configured at the start of the delete.
 - A note edit is rejected when the backup is not in the configured save folder.
 - The batch delete dialog always opens with "Delete all except latest" and "Exclude locked backups" selected.
+- A batch delete that cannot delete every backup shows an error with the number deleted and the number failed, and reloads the list.
 
 ### Removed
 
