@@ -1,6 +1,6 @@
 use jiff::{
     Timestamp, ZonedDateTime, civil,
-    tz::{AmbiguousOffset, TimeZone},
+    tz::{AmbiguousOffset, Offset, TimeZone},
 };
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -113,12 +113,56 @@ pub fn format_backup_folder_name(game_number: u32, timestamp: &ZonedDateTime) ->
     )
 }
 
+/// The zone of folder names, for their format and their parse. The Windows setting is read at each
+/// call: `jiff` also picks up a zone change while the app runs, after at most 5 minutes.
+pub(crate) fn folder_name_zone() -> TimeZone {
+    #[cfg(windows)]
+    let read = read_daylight_setting();
+    #[cfg(not(windows))]
+    let read = None;
+    choose_folder_name_zone(read, TimeZone::system())
+}
+
+/// `read` is `DynamicDaylightTimeDisabled` and `Bias` (minutes, UTC = local + `Bias`), or `None`
+/// if Windows gave neither. `jiff` does not read the setting, so `system` applies daylight saving
+/// time also when it is off.
+fn choose_folder_name_zone(read: Option<(bool, i32)>, system: TimeZone) -> TimeZone {
+    let Some((true, bias)) = read else {
+        return system;
+    };
+    bias.checked_mul(-60)
+        .and_then(|seconds| Offset::from_seconds(seconds).ok())
+        .map_or(system, TimeZone::fixed)
+}
+
+/// A failed read is logged once per process, not once for each listed folder.
+#[cfg(windows)]
+fn read_daylight_setting() -> Option<(bool, i32)> {
+    use windows_sys::Win32::System::Time::{
+        DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation, TIME_ZONE_ID_INVALID,
+    };
+
+    let mut info = DYNAMIC_TIME_ZONE_INFORMATION::default();
+    // SAFETY: `info` is a writable struct of the type that the call fills.
+    if unsafe { GetDynamicTimeZoneInformation(&mut info) } == TIME_ZONE_ID_INVALID {
+        let error = std::io::Error::last_os_error();
+        static WARNING: std::sync::Once = std::sync::Once::new();
+        WARNING.call_once(|| {
+            log::warn!("Folder names keep daylight saving time: no Windows time zone: {error}");
+        });
+        return None;
+    }
+    Some((info.DynamicDaylightTimeDisabled != 0, info.Bias))
+}
+
 /// Resolves the instant of a backup.
 ///
 /// Returns `modified` (the modified time of the copied main save), with its fraction of a second,
-/// when one of these is true:
-/// - It formats to `base_name`, the folder name without its suffix. The name has a resolution of
-///   one second, and so has the comparison.
+/// in the zone of `named`, when one of these is true:
+/// - It formats to `base_name`, the folder name without its suffix, in the zone of `named` or in
+///   `system`, the zone of `jiff`. The name has a resolution of one second, and so has the
+///   comparison. With automatic daylight saving time off, `system` matches the original file time
+///   of a name that was written with daylight saving time.
 /// - It is finer than 10 ms and the name states it at another zone offset; see
 ///   `is_named_at_another_offset`. Such a time is trusted even when a tool changed it.
 ///
@@ -130,12 +174,21 @@ pub(crate) fn resolve_backup_instant(
     base_name: &str,
     named: ZonedDateTime,
     modified: Option<SystemTime>,
+    system: &TimeZone,
 ) -> ZonedDateTime {
+    let names = |time: &ZonedDateTime| format_backup_folder_name(game_number, time) == base_name;
+    // known-limit: without a time zone change, a backup made in daylight saving time, or in the
+    // repeated time at its end, can be listed late or early by about the shift (1 h, 30 min on Lord
+    // Howe Island), so the backup limit and "Delete all except latest" can take the wrong newest one.
+    // This needs a file time outside the original second (FAT32 and Explorer ZIP round up to even
+    // seconds), or the setting on, a name written with it off, and a time of 10 ms or coarser.
+    // A finer time that a tool moved by whole quarter hours can be trusted and can err by more.
     modified
         .and_then(|time| Timestamp::try_from(time).ok())
         .map(|time| time.to_zoned_datetime(named.time_zone().clone()))
         .filter(|time| {
-            format_backup_folder_name(game_number, time) == base_name
+            names(time)
+                || names(&time.with_time_zone(system.clone()))
                 || is_named_at_another_offset(base_name, time.timestamp())
         })
         .unwrap_or(named)
@@ -205,7 +258,7 @@ pub struct BackupFolderInfo {
 /// time that a clock change skips reads as the first instant after the gap, so it never reads later
 /// than a later local time.
 pub fn parse_backup_folder_name(folder_name: &str) -> Option<BackupFolderInfo> {
-    parse_backup_folder_name_in(folder_name, TimeZone::system())
+    parse_backup_folder_name_in(folder_name, folder_name_zone())
 }
 
 /// Splits a backup folder name into its game number and the local date and time that it states.
@@ -379,7 +432,7 @@ mod tests {
         // Use a fixed time for testing
         let dt = Timestamp::from_second(1706173200)
             .unwrap()
-            .to_zoned_datetime(TimeZone::system()); // Jan 25 2024 12:00:00 PM roughly
+            .to_zoned_datetime(folder_name_zone()); // Jan 25 2024 12:00:00 PM roughly
         let game_number = 1; // Game 2
 
         let folder_name = format_backup_folder_name(game_number, &dt);
@@ -442,7 +495,8 @@ mod tests {
             .timestamp;
         let modified =
             modified.map(|m| SystemTime::try_from(m.parse::<Timestamp>().unwrap()).unwrap());
-        format_modified(&resolve_backup_instant(0, &base, named, modified))
+        let system = us_eastern();
+        format_modified(&resolve_backup_instant(0, &base, named, modified, &system))
     }
 
     /// Requirement: the modified time tells the two passes of a repeated hour apart.
@@ -487,6 +541,7 @@ mod tests {
             listed_with(
                 Path::new(name),
                 TimeZone::UTC,
+                &TimeZone::UTC,
                 SystemTime::try_from(modified).unwrap(),
             )
         });
@@ -563,6 +618,7 @@ mod tests {
             "Game 1 - 01-Nov-2026 01-30-00 AM",
             named.clone(),
             Some(far),
+            &us_eastern(),
         );
         assert_eq!(resolved, named);
     }
@@ -605,20 +661,159 @@ mod tests {
         assert_eq!(backups[1].filename, older.filename);
     }
 
+    /// Australian Eastern: daylight saving time (+11) ends on 5 April and starts on 4 October 2026.
+    fn australian_eastern() -> TimeZone {
+        TimeZone::posix("AEST-10AEDT,M10.1.0,M4.1.0/3").unwrap()
+    }
+
+    /// Requirement: with automatic daylight saving time on, or when the read fails, folder names
+    /// use the system zone.
+    /// Not redundant: no other test passes the chooser the setting on or a failed read.
+    #[test]
+    fn test_folder_name_zone_stays_the_system_zone() {
+        for read in [Some((false, -600)), None] {
+            assert_eq!(
+                choose_folder_name_zone(read, australian_eastern()),
+                australian_eastern(),
+                "{read:?}"
+            );
+        }
+    }
+
+    /// Requirement: with automatic daylight saving time off, folder names use the fixed offset
+    /// that is the negative of `Bias`, west and east of UTC.
+    /// Not redundant: no other test checks the zone for a positive `Bias` or a part of an hour.
+    #[test]
+    fn test_folder_name_zone_with_setting_off_is_fixed() {
+        // Minutes, as Windows states them: US Eastern, India, and Nepal.
+        for (bias, noon_utc) in [
+            (300, "2026-07-15T12:00:00-05:00"),
+            (-330, "2026-07-15T12:00:00+05:30"),
+            (-345, "2026-07-15T12:00:00+05:45"),
+        ] {
+            let zone = choose_folder_name_zone(Some((true, bias)), australian_eastern());
+            let noon = civil::date(2026, 7, 15).at(12, 0, 0, 0);
+            assert_eq!(
+                format_modified(&noon.to_zoned_datetime(zone).unwrap()),
+                noon_utc
+            );
+        }
+    }
+
+    /// Requirement: a `Bias` out of the range of `jiff` keeps the system zone without a panic.
+    /// Not redundant: the other zone tests use offsets that exist.
+    #[test]
+    fn test_folder_name_zone_with_out_of_range_bias() {
+        for bias in [i32::MIN, i32::MAX, 100_000] {
+            assert_eq!(
+                choose_folder_name_zone(Some((true, bias)), australian_eastern()),
+                australian_eastern()
+            );
+        }
+    }
+
+    /// Requirement: with the setting off, a backup of a daylight saving period is named with the
+    /// standard offset, and the name reads back to the same instant.
+    /// Not redundant: no other test formats and parses a name with a given setting of off.
+    #[test]
+    fn test_name_with_setting_off_uses_standard_offset() {
+        let zone = choose_folder_name_zone(Some((true, -600)), australian_eastern());
+        let instant: Timestamp = "2026-01-15T00:00:00Z".parse().unwrap();
+
+        let name = format_backup_folder_name(0, &instant.to_zoned_datetime(zone.clone()));
+
+        assert_eq!(name, "Game 1 - 15-Jan-2026 10-00-00 AM");
+        let parsed = parse_backup_folder_name_in(&name, zone).unwrap();
+        assert_eq!(parsed.timestamp.timestamp(), instant);
+    }
+
+    /// Requirement: with the setting off, backups named with the daylight saving offset and
+    /// backups named after with the standard offset are listed newest first, with the time of the
+    /// Windows clock, when the file time is the original one, fine or in whole seconds.
+    /// Not redundant: the other order tests do not choose the zone from a given setting and do not
+    /// check the listed time.
+    #[test]
+    fn test_names_from_before_the_setting_was_read_keep_their_order() {
+        let zone = choose_folder_name_zone(Some((true, -600)), australian_eastern());
+        // Each pair is a name written at +11 and a newer name written at +10. The text of the older
+        // name is the later time.
+        for [
+            (older, older_time, older_listed),
+            (newer, newer_time, newer_listed),
+        ] in [
+            // Named before the setting was read, then 30 minutes later.
+            [
+                (
+                    "Game 1 - 15-Jan-2026 11-00-00 AM",
+                    "2026-01-15T00:00:00.2501234Z",
+                    "2026-01-15T10:00:00.250123400+10:00",
+                ),
+                (
+                    "Game 1 - 15-Jan-2026 10-30-00 AM",
+                    "2026-01-15T00:30:00.7501234Z",
+                    "2026-01-15T10:30:00.750123400+10:00",
+                ),
+            ],
+            // Copies with whole seconds, both named by the system zone around the end of daylight
+            // saving time.
+            [
+                (
+                    "Game 1 - 05-Apr-2026 02-50-00 AM",
+                    "2026-04-04T15:50:00Z",
+                    "2026-04-05T01:50:00+10:00",
+                ),
+                (
+                    "Game 1 - 05-Apr-2026 02-10-00 AM",
+                    "2026-04-04T16:10:00Z",
+                    "2026-04-05T02:10:00+10:00",
+                ),
+            ],
+        ] {
+            let mut backups = [(older, older_time), (newer, newer_time)].map(|(name, time)| {
+                let time = time.parse::<Timestamp>().unwrap();
+                listed_with(
+                    Path::new(name),
+                    zone.clone(),
+                    &australian_eastern(),
+                    SystemTime::try_from(time).unwrap(),
+                )
+            });
+
+            sort_newest_first(&mut backups);
+
+            assert_eq!(
+                backups.map(|backup| (backup.filename, backup.modified)),
+                [(newer, newer_listed), (older, older_listed)]
+                    .map(|(name, listed)| (name.to_string(), listed.to_string()))
+            );
+        }
+    }
+
     /// Lists a folder as the listing does, in `zone`, with a file time that does not match its name.
     fn listed(path: &Path, zone: TimeZone) -> BackupInfo {
         // Whole seconds, so it is not taken for a file time written under another offset.
         let unmatched = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        listed_with(path, zone, unmatched)
+        listed_with(path, zone.clone(), &zone, unmatched)
     }
 
-    /// Lists a folder as the listing does, in `zone`, with the given file time.
-    fn listed_with(path: &Path, zone: TimeZone, modified: SystemTime) -> BackupInfo {
+    /// Lists a folder as the listing does, in `zone` on a machine with the zone `system`, with the
+    /// given file time.
+    fn listed_with(
+        path: &Path,
+        zone: TimeZone,
+        system: &TimeZone,
+        modified: SystemTime,
+    ) -> BackupInfo {
         let name = path.file_name().unwrap().to_str().unwrap();
         let info = parse_backup_folder_name_in(name, zone).unwrap();
         let (base, _) = split_backup_suffix(name).unwrap();
-        let instant =
-            resolve_backup_instant(info.game_number, base, info.timestamp, Some(modified));
+        let instant = resolve_backup_instant(
+            info.game_number,
+            base,
+            info.timestamp,
+            Some(modified),
+            system,
+        );
         BackupInfo {
             path: path.to_string_lossy().to_string(),
             filename: name.to_string(),

@@ -179,11 +179,13 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
             let backups = match &shared {
                 Ok(all) => all,
                 Err(_) => {
-                    own_listing = crate::backup::get_backups(save_dir, true, Some(game_number))
-                        .inspect_err(|e| {
-                            warn!("Backup listing failed for game {}: {}", game_number, e)
-                        })
-                        .unwrap_or_default();
+                    own_listing = crate::backup::get_backups_for_games(
+                        save_dir,
+                        true,
+                        &HashSet::from([game_number]),
+                    )
+                    .inspect_err(|e| warn!("Backup listing failed for game {}: {}", game_number, e))
+                    .unwrap_or_default();
                     &own_listing
                 }
             };
@@ -213,7 +215,6 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
 ///
 /// Returns `true` if at least one backup was successfully created during the scan.
 pub(crate) fn scan_and_backup_existing(save_dir: &Path, limit: usize) -> bool {
-    info!("Performing initial scan of {:?}", save_dir);
     if let Ok(entries) = std::fs::read_dir(save_dir)
         .inspect_err(|e| error!("Failed to read the save folder {:?}: {}", save_dir, e))
     {
@@ -249,6 +250,7 @@ fn debounce_loop(
     on_backup: Option<BackupCallback>,
 ) {
     // Initial Scan: Check for existing saves that need backup
+    info!("Scanning {:?} at watcher start", save_dir);
     if scan_and_backup_existing(&save_dir, limit.load(Ordering::SeqCst))
         && let Some(cb) = &on_backup
     {
@@ -314,6 +316,14 @@ mod tests {
     use crate::game_manager::back_up_before_exit;
     use tempfile::tempdir;
 
+    /// Clears the failure seam on drop, so a panic cannot leak it to a later test on this thread.
+    struct ClearFailingGames;
+    impl Drop for ClearFailingGames {
+        fn drop(&mut self) {
+            crate::backup::listing::FAILING_GAMES.with(|games| games.borrow_mut().clear());
+        }
+    }
+
     /// Verifies that a listing error in one game's backup folder does not disable the retention
     /// limit for a healthy game in the same batch.
     /// Not redundant: no other test combines a failing folder with a multi-game batch.
@@ -337,14 +347,6 @@ mod tests {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join(format!("gamesave_{game}.sav")), "old").unwrap();
             std::fs::write(folder.join(".hash"), format!("old-{game}-{year}")).unwrap();
-        }
-
-        /// Clears the failure seam on drop, so a panic cannot leak it to a later test on this thread.
-        struct ClearFailingGames;
-        impl Drop for ClearFailingGames {
-            fn drop(&mut self) {
-                FAILING_GAMES.with(|games| games.borrow_mut().clear());
-            }
         }
 
         let _reset = ClearFailingGames;
@@ -697,6 +699,81 @@ mod tests {
                 == 1,
             "unexpected entries: {entries:#?}"
         );
+    }
+
+    /// Requirement: a batch logs a missing index once, also when each game lists on its own.
+    /// Not redundant: no other test counts the missing-index log entries of a batch, here on the
+    /// normal listing path and on the per-game fallback path.
+    #[test]
+    fn test_scan_logs_missing_index_once() {
+        use crate::backup::listing::FAILING_GAMES;
+
+        let _reset = ClearFailingGames;
+        for failing_listing in [false, true] {
+            let dir = tempdir().unwrap();
+            std::fs::write(dir.path().join("gamesave_0.sav"), "data0").unwrap();
+            std::fs::write(dir.path().join("gamesave_1.sav"), "data1").unwrap();
+            if failing_listing {
+                let folder = dir
+                    .path()
+                    .join(".backups")
+                    .join("Game 2 - 01-Jan-2020 10-00-00 AM");
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("gamesave_1.sav"), "old").unwrap();
+                FAILING_GAMES.with(|games| games.borrow_mut().insert(1));
+            }
+
+            let (created, entries) =
+                crate::test_log::capture(|| scan_and_backup_existing(dir.path(), 100));
+
+            assert!(created);
+            let fallback = entries
+                .iter()
+                .any(|(_, m)| m.starts_with("Shared backup listing failed"));
+            assert_eq!(fallback, failing_listing, "{entries:#?}");
+            let missing = entries
+                .iter()
+                .filter(|(_, m)| m.starts_with("Backup index file not found"))
+                .count();
+            assert_eq!(missing, 1, "{entries:#?}");
+        }
+    }
+
+    /// Requirement: the log names the scan at watcher start and the scan before auto-close by
+    /// their cause, with the save folder.
+    /// Not redundant: no other test reads the message that starts a scan.
+    #[test]
+    fn test_each_scan_logs_its_cause() {
+        let dir = tempdir().unwrap();
+        let at_start = format!("Scanning {:?} at watcher start", dir.path());
+        let before_close = format!("Scanning {:?} before auto-close", dir.path());
+        let scans = |entries: &[(log::Level, String)]| {
+            entries
+                .iter()
+                .filter(|(_, m)| m.starts_with("Scanning "))
+                .map(|(_, m)| m.clone())
+                .collect::<Vec<_>>()
+        };
+
+        // A closed channel ends the loop after its first scan.
+        let (_, rx) = channel();
+        let ((), entries) = crate::test_log::capture(|| {
+            debounce_loop(
+                rx,
+                dir.path().to_path_buf(),
+                Arc::new(AtomicUsize::new(100)),
+                None,
+            )
+        });
+        assert_eq!(scans(&entries), [at_start], "{entries:#?}");
+
+        let config = ConfigState(Mutex::new(AppConfig {
+            save_path: Some(dir.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        }));
+        let ((), entries) =
+            crate::test_log::capture(|| back_up_before_exit(&config, &FileWatcher::new(100)));
+        assert_eq!(scans(&entries), [before_close], "{entries:#?}");
     }
 
     /// Requirement: a scan of a save folder without an active save removes the leftovers of another

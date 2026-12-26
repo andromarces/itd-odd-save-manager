@@ -1028,7 +1028,9 @@ fn test_same_second_orders_by_modified_fraction() {
     let at_millis = |millis| epoch(1_700_000_000) + std::time::Duration::from_millis(millis);
     let base = crate::filename_utils::format_backup_folder_name(
         0,
-        &jiff::ZonedDateTime::try_from(epoch(1_700_000_000)).unwrap(),
+        &jiff::Timestamp::try_from(epoch(1_700_000_000))
+            .unwrap()
+            .to_zoned_datetime(crate::filename_utils::folder_name_zone()),
     );
     let reused = base.clone();
     let suffixed = format!("{base} (2)");

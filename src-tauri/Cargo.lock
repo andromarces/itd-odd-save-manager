@@ -73,6 +73,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tempfile",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
