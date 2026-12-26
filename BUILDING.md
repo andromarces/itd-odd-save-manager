@@ -151,13 +151,38 @@ A security alert on one of the coupled packages is fixed the same way, through a
 
 ## Updating Tauri
 
+The app is on Tauri 3.0 prereleases, pinned to exact versions. [ADR 0016](adr/0016-ship-on-a-tauri-3-prerelease.md) states why, and when to move to the stable release.
+
 `tauri build` requires the `tauri` crate and `@tauri-apps/api` on the same major and minor release. `scripts/check-tauri-alignment.mjs` compares the two lockfiles, and CI runs it on every pull request, Dependabot included.
 
-The core Tauri crates pin each other, so a new minor release of the crate needs a joint update, which Dependabot reports as not possible. Run this in `src-tauri`, then the check from the repository root:
+The Tauri crates depend on each other, so update them together. An exact pin does not move with `cargo update` alone.
 
-```bash
-cargo --config "resolver.incompatible-rust-versions='fallback'" update -p tauri -p tauri-build -p tauri-plugin
-```
+1. Find the newest version of each crate. `cargo search <crate> --limit 1` prints it, prereleases included:
+
+   - `tauri`
+   - `tauri-build`
+   - `tauri-runtime-wry`
+   - `tauri-plugin-log`
+   - `tauri-plugin-notification`
+   - `tauri-plugin-opener`
+   - `tauri-plugin-single-instance`
+
+2. Find the newest npm prereleases:
+
+   ```bash
+   npm view @tauri-apps/api dist-tags.next
+   npm view @tauri-apps/cli dist-tags.next
+   ```
+
+3. Set the crate versions in `src-tauri/Cargo.toml` with a leading `=`, for example `"=3.0.0-alpha.7"`. Set the two npm versions in `package.json` with no range operator.
+4. Update the Rust lock. Run this in `src-tauri`:
+
+   ```bash
+   cargo --config "resolver.incompatible-rust-versions='fallback'" update -p tauri -p tauri-build -p tauri-plugin -p tauri-runtime-wry -p tauri-plugin-log -p tauri-plugin-notification -p tauri-plugin-opener -p tauri-plugin-single-instance
+   ```
+
+5. From the repository root, run `pnpm install`, then `node scripts/check-tauri-alignment.mjs`.
+6. Verify with the [Rust checks](#rust-checks), the frontend scripts, and `pnpm run tauri build`.
 
 The `fallback` setting makes Cargo prefer crate versions that support the version of the active toolchain, which `rust-toolchain.toml` selects. Cargo uses that version because `src-tauri/Cargo.toml` sets no `rust-version`. Without it, the update can lock a crate that needs a newer Rust. Cargo still picks a newer one when no other version matches. In its output, `(requires Rust ...)` without `available` marks a selected version that needs a newer Rust: look for this case. `(available: ..., requires Rust ...)` names a newer version that Cargo did not select, which is a safe result.
 

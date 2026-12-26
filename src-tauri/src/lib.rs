@@ -62,6 +62,7 @@ pub fn run() {
     let launched_via_wrapper = wrapper_launch::maybe_launch_from_wrapper_args();
 
     tauri::Builder::default()
+        .runtime(tauri_runtime_wry::Wry::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {

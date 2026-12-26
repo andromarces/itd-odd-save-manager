@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backup file hashing is improved.
 - Linux support is removed. The application targets Windows only.
 - Dependencies are updated through Dependabot.
+- The app is built on Tauri 3.0.0 alpha, a prerelease, in place of Tauri 2.
 
 ### Fixed
 
