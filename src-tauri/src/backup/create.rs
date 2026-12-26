@@ -65,6 +65,7 @@ pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
 
 /// Runs `operation` up to 10 times, 50 ms apart, while it fails in a way that another open handle
 /// (virus scanner, indexer, sync client) or an overlapping batch causes. Returns the last result.
+/// Only for a step on files inside `.backups`, whose input cannot change between attempts.
 fn retry_transient<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..10 {
         match operation() {
@@ -91,8 +92,10 @@ fn remove_staging_dir(path: &Path) {
 }
 
 /// Renames the staging folder to `base_name`, or to `base_name (2)`, `(3)`, and so on, and returns
-/// the name used. An existing path is never replaced. Each attempt of `retry_transient` looks the
-/// name up again, so a name that an overlapping batch took in between is skipped.
+/// the name used. The name is looked up before the rename, so a name that exists at that time is
+/// never picked, and a backup folder with content is never replaced. Each attempt of
+/// `retry_transient` looks the name up again, so a name that an overlapping batch took in between
+/// is skipped.
 fn publish_staging_dir(backup_root: &Path, staging: &Path, base_name: &str) -> io::Result<String> {
     retry_transient(|| {
         let mut name = base_name.to_string();
@@ -132,14 +135,13 @@ fn create_backup_folder(
     result
 }
 
-/// Copies the relevant save files into the target directory.
+/// Copies the relevant save files into the target directory. Each copy gets one attempt, because a
+/// later attempt can read a newer save than the hash, the metadata, or the other file.
 fn copy_save_files(paths: &SavePaths, target_dir: &Path) -> Result<(), String> {
-    let copy = |from: &Path, name: &str| {
-        retry_transient(|| fs::copy(from, target_dir.join(name))).map_err(|e| e.to_string())
-    };
-    copy(&paths.main_path, &paths.main_filename)?;
+    fs::copy(&paths.main_path, target_dir.join(&paths.main_filename)).map_err(|e| e.to_string())?;
     if paths.bak_path.exists() {
-        copy(&paths.bak_path, &paths.bak_filename)?;
+        fs::copy(&paths.bak_path, target_dir.join(&paths.bak_filename))
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
