@@ -20,18 +20,21 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
   let pendingSaves = 0;
 
   /**
-   * Shows the settings that the backend holds, without a second alert or log
-   * entry. The backend changes its settings only after a successful disk write,
-   * and can keep a part of a save that it reports as failed.
+   * Shows the settings that the running backend uses, as `get_config` returns
+   * them, without a second alert or log entry. A save that fails can still change
+   * a part of them. A limit that differs from the submitted one is being typed,
+   * so it stays, and its change event saves it.
    */
-  async function showStoredSettings(): Promise<void> {
+  async function showStoredSettings(submittedLimit: string): Promise<void> {
     try {
       const config = await invoke<AppConfig>("get_config");
       // A save that was queued during the read holds newer control values.
       if (pendingSaves > 1) return;
       elements.autoLaunchCheck.checked = config.auto_launch_game;
       elements.autoCloseCheck.checked = config.auto_close;
-      elements.maxBackupsInput.value = String(config.max_backups_per_game);
+      if (elements.maxBackupsInput.value === submittedLimit) {
+        elements.maxBackupsInput.value = String(config.max_backups_per_game);
+      }
     } catch (error) {
       console.error("Failed to read the stored settings:", error);
     }
@@ -47,7 +50,8 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
 
     const rawMax = Math.trunc(elements.maxBackupsInput.valueAsNumber);
     const maxBackups = isNaN(rawMax) ? 100 : Math.max(0, rawMax);
-    elements.maxBackupsInput.value = String(maxBackups);
+    const submittedLimit = String(maxBackups);
+    elements.maxBackupsInput.value = submittedLimit;
 
     pendingSaves++;
     saveQueue = saveQueue.then(async () => {
@@ -64,7 +68,7 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
           alertOnError: true,
         },
       );
-      if (success === undefined && pendingSaves === 1) await showStoredSettings();
+      if (success === undefined && pendingSaves === 1) await showStoredSettings(submittedLimit);
       pendingSaves--;
     });
   }

@@ -37,16 +37,19 @@ export interface BackupsFeature {
 export function createBackupsFeature(elements: BackupsElements): BackupsFeature {
   let currentBackups: BackupInfo[] = [];
   let currentBackupsMap = new Map<string, BackupInfo>();
-  const busyPaths = new Set<string>();
+  const busyPaths = new Set<string>(); // An action runs.
+  const awaitingReload = new Set<string>(); // Changed, and the table is older than the change.
   let loadInFlight: Promise<void> | null = null;
   let loadGeneration = 0;
-  let settledGeneration = 0;
   let pendingRefresh = false;
   let activeLoadCount = 0;
   let capturedButtonText: string | null = null;
   let buttonShouldBeEnabled = !elements.refreshBackupsButton.disabled;
 
-  const masterDelete = new MasterDeleteController(elements, () => loadBackups());
+  const masterDelete = new MasterDeleteController(elements, (isDeleted) => {
+    forgetBackups(isDeleted);
+    return loadBackups(true);
+  });
 
   const unlistenPromise = listen("backups-updated", () => {
     void loadBackups();
@@ -164,13 +167,16 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         },
       );
 
-      if (backups && generation === loadGeneration) {
+      if (generation !== loadGeneration) return;
+
+      if (backups) {
         currentBackups = backups;
         currentBackupsMap = new Map(backups.map((b) => [b.path, b]));
         renderBackups(backups);
         logActivity(`Loaded ${backups.length} backups.`);
       }
-      if (generation === loadGeneration) settledGeneration = generation;
+      // After the render, so that no click on a stale row passes.
+      awaitingReload.clear();
     })().finally(() => {
       if (loadInFlight === promise) {
         loadInFlight = null;
@@ -199,14 +205,21 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   }
 
   /**
-   * Reloads after a change. Resolves when this load, or a later one that
-   * superseded it, has updated the table.
+   * Reloads after a change to a backup. The backup stays ignored until a load
+   * that started after the change succeeds or fails.
    */
-  async function reloadBackups(): Promise<void> {
-    const load = loadBackups(true);
-    const generation = loadGeneration;
-    await load;
-    while (settledGeneration < generation && loadInFlight) await loadInFlight;
+  function reloadAfterChange(path: string): void {
+    awaitingReload.add(path);
+    void loadBackups(true);
+  }
+
+  /**
+   * Removes deleted backups from the cached list, which a failed reload keeps.
+   * The table rows are left to the reload.
+   */
+  function forgetBackups(isDeleted: (backup: BackupInfo) => boolean): void {
+    currentBackups = currentBackups.filter((backup) => !isDeleted(backup));
+    currentBackupsMap = new Map(currentBackups.map((backup) => [backup.path, backup]));
   }
 
   /**
@@ -223,7 +236,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
       { alertOnError: true },
     );
 
-    if (success !== undefined) await reloadBackups();
+    if (success !== undefined) reloadAfterChange(backup.path);
   }
 
   /**
@@ -244,7 +257,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
       { alertOnError: true },
     );
 
-    if (success !== undefined) await reloadBackups();
+    if (success !== undefined) reloadAfterChange(backup.path);
   }
 
   /**
@@ -270,7 +283,10 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
       },
     );
 
-    if (success !== undefined) await reloadBackups();
+    if (success !== undefined) {
+      forgetBackups((cached) => cached.path === backup.path);
+      reloadAfterChange(backup.path);
+    }
   }
 
   /**
@@ -311,7 +327,8 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     const id = button?.dataset.backupId;
     const backup = id ? currentBackupsMap.get(id) : undefined;
     const action = rowActions.get(button?.dataset.action ?? "");
-    if (!backup || !action || busyPaths.has(backup.path)) return;
+    if (!backup || !action) return;
+    if (busyPaths.has(backup.path) || awaitingReload.has(backup.path)) return;
 
     busyPaths.add(backup.path);
     void action(backup).finally(() => busyPaths.delete(backup.path));

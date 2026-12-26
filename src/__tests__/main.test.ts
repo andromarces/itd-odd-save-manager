@@ -177,3 +177,117 @@ describe("failed actions", () => {
     settings.destroy();
   });
 });
+
+describe("batch delete", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    setupDom();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("alert", vi.fn());
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** Builds one backup of a game. */
+  const backup = (game: number, locked = false) => ({
+    path: `C:\\Backups\\save_${game}_${locked}.sav`,
+    filename: `save_${game}_${locked}.sav`,
+    original_filename: `gamesave_${game}.sav`,
+    original_path: `C:\\Saves\\gamesave_${game}.sav`,
+    size: 1,
+    modified: "2025-01-01T12:00:00Z",
+    game_number: game,
+    locked,
+    hash: "hash",
+  });
+
+  /**
+   * Creates the backups feature over list requests that the test settles, and
+   * loads three games, the third with a locked backup.
+   */
+  async function setupBatch() {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const lists: { resolve: (value: unknown) => void; reject: (error: string) => void }[] = [];
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_backups_command") {
+        return new Promise((resolve, reject) => lists.push({ resolve, reject }));
+      }
+      return Promise.resolve(1);
+    });
+
+    const { renderAppShell } = await import("../ui/dom");
+    const { createBackupsFeature } = await import("../ui/backups");
+    const elements = renderAppShell();
+    elements.masterDeleteDialog.showModal = vi.fn();
+    elements.masterDeleteDialog.close = vi.fn();
+    const feature = createBackupsFeature(elements);
+    void feature.loadBackups();
+    lists[0].resolve([backup(0), backup(1), backup(2, true)]);
+    const flush = () => new Promise((resolve) => setTimeout(resolve));
+    await flush();
+
+    /** Opens the dialog and returns the games that it offers. */
+    function offered(): string[] {
+      elements.masterDeleteGameList.innerHTML = "";
+      elements.masterDeleteButton.click();
+      return Array.from(elements.masterDeleteGameList.children, (label) =>
+        (label.textContent ?? "").trim(),
+      );
+    }
+
+    /** Deletes with the given mode and locked choice for all offered games. */
+    async function batchDelete(mode: string, lockedChoice: string): Promise<void> {
+      offered();
+      const check = (name: string, value: string) => {
+        (
+          document.querySelector(`input[name="${name}"][value="${value}"]`) as HTMLInputElement
+        ).checked = true;
+      };
+      check("delete-mode", mode);
+      check("delete-locked", lockedChoice);
+      elements.masterDeleteConfirmBtn.click();
+      await flush();
+    }
+
+    return { elements, feature, lists, offered, batchDelete, flush };
+  }
+
+  // Requirement: after a failed reload the dialog offers no game that the delete emptied; only batch cache test.
+  it.each([
+    ["all", "exclude", ["Game 3"]],
+    ["all", "include", []],
+    ["all-but-latest", "exclude", ["Game 1", "Game 2", "Game 3"]],
+  ])(
+    "offers the remaining games after mode %s, locked %s, and a failed reload",
+    async (mode, lockedChoice, games) => {
+      const { feature, lists, offered, batchDelete, flush } = await setupBatch();
+
+      await batchDelete(mode, lockedChoice);
+      lists[1].reject("disk full");
+      await flush();
+
+      expect(offered()).toEqual(games);
+      feature.destroy();
+    },
+  );
+
+  // Requirement: a list that was requested before a batch delete is not shown after it; no other test covers this.
+  it("discards a list load that started before the batch delete", async () => {
+    const { elements, feature, lists, batchDelete, flush } = await setupBatch();
+    void feature.loadBackups();
+
+    await batchDelete("all", "include");
+    lists[2]?.resolve([]);
+    await flush();
+    lists[1].resolve([backup(0)]);
+    await flush();
+
+    expect(elements.backupsList.textContent).toContain("No backups found.");
+    feature.destroy();
+  });
+});

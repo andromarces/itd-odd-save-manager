@@ -338,109 +338,6 @@ describe("createBackupsFeature - loadBackups serialization", () => {
   });
 });
 
-describe("createBackupsFeature - row actions after a failed load", () => {
-  beforeEach(() => {
-    vi.resetModules();
-    vi.clearAllMocks();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    document.body.innerHTML = "";
-  });
-
-  /** Regression: a lock action after a failed load restores the list. */
-  it("reloads the list after a lock action that follows a failed load", async () => {
-    const elements = setupDom();
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    const backup = makeBackup({ filename: "stale.sav", path: "/b/stale.sav" });
-
-    vi.mocked(invokeAction)
-      .mockResolvedValueOnce([backup]) // first load: success
-      .mockImplementationOnce(
-        async (
-          _action: unknown,
-          _params: unknown,
-          _label: unknown,
-          options?: { onError?: () => void },
-        ) => {
-          options?.onError?.(); // second load: failure sets the error row
-          return undefined;
-        },
-      )
-      .mockResolvedValueOnce(null) // toggle lock: success
-      .mockResolvedValueOnce([backup]); // reload
-
-    const feature = createBackupsFeature(elements);
-
-    await feature.loadBackups();
-    await feature.loadBackups();
-
-    expect(elements.backupsList.innerHTML).toContain("error");
-
-    // Inject a synthetic button and fire the lock action via table-level delegation
-    const btn = document.createElement("button");
-    btn.dataset.backupId = backup.path;
-    btn.dataset.action = "lock";
-    elements.backupsList.appendChild(btn);
-    btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-
-    // The reload renders the backup again
-    await vi.waitUntil(() => elements.backupsList.textContent?.includes("Game 1"));
-    expect(elements.backupsList.innerHTML).not.toContain("error");
-
-    feature.destroy();
-  });
-
-  /** Regression: a note action after a failed load restores the list. */
-  it("reloads the list after a note action that follows a failed load", async () => {
-    const elements = setupDom();
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    const backup = makeBackup({ filename: "stale.sav", path: "/b/stale.sav" });
-    vi.spyOn(window, "prompt").mockReturnValue("updated note");
-
-    vi.mocked(invokeAction)
-      .mockResolvedValueOnce([backup]) // first load: success
-      .mockImplementationOnce(
-        async (
-          _action: unknown,
-          _params: unknown,
-          _label: unknown,
-          options?: { onError?: () => void },
-        ) => {
-          options?.onError?.(); // second load: failure sets the error row
-          return undefined;
-        },
-      )
-      .mockResolvedValueOnce(null) // set note: success
-      .mockResolvedValueOnce([backup]); // reload
-
-    const feature = createBackupsFeature(elements);
-
-    await feature.loadBackups();
-    await feature.loadBackups();
-
-    expect(elements.backupsList.innerHTML).toContain("error");
-
-    // Inject a synthetic button and fire the note action via table-level delegation
-    const btn = document.createElement("button");
-    btn.dataset.backupId = backup.path;
-    btn.dataset.action = "note";
-    elements.backupsList.appendChild(btn);
-    btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-
-    // The reload renders the backup again
-    await vi.waitUntil(() => elements.backupsList.textContent?.includes("Game 1"));
-    expect(elements.backupsList.innerHTML).not.toContain("error");
-
-    feature.destroy();
-  });
-});
-
 describe("createBackupsFeature - refresh button state", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -655,9 +552,14 @@ describe("createBackupsFeature - row actions", () => {
 
     const feature = createBackupsFeature(elements);
 
-    /** Settles the oldest open request of a command and flushes its continuations. */
-    async function settle(command: string, value: unknown): Promise<void> {
-      const index = requests.findIndex((request) => request.command === command);
+    /** Settles the oldest or newest open request of a command and flushes its continuations. */
+    async function settle(
+      command: string,
+      value: unknown,
+      which: "oldest" | "newest" = "oldest",
+    ): Promise<void> {
+      const commands = requests.map((request) => request.command);
+      const index = which === "oldest" ? commands.indexOf(command) : commands.lastIndexOf(command);
       expect(index).toBeGreaterThan(-1);
       requests.splice(index, 1)[0].settle(value);
       await new Promise((resolve) => setTimeout(resolve));
@@ -758,6 +660,44 @@ describe("createBackupsFeature - row actions", () => {
     await settle("get_backups_command", [{ ...backupA, locked: true }, backupB]);
     button(pathA, "lock").click();
     expect(sent("toggle_backup_lock_command")).toBe(3);
+  });
+
+  // Requirement: any settled reload newer than the action frees the backup; the only test with a hung older reload.
+  it.each([
+    ["succeeds", [{ ...backupA, locked: true }, backupB]],
+    ["fails", undefined],
+  ])("frees a backup when a later reload %s and its own never settles", async (_name, result) => {
+    const { feature, show, settle, button, sent } = await setupFeature();
+    await show([backupA, backupB]);
+
+    button(pathA, "lock").click();
+    await settle("toggle_backup_lock_command", null);
+    button(pathB, "lock").click();
+    await settle("toggle_backup_lock_command", null);
+    await settle("get_backups_command", result, "newest");
+    if (!result) {
+      void feature.loadBackups();
+      await settle("get_backups_command", [backupA, backupB], "newest");
+    }
+
+    button(pathA, "lock").click();
+    expect(sent("toggle_backup_lock_command")).toBe(3);
+  });
+
+  // Requirement: Batch Delete does not offer a deleted backup when the reload fails; other tests reload successfully.
+  it("drops a deleted backup from Batch Delete when the reload fails", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { elements, show, settle, button } = await setupFeature();
+    const { MasterDeleteController } = await import("./backups/dialog");
+    await show([backupA, backupB]);
+
+    button(pathB, "delete").click();
+    await settle("delete_backup_command", null);
+    await settle("get_backups_command", undefined);
+    elements.masterDeleteButton.click();
+
+    const dialog = vi.mocked(MasterDeleteController).mock.results[0].value;
+    expect(dialog.open).toHaveBeenCalledWith([backupA]);
   });
 
   // Requirement: a canceled or failed action leaves the backup usable; the other click tests only cover success.

@@ -13,17 +13,20 @@ type DialogElements = Pick<
   | "masterDeleteConfirmBtn"
 >;
 
+/** Runs after a batch delete. `isDeleted` selects the backups that are certainly gone. */
+type CompleteHandler = (isDeleted: (backup: BackupInfo) => boolean) => Promise<void>;
+
 /**
  * Controller for the Master Delete dialog functionality.
  */
 export class MasterDeleteController {
   private elements: DialogElements;
-  private onComplete: () => Promise<void>;
+  private onComplete: CompleteHandler;
 
   /**
    * Creates a new MasterDeleteController.
    */
-  constructor(elements: DialogElements, onComplete: () => Promise<void>) {
+  constructor(elements: DialogElements, onComplete: CompleteHandler) {
     this.elements = elements;
     this.onComplete = onComplete;
 
@@ -144,7 +147,13 @@ export class MasterDeleteController {
       if (deletedCount !== undefined) {
         logActivity(`Batch delete completed. Removed ${deletedCount} backups.`);
         this.close();
-        await this.onComplete();
+        // With keep latest, each selected game keeps a backup, so no game leaves the list.
+        await this.onComplete(
+          (backup) =>
+            !keepLatest &&
+            selectedGames.includes(backup.game_number) &&
+            (deleteLocked || !backup.locked),
+        );
       }
     } catch (error) {
       console.error("Master delete flow failed:", error);

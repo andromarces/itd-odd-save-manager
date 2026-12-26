@@ -138,11 +138,19 @@ describe("setupSettingsFeature saving", () => {
 
     let stored: Settings = { ...initial };
     const saves: ((outcome: "stored" | "rejected" | "stored-then-failed") => void)[] = [];
+    let readGate = Promise.resolve();
     vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
-      if (command === "get_config") return Promise.resolve({ save_path: null, ...stored });
+      if (command === "get_config") {
+        return readGate.then(() => ({ save_path: null, ...stored }));
+      }
       return new Promise((resolve, reject) => {
         saves.push((outcome) => {
-          if (outcome !== "rejected") stored = { ...(args as Settings) };
+          const sent = args as Settings;
+          if (outcome === "stored") stored = { ...sent };
+          // A watcher restart failure keeps the new flags and returns to the old limit.
+          if (outcome === "stored-then-failed") {
+            stored = { ...sent, max_backups_per_game: stored.max_backups_per_game };
+          }
           if (outcome === "stored") resolve(null);
           else reject("write failed");
         });
@@ -173,7 +181,14 @@ describe("setupSettingsFeature saving", () => {
       };
     }
 
-    return { elements, change, settle, shown, stored: () => stored };
+    /** Holds settings reads until the returned function is called. */
+    function holdRead(): () => void {
+      let release!: () => void;
+      readGate = new Promise((resolve) => (release = resolve));
+      return release;
+    }
+
+    return { elements, change, settle, shown, holdRead, stored: () => stored };
   }
 
   // Requirement: exponent notation saves its full value; the other limit tests use plain digits.
@@ -226,14 +241,33 @@ describe("setupSettingsFeature saving", () => {
     expect(shown()).toEqual({ ...initial, auto_launch_game: true });
   });
 
-  // Requirement: controls agree with the backend when it stores part of a save and then reports a failure.
-  it("shows what the backend stored when a save fails after the write", async () => {
-    const { elements, change, settle, shown, stored } = await setupFeature();
+  // Requirement: controls agree with the backend when it keeps a part of a failed save.
+  it("shows the kept flags and the old limit after a watcher restart failure", async () => {
+    const { elements, change, settle, shown } = await setupFeature();
 
-    change(elements.autoCloseCheck, true);
+    elements.autoCloseCheck.checked = true;
+    change(elements.maxBackupsInput, "5");
     await settle("stored-then-failed");
 
-    expect(shown()).toEqual(stored());
-    expect(elements.autoCloseCheck.checked).toBe(true);
+    expect(shown()).toEqual({ ...initial, auto_close: true });
   });
+
+  // Requirement: a restore keeps a limit that is being typed; the other failure tests have no draft.
+  it.each(["save", "settings read"])(
+    "keeps a limit that is typed while the failed %s runs",
+    async (during) => {
+      const { elements, change, settle, holdRead } = await setupFeature();
+      const releaseRead = during === "settings read" ? holdRead() : () => {};
+
+      change(elements.autoCloseCheck, true);
+      if (during === "save") elements.maxBackupsInput.value = "25";
+      await settle("rejected");
+      if (during === "settings read") elements.maxBackupsInput.value = "25";
+      releaseRead();
+      await new Promise((resolve) => setTimeout(resolve));
+
+      expect(elements.maxBackupsInput.value).toBe("25");
+      expect(elements.autoCloseCheck.checked).toBe(false);
+    },
+  );
 });
