@@ -170,8 +170,8 @@ fn read_daylight_setting() -> Option<(bool, i32)> {
 /// `base_name` in one of these zones, returns the instant of that second that is nearest to
 /// `named`: its start, or its last nanosecond. A copy through FAT32 or an Explorer ZIP file rounds
 /// a time up in this way and loses the original fraction. Each instant of the second sorts right
-/// against other seconds, and the nearest one keeps each right order that `named` gives against an
-/// intact time of the same second.
+/// against the true instant of a backup of another second, and the nearest one keeps each right
+/// order that `named` gives against an intact time of the same second.
 ///
 /// Otherwise returns `named`, the instant read from the name, because a copy or a sync tool can
 /// change a file time. Only the file time tells the two passes of the hour that repeats when
@@ -206,6 +206,8 @@ pub(crate) fn resolve_backup_instant(
     //   no rule above accepts, can be listed late or early by about the shift (1 h, 30 min on Lord
     //   Howe Island). Examples: a tool moved the time to an earlier second or more than 2 s later,
     //   or the time is coarse and the name was written with the setting off and is read with it on.
+    //   It can then also sort wrong against a neighbor with an accepted file time, also when the two
+    //   names alone give the right order.
     // - A coarse time that a tool moved by about the shift is accepted when it matches the name in
     //   the other pass of the repeated hour or, with the setting off, in the other zone. The
     //   rounding rule also accepts an even second that is 1 or 2 s after such a match.
@@ -886,8 +888,8 @@ mod tests {
 
     /// Requirement: with the setting off, backups named with the daylight saving offset and
     /// backups named after with the standard offset are listed newest first, with the time of the
-    /// Windows clock, when the file time is the original one, fine or in whole seconds, or is
-    /// rounded up to an even second.
+    /// Windows clock, when the file time is the original one, fine or in whole seconds, or, for
+    /// backups of different seconds, is rounded up to an even second.
     /// Not redundant: the other order tests do not choose the zone from a given setting and do not
     /// check the listed time.
     #[test]
