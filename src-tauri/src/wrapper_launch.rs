@@ -1,13 +1,13 @@
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
-/// Outputs debug information for early logging before Tauri logger initialization.
+/// Writes a diagnostic outside the Tauri logger: before it exists, or when it cannot be created.
 ///
 /// In debug builds, uses eprintln for console output.
 /// In Windows release builds (windows_subsystem = "windows"), uses OutputDebugStringW
 /// which can be viewed with tools like DebugView or Visual Studio debugger.
 #[cfg(target_os = "windows")]
-fn debug_output(msg: &str) {
+pub(crate) fn debug_output(msg: &str) {
     #[cfg(debug_assertions)]
     {
         eprintln!("{}", msg);
@@ -32,8 +32,10 @@ fn debug_output(msg: &str) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn debug_output(msg: &str) {
-    eprintln!("{}", msg);
+pub(crate) fn debug_output(msg: &str) {
+    use std::io::Write;
+    // Unlike `eprintln!`, a failed write does not panic.
+    let _ = writeln!(std::io::stderr(), "{}", msg);
 }
 
 /// Represents a plan to launch the actual game from wrapper mode.

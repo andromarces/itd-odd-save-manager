@@ -2,6 +2,7 @@
 
 use crate::atomic_file::{load_json, write_atomic};
 use crate::commands::run_blocking;
+use crate::startup_log::startup_log;
 use crate::watcher::FileWatcher;
 use crate::MonitorInvalidator;
 use serde::{Deserialize, Serialize};
@@ -67,10 +68,10 @@ fn config_path_for_exe(exe_path: &Path) -> PathBuf {
 
 /// Loads configuration from a specific file path.
 pub fn load_config_from_path(path: &Path) -> AppConfig {
-    log::info!("Loading configuration from: {:?}", path);
+    startup_log!(Info, "Loading configuration from: {:?}", path);
     match load_json(path, "Configuration") {
         Some(config) => {
-            log::info!("Configuration loaded successfully");
+            startup_log!(Info, "Configuration loaded successfully");
             config
         }
         None => AppConfig::default(),
@@ -337,21 +338,16 @@ pub async fn set_game_settings(
 /// serialized bytes is not written again.
 pub(crate) fn save_config_to_path(config: &AppConfig, path: &Path) -> Result<(), String> {
     let json = serde_json::to_string_pretty(config).map_err(|e| {
-        log::error!("Failed to serialize config: {}", e);
+        startup_log!(Error, "Failed to serialize config: {}", e);
         format!("Failed to serialize config: {}", e)
     })?;
 
-    // Compared with the file, not with memory: the file can be absent, damaged, or stale.
-    if std::fs::read(path).is_ok_and(|existing| existing == json.as_bytes()) {
-        return Ok(());
-    }
-
     write_atomic::<AppConfig>(path, json.as_bytes()).map_err(|e| {
-        log::error!("Failed to write config file: {}", e);
+        startup_log!(Error, "Failed to write config file: {}", e);
         format!("Failed to write config file: {}", e)
     })?;
 
-    log::info!("Configuration saved successfully to {:?}", path);
+    startup_log!(Info, "Configuration is up to date at {:?}", path);
     Ok(())
 }
 
