@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backup index persistence prunes entries for deleted backups.
 - Batch backup logic in the watcher fetches backups per game number.
 - Backup list loading deduplicates requests and limits concurrency.
+- `jiff` replaces the unmaintained `chrono` crate for backup timestamps. A backup folder named with a local time that a clock change skips is now listed, at the later time.
 - Watcher reliability and state consistency are improved.
 - Backup file hashing is improved.
 - Linux support is removed. The application targets Windows only.
