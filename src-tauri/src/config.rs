@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, Manager, State};
 
 /// Configuration structure for the application.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {
     /// The user-configured path to the game's save directory or file.
     pub save_path: Option<String>,
@@ -118,8 +118,6 @@ fn lock_config(config_state: &ConfigState) -> Result<MutexGuard<'_, AppConfig>, 
 }
 
 /// Locks, clones, mutates, saves to the given path, then updates in-memory state.
-/// A mutation that changes nothing writes nothing.
-///
 /// Memory is only updated after a successful disk write, so a write failure
 /// leaves both disk and memory at the previous value.
 pub(crate) fn update_config_with_path(
@@ -131,9 +129,6 @@ pub(crate) fn update_config_with_path(
 
     let mut new_config = config_guard.clone();
     mutator(&mut new_config);
-    if new_config == *config_guard {
-        return Ok(());
-    }
 
     save_config_to_path(&new_config, config_path)?;
 
@@ -353,12 +348,18 @@ pub async fn set_game_settings(
     .await
 }
 
-/// Serializes and writes the configuration to a specific path.
+/// Serializes and writes the configuration to a specific path. A file that already holds the
+/// serialized bytes is not written again.
 pub(crate) fn save_config_to_path(config: &AppConfig, path: &Path) -> Result<(), String> {
     let json = serde_json::to_string_pretty(config).map_err(|e| {
         log::error!("Failed to serialize config: {}", e);
         format!("Failed to serialize config: {}", e)
     })?;
+
+    // Compared with the file, not with memory: the file can be absent, damaged, or stale.
+    if std::fs::read(path).is_ok_and(|existing| existing == json.as_bytes()) {
+        return Ok(());
+    }
 
     write_atomic::<AppConfig>(path, json.as_bytes()).map_err(|e| {
         log::error!("Failed to write config file: {}", e);
@@ -759,7 +760,24 @@ mod tests {
         }
     }
 
-    /// Requirement: saving unchanged settings writes nothing.
+    /// Requirement: saving settings that equal memory persists them when the file is absent.
+    /// Not redundant: no other test has memory and disk differ before a save.
+    #[test]
+    fn test_unchanged_settings_persist_when_file_is_absent() {
+        let temp = tempdir().unwrap();
+        let config_path = temp.path().join("config.json");
+        let cs = make_config_state(Some("kept"));
+        let watcher = FileWatcher::new(100);
+
+        apply_game_settings(&cs, &watcher, &config_path, false, false, 100).unwrap();
+
+        assert_eq!(
+            load_config_from_path(&config_path).save_path,
+            Some("kept".to_string())
+        );
+    }
+
+    /// Requirement: saving settings that the file already holds writes nothing.
     /// Not redundant: no other test covers a no-op config write.
     #[test]
     fn test_unchanged_settings_write_nothing() {
@@ -767,10 +785,21 @@ mod tests {
         let config_path = temp.path().join("config.json");
         let cs = make_config_state(None);
         let watcher = FileWatcher::new(100);
+        save_config_to_path(&AppConfig::default(), &config_path).unwrap();
+        let seeded = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        File::options()
+            .write(true)
+            .open(&config_path)
+            .unwrap()
+            .set_modified(seeded)
+            .unwrap();
 
         apply_game_settings(&cs, &watcher, &config_path, false, false, 100).unwrap();
 
-        assert!(!config_path.exists());
+        assert_eq!(
+            fs::metadata(&config_path).unwrap().modified().unwrap(),
+            seeded
+        );
     }
 
     /// Requirement: initialization fails for a configured path that does not exist, a file
