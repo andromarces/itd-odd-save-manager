@@ -696,7 +696,8 @@ mod tests {
     }
 
     /// Requirement: a batch logs a missing index once, also when each game lists on its own.
-    /// Not redundant: no other test counts the index reads of a batch.
+    /// Not redundant: no other test counts the missing-index log entries of a batch, here on the
+    /// normal listing path and on the per-game fallback path.
     #[test]
     fn test_scan_logs_missing_index_once() {
         use crate::backup::listing::FAILING_GAMES;
