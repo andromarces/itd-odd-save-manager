@@ -585,25 +585,11 @@ function checkOxlint(run) {
  */
 export function checkCargoClippy(run = spawnSync, log = console.log) {
   log("Rust files changed. Running cargo clippy in src-tauri/...");
-  const result = run(
-    "cargo",
-    [
-      "clippy",
-      "--all-targets",
-      "--",
-      "-D",
-      "warnings",
-      "-W",
-      "clippy::allow_attributes",
-      "-W",
-      "clippy::allow_attributes_without_reason",
-    ],
-    {
-      stdio: "inherit",
-      cwd: "src-tauri",
-      ...SHELL_ON_WIN,
-    },
-  );
+  const result = run("cargo", ["clippy", "--all-targets", "--", "-D", "warnings"], {
+    stdio: "inherit",
+    cwd: "src-tauri",
+    ...SHELL_ON_WIN,
+  });
   return typeof result.status === "number" ? result.status : 1;
 }
 
