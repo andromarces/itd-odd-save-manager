@@ -161,8 +161,8 @@ fn read_daylight_setting() -> Option<(bool, i32)> {
 /// in the zone of `named`, when one of these is true:
 /// - It formats to `base_name`, the folder name without its suffix, in the zone of `named` or in
 ///   `system`, the zone of `jiff`. The name has a resolution of one second, and so has the
-///   comparison. The two zones differ when automatic daylight saving time is off; `system` then
-///   matches a name that was written with daylight saving time.
+///   comparison. With automatic daylight saving time off, `system` matches the original file time
+///   of a name that was written with daylight saving time.
 /// - It is finer than 10 ms and the name states it at another zone offset; see
 ///   `is_named_at_another_offset`. Such a time is trusted even when a tool changed it.
 ///
@@ -177,13 +177,12 @@ pub(crate) fn resolve_backup_instant(
     system: &TimeZone,
 ) -> ZonedDateTime {
     let names = |time: &ZonedDateTime| format_backup_folder_name(game_number, time) == base_name;
-    // known-limit: in daylight saving time, a backup can read off by up to the shift of the zone
-    // (1 hour, 30 minutes on Lord Howe Island). The order, and so the backup limit and "Delete all
-    // except latest", can then take the wrong backup as the newest.
-    // - Late: setting off, name written with daylight saving time, file time changed by 1 s or more
-    //   (FAT32 and ZIP store 2-second steps).
-    // - Early: setting off, name written with the setting off, file time moved back by the shift.
-    // - Early: setting on, name written with the setting off, file time coarse or changed.
+    // known-limit: without a time zone change, a backup made in daylight saving time, or in the
+    // repeated time at its end, can be listed late or early by up to the shift (1 h, 30 min on Lord
+    // Howe Island), so the backup limit and "Delete all except latest" can take the wrong newest one.
+    // This needs a file time outside the original second (FAT32 and Explorer ZIP round up to even
+    // seconds), or the setting on, a name written with it off, and a time of 10 ms or coarser.
+    // A finer time that a tool moved by whole quarter hours can be trusted and can err by more.
     modified
         .and_then(|time| Timestamp::try_from(time).ok())
         .map(|time| time.to_zoned_datetime(named.time_zone().clone()))
@@ -669,7 +668,7 @@ mod tests {
 
     /// Requirement: with automatic daylight saving time on, or when the read fails, folder names
     /// use the system zone.
-    /// Not redundant: no other test chooses the zone of folder names.
+    /// Not redundant: no other test passes the chooser the setting on or a failed read.
     #[test]
     fn test_folder_name_zone_stays_the_system_zone() {
         for read in [Some((false, -600)), None] {
@@ -683,7 +682,7 @@ mod tests {
 
     /// Requirement: with automatic daylight saving time off, folder names use the fixed offset
     /// that is the negative of `Bias`, west and east of UTC.
-    /// Not redundant: the other zone test keeps the system zone.
+    /// Not redundant: no other test checks the zone for a positive `Bias` or a part of an hour.
     #[test]
     fn test_folder_name_zone_with_setting_off_is_fixed() {
         // Minutes, as Windows states them: US Eastern, India, and Nepal.
@@ -715,7 +714,7 @@ mod tests {
 
     /// Requirement: with the setting off, a backup of a daylight saving period is named with the
     /// standard offset, and the name reads back to the same instant.
-    /// Not redundant: the round-trip tests use one zone for both directions without a choice.
+    /// Not redundant: no other test formats and parses a name with a given setting of off.
     #[test]
     fn test_name_with_setting_off_uses_standard_offset() {
         let zone = choose_folder_name_zone(Some((true, -600)), australian_eastern());
@@ -731,8 +730,8 @@ mod tests {
     /// Requirement: with the setting off, backups named with the daylight saving offset and
     /// backups named after with the standard offset are listed newest first, with the time of the
     /// Windows clock, when the file time is the original one, fine or in whole seconds.
-    /// Not redundant: the other order tests do not read in a zone that the setting fixes while the
-    /// system zone has another offset, and do not check the listed time.
+    /// Not redundant: the other order tests do not choose the zone from a given setting and do not
+    /// check the listed time.
     #[test]
     fn test_names_from_before_the_setting_was_read_keep_their_order() {
         let zone = choose_folder_name_zone(Some((true, -600)), australian_eastern());
