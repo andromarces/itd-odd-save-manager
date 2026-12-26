@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SHA-256 hex validation test for backup file hashing.
 - `.gitattributes` file.
 - Arrow, Home, and End keys move between the tabs.
+- Weekly and manual `cargo audit` workflow that fails on a vulnerable Rust dependency.
 
 ### Changed
 
