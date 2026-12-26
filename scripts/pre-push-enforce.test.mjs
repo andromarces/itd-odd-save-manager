@@ -374,12 +374,12 @@ describe("hasSecretPattern", () => {
     expect(hasSecretPattern("+  const token = response.token")).toBe(false);
   });
 
-  // Built at run time, so that no source line of this file holds a credential form.
+  // Built at run time, so that no source line of these samples matches the secret scan.
   const word = (...parts) => parts.join("");
   const keyHeader = (type) => `-----BEGIN ${type} PRIVATE ${"KEY"}-----`;
 
   // Req: quoted keys, prefixed or camelCase names, and typed key headers are flagged before push;
-  // the other cases cover only bare names and the plain or RSA header.
+  // the other cases cover only bare assignment names.
   it.each([
     ["quoted password JSON key", `"${word("pass", "word")}": "${VALUE}"`],
     ["quoted API key JSON key", `"${word("api", "_key")}": "${VALUE}"`],
