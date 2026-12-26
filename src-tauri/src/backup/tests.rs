@@ -49,8 +49,7 @@ fn test_backup_info_from_folder_ignores_invalid_name() {
     let invalid_folder = backup_root.join("not-a-backup");
     fs::create_dir_all(&invalid_folder).unwrap();
 
-    let result =
-        backup_info_from_folder(&invalid_folder, "not-a-backup", save_dir, true, None).unwrap();
+    let result = backup_info_from_folder(&invalid_folder, "not-a-backup", true, None).unwrap();
     assert!(result.is_none());
 }
 

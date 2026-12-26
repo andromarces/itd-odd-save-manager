@@ -143,25 +143,6 @@ pub fn load_config_from_path(path: &Path) -> AppConfig {
     }
 }
 
-/// Validates if the provided string is a valid path (file or directory).
-///
-/// If the path itself does not exist, it only accepts it if it looks like a file
-/// (has an extension) and its parent directory exists.
-fn is_valid_path(path: &str) -> bool {
-    let p = Path::new(path);
-    if p.exists() {
-        return true;
-    }
-    // Only accept non-existent file paths if parent exists
-    if let Some(parent) = p.parent()
-        && parent.exists()
-    {
-        // Heuristic: if it has an extension, treat as file path
-        return p.extension().is_some();
-    }
-    false
-}
-
 /// Retrieves the current application configuration. An error if the settings file was not read
 /// at startup.
 ///
@@ -341,8 +322,11 @@ fn apply_save_path(
     // First, so that a settings file that was not read is the one cause, also for a mistyped path.
     read_config(config_state)?;
 
-    // Validate using the refined rule (path exists OR non-existent file with existing parent)
-    if !is_valid_path(path) {
+    // A folder that exists is accepted, and so is a file that exists or can be created in one.
+    let Some(final_path) = crate::filename_utils::normalize_to_directory(Path::new(path))
+        .ok()
+        .filter(|folder| folder.exists())
+    else {
         log::warn!(
             "Validation failed: Path (or its parent) does not exist or is an invalid directory entry"
         );
@@ -350,13 +334,7 @@ fn apply_save_path(
             "The provided path must exist, or be a new file path within an existing directory."
                 .to_string(),
         );
-    }
-
-    let path_buf = PathBuf::from(path);
-
-    // Normalize to directory using shared helper
-    let final_path = crate::filename_utils::normalize_to_directory(&path_buf)
-        .map_err(|e| format!("Invalid path: {}", e))?;
+    };
 
     let final_path_str = final_path.to_string_lossy().to_string();
     log::info!("Normalized save path to: {}", final_path_str);
@@ -476,47 +454,51 @@ mod tests {
         assert_eq!(config.max_backups_per_game, 100);
     }
 
-    /// Tests that an invalid path string returns false.
+    /// Requirement: Set Path accepts an existing folder or file and a new file name in an existing
+    /// folder, and rejects every other input with one message, a bare file name included.
+    /// Not redundant: no other test sends these input classes through the path validation.
     #[test]
-    fn test_validate_path_invalid() {
-        assert!(!is_valid_path("::invalid::path::??"));
-    }
+    fn test_save_path_validation_by_input_class() {
+        let temp = tempdir().unwrap();
+        let folder = temp.path().to_string_lossy().to_string();
+        let file = temp.path().join("test.sav");
+        File::create(&file).unwrap();
+        let config_path = temp.path().join("config.json");
+        let cs = make_config_state(None);
+        let watcher = FileWatcher::new(100);
+        let apply = |path: &str| apply_save_path(&cs, &watcher, &config_path, path);
 
-    /// Tests that a valid directory path returns true.
-    #[test]
-    fn test_validate_path_valid_dir() {
-        let temp_dir = tempdir().expect("failed to create temp dir");
-        let path_str = temp_dir.path().to_string_lossy().to_string();
-        assert!(is_valid_path(&path_str));
-    }
+        for accepted in [
+            temp.path().to_path_buf(),
+            file,
+            temp.path().join("future.sav"),
+        ] {
+            let accepted = accepted.to_string_lossy();
+            assert_eq!(apply(&accepted), Ok(folder.clone()), "{accepted}");
+        }
+        watcher.stop();
 
-    /// Tests that a non-existent file path with an existing parent returns true.
-    #[test]
-    fn test_validate_path_non_existent_file_with_parent() {
-        let temp_dir = tempdir().expect("failed to create temp dir");
-        let future_file = temp_dir.path().join("future.sav");
-        let path_str = future_file.to_string_lossy().to_string();
-        assert!(is_valid_path(&path_str));
-    }
-
-    /// Tests that a non-existent directory path returns false.
-    #[test]
-    fn test_validate_path_non_existent_dir_with_parent() {
-        let temp_dir = tempdir().expect("failed to create temp dir");
-        let future_dir = temp_dir.path().join("future_dir");
-        // No extension, should be treated as directory
-        let path_str = future_dir.to_string_lossy().to_string();
-        assert!(!is_valid_path(&path_str));
-    }
-
-    /// Tests that a valid file path returns true.
-    #[test]
-    fn test_validate_path_valid_file() {
-        let temp_dir = tempdir().expect("failed to create temp dir");
-        let file_path = temp_dir.path().join("test.sav");
-        File::create(&file_path).unwrap();
-        let path_str = file_path.to_string_lossy().to_string();
-        assert!(is_valid_path(&path_str));
+        let missing_folder = temp.path().join("future_dir");
+        let missing_parent = temp.path().join("missing").join("future.sav");
+        for rejected in [
+            missing_folder.to_string_lossy().as_ref(),
+            missing_parent.to_string_lossy().as_ref(),
+            "::invalid::path::??",
+            "",
+            "future.sav",
+            // A file in the working folder of the test run.
+            "Cargo.toml",
+        ] {
+            assert_eq!(
+                apply(rejected),
+                Err(
+                    "The provided path must exist, or be a new file path within an existing \
+                     directory."
+                        .to_string()
+                ),
+                "{rejected:?}"
+            );
+        }
     }
 
     /// Tests loading configuration from an existing file.

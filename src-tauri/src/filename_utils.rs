@@ -79,6 +79,8 @@ pub fn parse_path(path: &Path) -> Option<SaveFileInfo> {
 /// 2. If path does not exist but has an extension (looks like a file), return its parent.
 /// 3. Otherwise, return the path as is (assuming it is a directory).
 ///
+/// A file path without a parent folder, such as a bare file name, is an error.
+///
 /// # Arguments
 ///
 /// * `path` - The path to normalize.
@@ -89,6 +91,7 @@ pub fn parse_path(path: &Path) -> Option<SaveFileInfo> {
 pub fn normalize_to_directory(path: &Path) -> Result<PathBuf, String> {
     if path.is_file() || (!path.exists() && path.extension().is_some()) {
         path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
             .map(|p| p.to_path_buf())
             .ok_or_else(|| "Invalid file path: has no parent".to_string())
     } else {
@@ -425,6 +428,9 @@ mod tests {
         // 4. Non-existent directory (no extension)
         let future_dir = dir_path.join("future_dir");
         assert_eq!(normalize_to_directory(&future_dir).unwrap(), future_dir);
+
+        // 5. Bare file name, whose parent is empty
+        assert!(normalize_to_directory(Path::new("future.sav")).is_err());
     }
 
     #[test]
@@ -643,8 +649,6 @@ mod tests {
             path: String::new(),
             filename: format!("Game 1 - 01-Nov-2026 {local_time}"),
             original_filename: String::new(),
-            original_path: String::new(),
-            size: 0,
             modified: resolve(local_time, Some(modified)),
             game_number: 0,
             locked: false,
@@ -818,8 +822,6 @@ mod tests {
             path: path.to_string_lossy().to_string(),
             filename: name.to_string(),
             original_filename: String::new(),
-            original_path: String::new(),
-            size: 0,
             modified: format_modified(&instant),
             game_number: info.game_number,
             locked: false,
