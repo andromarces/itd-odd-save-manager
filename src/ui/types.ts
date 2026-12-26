@@ -18,4 +18,10 @@ export interface BackupInfo {
   note?: string | null;
 }
 
+/** The backups of the configured save folder, with the path they were listed from. */
+export interface BackupList {
+  save_path: string | null;
+  backups: BackupInfo[];
+}
+
 export type StatusType = "info" | "success" | "error";

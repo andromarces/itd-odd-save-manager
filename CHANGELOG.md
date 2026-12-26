@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - False-positive suppression detection for regex literals and prose comments in the pre-push script.
 - `oxfmt` wrapper script tolerates paths that cannot be formatted.
 - `rand` is updated to 0.9.3 and 0.8.6 in `Cargo.lock`.
+- Batch delete deletes nothing when the save path changed after the dialog opened.
+- A note edit is rejected when the backup is not in the configured save folder.
+- The batch delete dialog always opens with "Delete all except latest" and "Exclude locked backups" selected.
 
 ### Removed
 
