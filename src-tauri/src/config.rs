@@ -350,23 +350,26 @@ fn apply_save_path(
     Ok(final_path_str)
 }
 
-/// Signals the monitor invalidator when `auto_close` transitions from enabled to disabled.
+/// Signals the monitor when `auto_close` changes: a change to disabled invalidates its
+/// game-running state, and a change to enabled wakes it.
 ///
-/// No-op for all other transition combinations (`false→false`, `false→true`, `true→true`).
-pub(crate) fn signal_invalidator_if_disabled(
+/// No-op without a change (`false→false`, `true→true`).
+pub(crate) fn signal_monitor(
     was_enabled: bool,
     now_enabled: bool,
     invalidator: &MonitorInvalidator,
 ) {
     if was_enabled && !now_enabled {
         invalidator.0.store(true, Ordering::Relaxed);
+    } else if !was_enabled && now_enabled {
+        invalidator.wake();
     }
 }
 
 /// Sets the game launch and auto-close settings.
 ///
-/// When `auto_close` transitions from enabled to disabled, signals the process
-/// monitor via `MonitorInvalidator` to clear any stale game-running state.
+/// A change of `auto_close` signals the process monitor via `MonitorInvalidator`: a change to
+/// disabled clears any stale game-running state, and a change to enabled wakes the monitor.
 ///
 /// # Arguments
 ///
@@ -396,7 +399,7 @@ pub async fn set_game_settings(
             auto_close,
             max_backups_per_game,
         )?;
-        signal_invalidator_if_disabled(
+        signal_monitor(
             auto_close_was_enabled,
             auto_close,
             &app.state::<MonitorInvalidator>(),
@@ -951,11 +954,10 @@ mod tests {
     #[test]
     fn test_signal_invalidator_set_on_disable() {
         use crate::MonitorInvalidator;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::Ordering;
 
-        let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
-        signal_invalidator_if_disabled(true, false, &inv);
+        let inv = MonitorInvalidator::default();
+        signal_monitor(true, false, &inv);
         assert!(inv.0.load(Ordering::Relaxed));
     }
 
@@ -963,11 +965,10 @@ mod tests {
     #[test]
     fn test_signal_invalidator_no_op_false_to_false() {
         use crate::MonitorInvalidator;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::Ordering;
 
-        let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
-        signal_invalidator_if_disabled(false, false, &inv);
+        let inv = MonitorInvalidator::default();
+        signal_monitor(false, false, &inv);
         assert!(!inv.0.load(Ordering::Relaxed));
     }
 
@@ -975,11 +976,10 @@ mod tests {
     #[test]
     fn test_signal_invalidator_no_op_false_to_true() {
         use crate::MonitorInvalidator;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::Ordering;
 
-        let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
-        signal_invalidator_if_disabled(false, true, &inv);
+        let inv = MonitorInvalidator::default();
+        signal_monitor(false, true, &inv);
         assert!(!inv.0.load(Ordering::Relaxed));
     }
 
@@ -987,11 +987,10 @@ mod tests {
     #[test]
     fn test_signal_invalidator_no_op_true_to_true() {
         use crate::MonitorInvalidator;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::Ordering;
 
-        let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
-        signal_invalidator_if_disabled(true, true, &inv);
+        let inv = MonitorInvalidator::default();
+        signal_monitor(true, true, &inv);
         assert!(!inv.0.load(Ordering::Relaxed));
     }
 

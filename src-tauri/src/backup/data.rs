@@ -1,4 +1,4 @@
-use crate::filename_utils::folder_name_zone;
+use crate::filename_utils::{BAK_FILE_EXTENSION, folder_name_zone, save_file_name};
 use jiff::{Timestamp, ZonedDateTime};
 use serde::Serialize;
 use std::fs;
@@ -37,8 +37,8 @@ pub(crate) struct SavePaths {
 
 /// Builds the conventional save file paths for a game slot.
 pub(crate) fn build_save_paths(save_dir: &Path, game_number: u32) -> SavePaths {
-    let main_filename = format!("gamesave_{}.sav", game_number);
-    let bak_filename = format!("gamesave_{}.sav.bak", game_number);
+    let main_filename = save_file_name(game_number);
+    let bak_filename = format!("{main_filename}{BAK_FILE_EXTENSION}");
     SavePaths {
         main_path: save_dir.join(&main_filename),
         bak_path: save_dir.join(&bak_filename),

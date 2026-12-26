@@ -5,6 +5,16 @@ use jiff::{
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+const SAVE_FILE_PREFIX: &str = "gamesave_";
+const SAVE_FILE_EXTENSION: &str = ".sav";
+/// Follows the file name of a main save in the name of its backup copy.
+pub(crate) const BAK_FILE_EXTENSION: &str = ".bak";
+
+/// Returns the file name of the main save of a zero-based game number.
+pub(crate) fn save_file_name(game_number: u32) -> String {
+    format!("{SAVE_FILE_PREFIX}{game_number}{SAVE_FILE_EXTENSION}")
+}
+
 /// Represents parsed information from a game save filename.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SaveFileInfo {
@@ -26,35 +36,21 @@ pub struct SaveFileInfo {
 ///
 /// * `Option<SaveFileInfo>` - The parsed info if valid, or None.
 pub fn parse_filename(filename: &str) -> Option<SaveFileInfo> {
-    if !filename.starts_with("gamesave_") {
-        return None;
-    }
+    let rest = filename.strip_prefix(SAVE_FILE_PREFIX)?;
 
-    // Expected format: gamesave_{N}.sav or gamesave_{N}.sav.bak
+    // The first dot ends the number part
+    let (number, extension) = rest.split_at(rest.find('.')?);
+    let game_number = number.parse::<u32>().ok()?;
+    let is_bak = match extension.strip_prefix(SAVE_FILE_EXTENSION)? {
+        "" => false,
+        BAK_FILE_EXTENSION => true,
+        _ => return None,
+    };
 
-    let rest = &filename["gamesave_".len()..];
-
-    // Find the first dot, which should end the number part
-    let dot_index = rest.find('.')?;
-
-    let number_str = &rest[..dot_index];
-    let game_number = number_str.parse::<u32>().ok()?;
-
-    let suffix = &rest[dot_index..];
-
-    if suffix == ".sav" {
-        Some(SaveFileInfo {
-            game_number,
-            is_bak: false,
-        })
-    } else if suffix == ".sav.bak" {
-        Some(SaveFileInfo {
-            game_number,
-            is_bak: true,
-        })
-    } else {
-        None
-    }
+    Some(SaveFileInfo {
+        game_number,
+        is_bak,
+    })
 }
 
 /// Parses a file path to extract game save information.
@@ -272,8 +268,8 @@ pub(crate) fn split_backup_name(folder_name: &str) -> Option<(u32, civil::DateTi
 
     let stripped_prefix = prefix.strip_prefix(BACKUP_FOLDER_PREFIX)?;
     let display_number = stripped_prefix.parse::<u32>().ok()?;
-    // Internal game number is 0-based
-    let game_number = display_number.saturating_sub(1);
+    // Internal game number is 0-based, so the number 0 names no game
+    let game_number = display_number.checked_sub(1)?;
 
     // `strptime` reads only ASCII white space, and a renamed folder can hold another kind.
     let date_part = date_part.replace(char::is_whitespace, " ");
@@ -431,6 +427,14 @@ mod tests {
 
         // 5. Bare file name, whose parent is empty
         assert!(normalize_to_directory(Path::new("future.sav")).is_err());
+    }
+
+    /// Requirement: a folder with the number 0, which the app never writes, is not a backup.
+    /// Not redundant: the other parse tests use numbers from 1.
+    #[test]
+    fn test_backup_folder_number_zero_is_rejected() {
+        let name = "Game 0 - 01-Jan-2024 10-00-00 AM";
+        assert!(parse_backup_folder_name(name).is_none());
     }
 
     #[test]

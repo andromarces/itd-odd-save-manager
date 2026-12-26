@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backup file hashing is improved.
 - Linux support is removed. The application targets Windows only.
 - The backup index and the settings file are not written again when their content is unchanged.
+- Turning on auto-close starts the game monitor at once, not after up to 30 seconds.
+- A backup folder named with the game number 0, which the app never creates, is no longer listed.
 - The content security policy is tighter: it no longer allows asset URLs or inline styles.
 - Dependencies are updated through Dependabot.
 - The CI workflow pins its third-party actions to commit SHAs.

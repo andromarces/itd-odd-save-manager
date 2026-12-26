@@ -77,7 +77,7 @@ fn list_backups(
 
 /// Lists the backup folders of `backup_root`, newest first and without notes. A missing root is an
 /// error.
-fn list_folders(
+pub(super) fn list_folders(
     backup_root: &Path,
     include_hash: bool,
     game_filter: Option<&HashSet<u32>>,
@@ -141,7 +141,7 @@ pub(crate) fn backup_info_from_folder(
         return Ok(None);
     }
 
-    let main_filename = format!("gamesave_{}.sav", info.game_number);
+    let main_filename = filename_utils::save_file_name(info.game_number);
     let main_file_path = path.join(&main_filename);
     if !main_file_path.exists() {
         log::warn!(

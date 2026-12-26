@@ -20,19 +20,41 @@ use config::{AppConfig, ConfigState};
 #[cfg(target_os = "windows")]
 use startup_log::startup_log;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 use tauri::{Emitter, Manager, async_runtime};
 use tauri_plugin_notification::NotificationExt;
 use watcher::FileWatcher;
 use window::show_main_window;
 
-/// Signals the process monitor to invalidate its game-running state.
+/// Signals the process monitor to invalidate its game-running state, and wakes it.
 ///
-/// Written to `true` by `set_game_settings` when `auto_close` transitions from
+/// The flag is written to `true` by `set_game_settings` when `auto_close` transitions from
 /// enabled to disabled. Read and cleared atomically by the monitor loop before
 /// each scan, ensuring `game_was_running` is never stale across a disable event.
-pub struct MonitorInvalidator(pub Arc<AtomicBool>);
+/// The other fields hold a wake that no wait has used yet.
+#[derive(Default)]
+pub struct MonitorInvalidator(pub Arc<AtomicBool>, Mutex<bool>, Condvar);
+
+impl MonitorInvalidator {
+    /// Ends the current `wait`, or the next one if none runs.
+    pub(crate) fn wake(&self) {
+        let Self(_, woken, signal) = self;
+        *woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        signal.notify_one();
+    }
+
+    /// Blocks until a `wake`, at most for `timeout`, and uses up that wake.
+    pub(crate) fn wait(&self, timeout: Duration) {
+        let Self(_, woken, signal) = self;
+        let guard = woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut guard, _) = signal
+            .wait_timeout_while(guard, timeout, |woken| !*woken)
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = false;
+    }
+}
 
 /// Initializes the configuration, performing auto-detection if necessary.
 ///
@@ -88,7 +110,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
-        .manage(MonitorInvalidator(Arc::new(AtomicBool::new(false))))
+        .manage(MonitorInvalidator::default())
         .setup(move |app| {
             // Logger setup. A log that cannot be created must not stop the app.
             if let Err(e) = logger::register(app.handle()) {
@@ -115,7 +137,7 @@ pub fn run() {
             if auto_launch_game && !launched_via_wrapper {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    std::thread::sleep(Duration::from_secs(1));
                     if let Err(e) = async_runtime::block_on(game_manager::launch_game(handle)) {
                         log::warn!("Failed to auto-launch the game: {}", e);
                     }

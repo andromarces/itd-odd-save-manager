@@ -265,12 +265,6 @@ fn scan_into(save_dir: &Path, limit: usize, pending_games: &mut HashSet<u32>) ->
                 .ok()
         });
         for entry in entries {
-            if let Some(name) = entry.file_name().to_str()
-                && !name.starts_with("gamesave_")
-            {
-                continue;
-            }
-
             if let Some(info) = filename_utils::parse_path(&entry.path())
                 && !info.is_bak
             {
