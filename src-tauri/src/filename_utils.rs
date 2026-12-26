@@ -550,7 +550,7 @@ mod tests {
 
     /// Requirement: a file time rounded up to an even second selects the pass of a repeated hour,
     /// also when the rounding crosses the end of the first pass.
-    /// Not redundant: it checks the listed instant of a rounded file time in both passes.
+    /// Not redundant: only here does the rounding cross the end of the first pass.
     #[test]
     fn test_rounded_time_selects_the_pass_of_a_repeated_hour() {
         // The second pass. The name alone reads as the first.
@@ -580,7 +580,7 @@ mod tests {
         }
     }
 
-    /// Requirement: a file time that does not match the folder name is not trusted.
+    /// Requirement: a file time that no rule accepts is not trusted.
     /// Not redundant: covers the fallback that an archive or sync tool needs.
     #[test]
     fn test_unmatched_modified_time_falls_back_to_name() {
@@ -990,7 +990,7 @@ mod tests {
 
     /// Requirement: a rounded file time does not turn a right order by name, against an intact
     /// backup of the same second, into a wrong one.
-    /// Not redundant: it orders two backups that are named with the same second.
+    /// Not redundant: one file time is rounded and the other is intact, within one named second.
     #[test]
     fn test_rounded_time_keeps_the_order_within_its_second() {
         for (zone, name, older_time, newer_time) in [
