@@ -6,7 +6,7 @@ accepted
 
 ## Context
 
-When this was decided, the log plugin was registered only in debug builds. In a release build, a failed backup, a damaged settings file, or a failed index save left no trace.
+When this was decided, the log plugin was registered only in debug builds. A release build kept no persistent backend log of a failed backup, a damaged settings file, or a failed index save.
 
 ## Decision
 
@@ -23,7 +23,7 @@ Rejected:
 
 ## Consequences
 
-- The log contains the save path, which includes the Windows user name. The README must state this and where the log is.
+- The log contains the save path, which can include the Windows user name, as the auto-detected path under the user profile normally does. The README must state this and where the log is.
 - Note text is not logged.
 
 ## Links

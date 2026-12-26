@@ -6,9 +6,9 @@ accepted
 
 ## Context
 
-When this was decided, the release workflow published an NSIS installer, an MSI, and a portable ZIP.
+When this was decided, the release workflow attached an NSIS installer, an MSI, and a portable ZIP to a draft release for a `v*` tag.
 
-- The app writes its settings beside the executable. The Tauri MSI template installs per machine in Program Files, so a standard user of the MSI probably cannot save settings. This is derived from the code and the template, and is not tested.
+- The app writes its settings beside the executable. The Tauri MSI template installs per machine, in Program Files by default, so a standard user probably cannot save settings in an installation in that folder. This is derived from the code and the template, and is not tested.
 - The MSI needs WiX 3, which is out of support, and VBScript, which Windows deprecates.
 - The NSIS installer defaults to a per-user folder.
 

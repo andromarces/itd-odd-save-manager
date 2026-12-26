@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-These records state each significant architecture decision of this project, with its context and consequences.
+These records document architecture decisions of this project, with their context and consequences.
 
 Allowed statuses: `proposed`, `accepted`, `deprecated`, `superseded`, `partially-superseded`.
 
