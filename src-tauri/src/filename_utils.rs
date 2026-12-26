@@ -157,6 +157,9 @@ fn is_named_at_another_offset(base_name: &str, modified: Timestamp) -> bool {
         return false;
     };
     let offset = local_as_utc.as_second() - modified.as_second();
+    // known-limit: in an hour in which the Windows rules and the IANA rules differ, a name written
+    // under the Windows rules does not show its file time. A coarse original file time then falls
+    // back to the name, so two backups of that hour can sort in the wrong order.
     modified.subsec_nanosecond() % 10_000_000 != 0
         && (offset % (15 * 60) == 0 || offset == -(10 * 3600 + 40 * 60))
         && (-12 * 3600..=14 * 3600).contains(&offset)
