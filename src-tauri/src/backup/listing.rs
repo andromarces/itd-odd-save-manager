@@ -2,7 +2,7 @@ use super::common::{HASH_FILE_NAME, LOCKED_FILE_NAME};
 use super::data::BackupInfo;
 use super::index::BackupStore;
 use crate::filename_utils;
-use chrono::DateTime;
+use jiff::Timestamp;
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fs;
@@ -72,12 +72,16 @@ fn list_backups(
     Ok(backups)
 }
 
-/// Orders backups newest first, by instant and not by the text of `modified`. Equal instants are
-/// ordered by folder suffix as a number, then by folder name.
+/// Orders backups newest first, by instant and not by the text of `modified`. Equal instants, such
+/// as names in one skipped hour, are ordered by the local date and time of the folder name, then by
+/// folder suffix as a number, then by folder name.
 pub(crate) fn sort_newest_first(backups: &mut [BackupInfo]) {
     backups.sort_by_cached_key(|backup| {
         Reverse((
-            DateTime::parse_from_rfc3339(&backup.modified).ok(),
+            // known-limit: the offset in `modified` has whole minutes, so the order is exact only for
+            // dates after January 1972.
+            backup.modified.parse::<Timestamp>().ok(),
+            filename_utils::split_backup_name(&backup.filename).map(|(_, local)| local),
             filename_utils::split_backup_suffix(&backup.filename).map(|(_, suffix)| suffix),
             backup.filename.clone(),
         ))
@@ -142,7 +146,7 @@ pub(crate) fn backup_info_from_folder(
         original_filename: main_filename.clone(),
         original_path: save_dir.join(&main_filename).to_string_lossy().to_string(),
         size: metadata.len(),
-        modified: instant.to_rfc3339(),
+        modified: filename_utils::format_modified(&instant),
         game_number: info.game_number,
         locked,
         hash,

@@ -296,7 +296,7 @@ pub(crate) fn perform_backup_for_game_internal(
     }
 
     // 3. Create the backup
-    let base_name = filename_utils::format_backup_folder_name(game_number, source.modified_dt);
+    let base_name = filename_utils::format_backup_folder_name(game_number, &source.modified_dt);
     let folder_name = create_backup_folder(&paths, backup_root, &base_name, &hash)?;
     let target_dir = backup_root.join(&folder_name);
     log::info!("Created backup for game {}: {:?}", game_number, target_dir);

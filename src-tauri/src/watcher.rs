@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn test_batch_listing_error_in_one_game_keeps_other_game_limit() {
         use crate::backup::listing::FAILING_GAMES;
-        use chrono::{Local, TimeZone};
+        use jiff::{civil::date, tz::TimeZone};
 
         let dir = tempdir().unwrap();
         let save_dir = dir.path();
@@ -323,8 +323,11 @@ mod tests {
 
         let backup_root = ensure_backup_root(save_dir).unwrap();
         for (game, year) in [(0, 2020), (0, 2021), (1, 2020)] {
-            let stamp = Local.with_ymd_and_hms(year, 1, 1, 10, 0, 0).unwrap();
-            let folder = backup_root.join(filename_utils::format_backup_folder_name(game, stamp));
+            let stamp = date(year, 1, 1)
+                .at(10, 0, 0, 0)
+                .to_zoned_datetime(TimeZone::system())
+                .unwrap();
+            let folder = backup_root.join(filename_utils::format_backup_folder_name(game, &stamp));
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join(format!("gamesave_{game}.sav")), "old").unwrap();
             std::fs::write(folder.join(".hash"), format!("old-{game}-{year}")).unwrap();

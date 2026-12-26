@@ -40,7 +40,9 @@ fn create_temp(path: &Path) -> io::Result<(File, PathBuf)> {
 }
 
 fn timestamp() -> String {
-    chrono::Utc::now().format("%Y%m%dT%H%M%S%3f").to_string()
+    jiff::Timestamp::now()
+        .strftime("%Y%m%dT%H%M%S%3f")
+        .to_string()
 }
 
 /// Copies `bytes` to a new sibling `<name>.corrupt-<stamp>[-n]`.
