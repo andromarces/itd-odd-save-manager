@@ -108,6 +108,7 @@ pub(crate) fn back_up_before_exit(config_state: &ConfigState, watcher: &FileWatc
     };
     match resolve_watch_target(Path::new(&save_path)) {
         Ok(save_dir) => {
+            log::info!("Scanning {:?} before auto-close", save_dir);
             let created = scan_and_backup_existing(&save_dir, limit);
             log::info!(
                 "Backup before exit finished. New backup created: {}",
