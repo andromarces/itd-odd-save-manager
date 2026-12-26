@@ -19,7 +19,6 @@ Auto-save backup app for _Into the Dead: Our Darkest Days_.
 - **System Tray**:
   - Minimizes to system tray when closed.
   - Quick actions (Open, Launch Game, Quit) from the tray icon.
-  - Monitors game status in the background.
 
 ## Usage
 
@@ -67,10 +66,7 @@ Windows only.
 
 ### Prerequisites
 
-- Rust: the minimum supported version is the toolchain version pinned in `rust-toolchain.toml`, and `rustup` installs it automatically.
-- Node.js 26 (CI and release builds; the version is set in `.nvmrc`). Local development also works on Node.js 24.15.0 or a later 24.x release. Node.js 25 is not supported.
-  - `nvm-windows` users (checked on 2.0.1-hotfix.1): plain `nvm use` does not read `.nvmrc`. Run `nvm install 26` and `nvm use 26`. The [nvm-windows documentation](https://docs.nvm-windows.com/features/modes) states that shim mode (`nvm use shim`) selects the version from `.nvmrc` automatically. That behavior is not tested, and `nvm use shim` changes the global operating mode of the machine.
-- pnpm 12.10.1, the exact version pinned in the `packageManager` field of `package.json`. Install it with the [standalone installer](https://pnpm.io/installation). Corepack is not used.
+See [Prerequisites in BUILDING.md](BUILDING.md#prerequisites).
 
 ### Setup
 
@@ -82,7 +78,7 @@ Windows only.
 
 For detailed build instructions and reproducibility steps, please refer to [BUILDING.md](BUILDING.md).
 
-- `pnpm run dev` starts the development server.
+- `pnpm run tauri dev` runs the app in development mode.
 - `pnpm run test:run` runs the frontend and `scripts/` tests.
 - `pnpm run lint` lints the repository with `oxlint`.
 - `pnpm run format` formats the repository files with `oxfmt` and `rustfmt`.
@@ -98,7 +94,7 @@ Integrity verification steps:
 
 ## Privacy & Security
 
-- **Local-First**: All save data and backups are stored locally on the local machine.
+- **Local-First**: All save data and backups are stored locally on the local machine. Backups are in `.backups` inside the save folder. Settings are in `ITD ODD Save Manager.config.json` beside the executable.
 - **No Telemetry**: This application does not collect or transmit user data.
 - **Network**: The application is offline-capable.
 

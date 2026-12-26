@@ -14,7 +14,7 @@ The project supports the latest release version. The most recent version availab
 If a security vulnerability is discovered within this project, responsible disclosure should be prioritized.
 
 1. **Public GitHub issues should NOT be created for vulnerability reports.**
-2. Reports should be sent to [andromarces@gmail.com](mailto:andromarces@gmail.com) (or the profile contact info).
+2. Reports should be sent through the [private reporting form](https://github.com/andromarces/itd-odd-save-manager/security/advisories/new), or to [andromarces@gmail.com](mailto:andromarces@gmail.com) (or the profile contact info).
 3. Reports should include a detailed description of the vulnerability and steps to reproduce it.
 
 Receipt of reports will be acknowledged, and a fix or mitigation will be provided in a timely manner.

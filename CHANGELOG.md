@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pre-push enforcement script with diff-scoped, fail-fast checks (forbidden paths, gitignore sanity, secret heuristic, format, lint, doc comments, clippy).
 - Pre-push check that rejects file-wide lint suppressions.
 - `noscan` marker to suppress false-positive secret detection in the pre-push script.
-- Husky and lint-staged git hooks, replacing manual git hooks.
+- Vite+ Git hooks, replacing manual git hooks.
 - `oxfmt` formatting for non-Rust files.
 - `ci-success` gate job as a stable required CI check.
 - Dependabot configuration with package groups and Cargo support.
@@ -30,7 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backup row lookup uses a row map.
 - Watcher reliability and state consistency are improved.
 - Backup file hashing is improved.
-- `main.test.ts` is refactored to import domain-specific UI modules.
 - Linux support is removed. The application targets Windows only.
 - Dependencies are updated through Dependabot.
 
@@ -38,8 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Row integrity regression after a failed backup list load.
 - False-positive suppression detection for regex literals and prose comments in the pre-push script.
-- `oxfmt` wrapper script tolerates paths that cannot be formatted.
 - `rand` is updated to 0.9.3 and 0.8.6 in `Cargo.lock`.
+- Deleting a backup also removes its note row from the backup list.
+- Settings and the backup index are saved through a temporary file that then replaces the target, so an interrupted save does not leave a partly written file. A damaged settings file or index is copied to `<name>.corrupt-<timestamp>` before a save replaces it.
+- Restore, lock, and delete accept only a backup folder that resolves to a direct child of `.backups` and has a valid backup folder name. Restore checks the folder before it copies a file, and writes only to the configured save folder.
 
 ### Removed
 
