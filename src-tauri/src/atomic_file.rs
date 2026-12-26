@@ -24,7 +24,7 @@ fn unique_temp_path(path: &Path) -> PathBuf {
 }
 
 /// Creates a new sibling temporary file. `create_new` guarantees that this call owns the file.
-fn create_temp(path: &Path) -> io::Result<(File, PathBuf)> {
+pub(crate) fn create_temp(path: &Path) -> io::Result<(File, PathBuf)> {
     loop {
         let tmp_path = unique_temp_path(path);
         match OpenOptions::new()
@@ -183,9 +183,14 @@ pub(crate) mod failing_reads {
         Guard
     }
 
+    /// Also matches the canonical form of a path, which a restore uses.
+    fn same_file(a: &Path, b: &Path) -> bool {
+        a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    }
+
     pub(crate) fn check(path: &Path) -> io::Result<()> {
         SEAM.with(|seam| match seam.borrow_mut().as_mut() {
-            Some(failure) if failure.path == path => {
+            Some(failure) if same_file(&failure.path, path) => {
                 if failure.pass > 0 {
                     failure.pass -= 1;
                 } else if failure.fail > 0 {

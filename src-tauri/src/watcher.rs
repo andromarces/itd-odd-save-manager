@@ -1,5 +1,6 @@
 // ITD ODD Save Manager by andromarces
 
+use crate::backup::common::BACKUP_DIR_NAME;
 use crate::backup::{
     ListingError, ensure_backup_root, load_index, lock_store, perform_backup_for_game_internal,
     remove_stale_staging_dirs, save_index,
@@ -144,16 +145,21 @@ pub(crate) fn resolve_watch_target(path: &Path) -> Result<PathBuf, String> {
 /// Executes backups for a set of games with a shared index load and save.
 ///
 /// Returns `true` if at least one backup was successfully created. Holds the backup store lock
-/// until the index is saved.
+/// until the index is saved. An empty set only removes leftover staging folders, and creates
+/// nothing.
 ///
 /// Empties `game_numbers`, except for the games that the batch could not check: all of them when
 /// the index or `.backups` cannot be created or read. The caller's next batch covers those games.
 fn perform_batch_backups(save_dir: &Path, game_numbers: &mut HashSet<u32>, limit: usize) -> bool {
+    let _store_lock = lock_store();
     if game_numbers.is_empty() {
+        let backup_root = save_dir.join(BACKUP_DIR_NAME);
+        if backup_root.is_dir() {
+            remove_stale_staging_dirs(&backup_root);
+        }
         return false;
     }
 
-    let _store_lock = lock_store();
     let mut backups_created = false;
     let mut unchecked = HashSet::new();
     if let Ok(backup_root) = ensure_backup_root(save_dir).inspect_err(|e| {
@@ -250,7 +256,6 @@ pub(crate) fn scan_and_backup_existing(save_dir: &Path, limit: usize) -> bool {
 /// Like `scan_and_backup_existing`, but leaves the games in `pending_games` when the index or
 /// `.backups` cannot be created or read.
 fn scan_into(save_dir: &Path, limit: usize, pending_games: &mut HashSet<u32>) -> bool {
-    info!("Performing initial scan of {:?}", save_dir);
     if let Ok(entries) = std::fs::read_dir(save_dir)
         .inspect_err(|e| error!("Failed to read the save folder {:?}: {}", save_dir, e))
     {
@@ -287,6 +292,7 @@ fn debounce_loop(
     let mut pending_games: HashSet<u32> = HashSet::new();
 
     // Initial Scan: Check for existing saves that need backup
+    info!("Scanning {:?} at watcher start", save_dir);
     if scan_into(&save_dir, limit.load(Ordering::SeqCst), &mut pending_games)
         && let Some(cb) = &on_backup
     {
@@ -354,6 +360,14 @@ mod tests {
     use crate::game_manager::back_up_before_exit;
     use tempfile::tempdir;
 
+    /// Clears the failure seam on drop, so a panic cannot leak it to a later test on this thread.
+    struct ClearFailingGames;
+    impl Drop for ClearFailingGames {
+        fn drop(&mut self) {
+            crate::backup::listing::FAILING_GAMES.with(|games| games.borrow_mut().clear());
+        }
+    }
+
     /// Verifies that a listing error in one game's backup folder does not disable the retention
     /// limit for a healthy game in the same batch.
     /// Not redundant: no other test combines a failing folder with a multi-game batch.
@@ -377,14 +391,6 @@ mod tests {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join(format!("gamesave_{game}.sav")), "old").unwrap();
             std::fs::write(folder.join(".hash"), format!("old-{game}-{year}")).unwrap();
-        }
-
-        /// Clears the failure seam on drop, so a panic cannot leak it to a later test on this thread.
-        struct ClearFailingGames;
-        impl Drop for ClearFailingGames {
-            fn drop(&mut self) {
-                FAILING_GAMES.with(|games| games.borrow_mut().clear());
-            }
         }
 
         let _reset = ClearFailingGames;
@@ -609,6 +615,20 @@ mod tests {
         assert!(!dir.path().join(".backups").exists());
     }
 
+    /// Requirement: the temporary files of a restore are not saves, so the watcher ignores them.
+    /// Not redundant: no other test feeds a name that `create_temp` makes to the save parser.
+    #[test]
+    fn test_restore_temporary_files_are_not_saves() {
+        let dir = tempdir().unwrap();
+        for name in ["gamesave_0.sav", "gamesave_0.sav.bak"] {
+            let (_file, temp) = crate::atomic_file::create_temp(&dir.path().join(name)).unwrap();
+            assert_eq!(filename_utils::parse_path(&temp), None);
+        }
+
+        assert!(!scan_and_backup_existing(dir.path(), 100));
+        assert!(!dir.path().join(".backups").exists());
+    }
+
     /// Checks that scan_and_backup_existing backs up multiple save files correctly.
     #[test]
     fn test_initial_scan_batch_processing() {
@@ -753,6 +773,117 @@ mod tests {
         );
     }
 
+    /// Requirement: a batch logs a missing index once, also when each game lists on its own.
+    /// Not redundant: no other test counts the missing-index log entries of a batch, here on the
+    /// normal listing path and on the per-game fallback path.
+    #[test]
+    fn test_scan_logs_missing_index_once() {
+        use crate::backup::listing::FAILING_GAMES;
+
+        let _reset = ClearFailingGames;
+        for failing_listing in [false, true] {
+            let dir = tempdir().unwrap();
+            std::fs::write(dir.path().join("gamesave_0.sav"), "data0").unwrap();
+            std::fs::write(dir.path().join("gamesave_1.sav"), "data1").unwrap();
+            if failing_listing {
+                let folder = dir
+                    .path()
+                    .join(".backups")
+                    .join("Game 2 - 01-Jan-2020 10-00-00 AM");
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("gamesave_1.sav"), "old").unwrap();
+                FAILING_GAMES.with(|games| games.borrow_mut().insert(1));
+            }
+
+            let (created, entries) =
+                crate::test_log::capture(|| scan_and_backup_existing(dir.path(), 100));
+
+            assert!(created);
+            let fallback = entries
+                .iter()
+                .any(|(_, m)| m.starts_with("Shared backup listing failed"));
+            assert_eq!(fallback, failing_listing, "{entries:#?}");
+            let missing = entries
+                .iter()
+                .filter(|(_, m)| m.starts_with("Backup index file not found"))
+                .count();
+            assert_eq!(missing, 1, "{entries:#?}");
+        }
+    }
+
+    /// Requirement: the log names the scan at watcher start and the scan before auto-close by
+    /// their cause, with the save folder.
+    /// Not redundant: no other test reads the message that starts a scan.
+    #[test]
+    fn test_each_scan_logs_its_cause() {
+        let dir = tempdir().unwrap();
+        let at_start = format!("Scanning {:?} at watcher start", dir.path());
+        let before_close = format!("Scanning {:?} before auto-close", dir.path());
+        let scans = |entries: &[(log::Level, String)]| {
+            entries
+                .iter()
+                .filter(|(_, m)| m.starts_with("Scanning "))
+                .map(|(_, m)| m.clone())
+                .collect::<Vec<_>>()
+        };
+
+        // A closed channel ends the loop after its first scan.
+        let (_, rx) = channel();
+        let ((), entries) = crate::test_log::capture(|| {
+            debounce_loop(
+                rx,
+                dir.path().to_path_buf(),
+                Arc::new(AtomicUsize::new(100)),
+                None,
+            )
+        });
+        assert_eq!(scans(&entries), [at_start], "{entries:#?}");
+
+        let config = ConfigState(Mutex::new(AppConfig {
+            save_path: Some(dir.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        }));
+        let ((), entries) =
+            crate::test_log::capture(|| back_up_before_exit(&config, &FileWatcher::new(100)));
+        assert_eq!(scans(&entries), [before_close], "{entries:#?}");
+    }
+
+    /// Requirement: a scan of a save folder without an active save removes the leftovers of another
+    /// process, and writes no index.
+    /// Not redundant: the other leftover tests run a batch that has a save to back up.
+    #[test]
+    fn test_scan_without_active_save_removes_leftovers() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        std::fs::write(save_dir.join("gamesave_0.sav.bak"), "data").unwrap();
+        let backup_root = ensure_backup_root(save_dir).unwrap();
+        let leftover = backup_root.join(format!(".staging-{}-1", std::process::id() + 1));
+        std::fs::create_dir(&leftover).unwrap();
+        std::fs::write(leftover.join("gamesave_0.sav"), "staged").unwrap();
+
+        assert!(!scan_and_backup_existing(save_dir, 100));
+
+        assert_eq!(std::fs::read_dir(&backup_root).unwrap().count(), 0);
+    }
+
+    /// Requirement: a scan without an active save and without `.backups` creates nothing and logs
+    /// no warning.
+    /// Not redundant: the other no-op tests do not scan a folder without a save.
+    #[test]
+    fn test_scan_without_active_save_or_backups_creates_nothing() {
+        let dir = tempdir().unwrap();
+
+        let (created, entries) =
+            crate::test_log::capture(|| scan_and_backup_existing(dir.path(), 100));
+
+        assert!(!created);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(
+            entries.iter().all(|(level, _)| *level == log::Level::Info),
+            "unexpected entries: {entries:#?}"
+        );
+    }
+
     /// Creates a save folder with a noted backup of game 0 and a newer, not yet backed up save.
     /// Returns the folder and its index path.
     fn folder_with_noted_backup_and_new_save() -> (tempfile::TempDir, PathBuf) {
@@ -866,13 +997,6 @@ mod tests {
     fn test_batch_with_unreadable_backup_folder_keeps_games() {
         use crate::backup::listing::FAILING_GAMES;
 
-        /// Clears the folder failure on drop, so a panic cannot leak it.
-        struct ClearFailingGames;
-        impl Drop for ClearFailingGames {
-            fn drop(&mut self) {
-                FAILING_GAMES.with(|games| games.borrow_mut().clear());
-            }
-        }
         let _reset = ClearFailingGames;
 
         // With a failing folder of game 1, the shared listing passes the root and each game then

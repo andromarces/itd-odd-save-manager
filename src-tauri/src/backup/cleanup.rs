@@ -1,3 +1,4 @@
+use super::create::{rename_to_staging_dir, retry_transient};
 use super::data::BackupInfo;
 use super::index::{BackupIndex, BackupStore, lock_store};
 use super::listing::get_backups;
@@ -5,7 +6,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Deletes a specific backup folder.
+/// Deletes a specific backup folder. The folder is renamed to a staging name first: a failed rename
+/// returns the error and leaves every file. After the rename the backup counts as deleted, and what
+/// cannot be removed is left for `remove_stale_staging_dirs`.
 fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
     if !backup_folder_path.exists() {
         return Err("Backup folder does not exist".to_string());
@@ -16,7 +19,14 @@ fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
         return Err("Path is not a directory".to_string());
     }
 
-    fs::remove_dir_all(backup_folder_path).map_err(|e| e.to_string())?;
+    let renamed = rename_to_staging_dir(backup_folder_path).map_err(|e| e.to_string())?;
+    if let Err(e) = retry_transient(|| fs::remove_dir_all(&renamed)) {
+        log::warn!(
+            "Failed to remove deleted backup, left as {:?} for a later app start: {}",
+            renamed,
+            e
+        );
+    }
     log::info!("Deleted backup folder: {:?}", backup_folder_path);
 
     Ok(())
@@ -133,14 +143,15 @@ pub fn delete_backups_batch(
 
 /// Enforces the backup limit for a specific game, pruning the index for any deleted backups.
 /// A `limit` of 0 means no limit: nothing is deleted.
+/// A folder that cannot be deleted is logged, keeps its index entries, and does not stop the rest.
 pub(crate) fn enforce_backup_limit(
     game_number: u32,
     limit: usize,
     all_backups: &[BackupInfo],
     index: &mut BackupIndex,
-) -> Result<(), String> {
+) {
     if limit == 0 {
-        return Ok(());
+        return;
     }
 
     let mut game_backups = all_backups
@@ -164,11 +175,12 @@ pub(crate) fn enforce_backup_limit(
             for backup in to_delete {
                 let path = PathBuf::from(&backup.path);
                 if path.exists() {
-                    delete_backup_folder(&path)?;
-                    index.prune_deleted(&backup.filename);
+                    match delete_backup_folder(&path) {
+                        Ok(()) => index.prune_deleted(&backup.filename),
+                        Err(e) => log::error!("Failed to delete backup {:?}: {}", path, e),
+                    }
                 }
             }
         }
     }
-    Ok(())
 }

@@ -14,32 +14,55 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-/// Name prefix of a staging folder. The full name is `.staging-{process id}-{counter}`, which
-/// never parses as a backup folder name.
+/// Name prefix of a staging folder, which holds a backup that is being created or deleted. The
+/// full name is `.staging-{process id}-{counter}`, which never parses as a backup folder name.
 const STAGING_PREFIX: &str = ".staging-";
 
-/// Returns the process id in a name that `create_staging_dir` writes, or None for any other name.
+/// Returns the process id in a name that `claim_staging_name` builds, or None for any other name.
 fn staging_dir_process(name: &str) -> Option<&str> {
     let is_number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     let (process, counter) = name.strip_prefix(STAGING_PREFIX)?.split_once('-')?;
     (is_number(process) && is_number(counter)).then_some(process)
 }
 
+/// Calls `claim` with staging paths directly inside `backup_root` until it succeeds, and returns
+/// that path. `claim` returns `AlreadyExists` for a name in use.
+fn claim_staging_name(
+    backup_root: &Path,
+    mut claim: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    for counter in 1_u32.. {
+        let path = backup_root.join(format!("{STAGING_PREFIX}{}-{counter}", std::process::id()));
+        match retry_transient(|| claim(&path)) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("No free staging folder name"))
+}
+
 /// Creates a new, empty staging folder directly inside `backup_root`, so that the rename to the
 /// final name stays on one volume. A leftover folder is never reused.
 fn create_staging_dir(backup_root: &Path) -> Result<PathBuf, String> {
-    for counter in 1_u32.. {
-        let path = backup_root.join(format!("{STAGING_PREFIX}{}-{counter}", std::process::id()));
-        match retry_transient(|| fs::create_dir(&path)) {
-            Ok(()) => return Ok(path),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Err("No free staging folder name".to_string())
+    claim_staging_name(backup_root, |path| fs::create_dir(path)).map_err(|e| e.to_string())
 }
 
-/// Removes the staging folders that a crash left in `backup_root`. A failure is logged only.
+/// Renames `folder` to a free staging name in its parent folder, and returns the new path. An
+/// existing entry is never replaced.
+pub(super) fn rename_to_staging_dir(folder: &Path) -> io::Result<PathBuf> {
+    let parent = folder
+        .parent()
+        .ok_or_else(|| io::Error::other("Backup folder has no parent folder"))?;
+    claim_staging_name(parent, |path| match fs::symlink_metadata(path) {
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => fs::rename(folder, path),
+        Err(e) => Err(e),
+    })
+}
+
+/// Removes the staging folders that a crash or a failed delete left in `backup_root`. A failure is
+/// logged only.
 /// A folder of the current process is kept, so a folder that this process writes is never removed.
 /// Its name carries another process id at a later app start.
 pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
@@ -65,8 +88,9 @@ pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
 
 /// Runs `operation` up to 10 times, 50 ms apart, while it fails in a way that another open handle
 /// (virus scanner, indexer, sync client) causes. Returns the last result.
-/// Only for a step on files inside `.backups`, whose input cannot change between attempts.
-fn retry_transient<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+/// Only for a step whose input cannot change between attempts: a step on files inside `.backups`,
+/// or on a staged restore file.
+pub(super) fn retry_transient<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..10 {
         match operation() {
             // Raw error 32 is the Windows sharing violation, which has no `ErrorKind`.
@@ -312,13 +336,7 @@ pub(crate) fn perform_backup_for_game_internal(
         })
         .cloned()
         .collect();
-    if let Err(e) = enforce_backup_limit(game_number, limit, &older, index) {
-        log::error!(
-            "Failed to enforce backup limit for game {}: {}",
-            game_number,
-            e
-        );
-    }
+    enforce_backup_limit(game_number, limit, &older, index);
     update_index_after_backup(index, game_number, hash, &source, folder_name);
 
     Ok(Some(target_dir))
@@ -377,6 +395,40 @@ mod tests {
             let result = retry_transient(|| failure.take().map_or(Ok(()), Err));
             assert!(result.is_ok(), "{label} must be retried");
         }
+    }
+
+    /// Requirement: the Windows error of a rename over a held file counts as transient.
+    /// Not redundant: the other retry tests build their errors and do not take one from Windows.
+    #[cfg(windows)]
+    #[test]
+    fn test_retry_transient_retries_a_rename_over_a_held_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
+
+        let dir = tempdir().unwrap();
+        let (source, target) = (dir.path().join("new"), dir.path().join("live"));
+        fs::write(&source, "new").unwrap();
+        fs::write(&target, "old").unwrap();
+        let mut held = Some(
+            fs::File::options()
+                .read(true)
+                .share_mode(FILE_SHARE_READ_AND_WRITE)
+                .open(&target)
+                .unwrap(),
+        );
+        let mut attempts = 0;
+
+        retry_transient(|| {
+            attempts += 1;
+            let result = fs::rename(&source, &target);
+            drop(held.take());
+            result
+        })
+        .unwrap();
+
+        assert_eq!(attempts, 2);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
     }
 
     /// Requirement: the retry is bounded and other errors are returned at once.

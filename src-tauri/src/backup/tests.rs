@@ -1,6 +1,8 @@
 use crate::atomic_file::failing_reads;
-use crate::backup::cleanup::{delete_backup, delete_backups_batch};
+use crate::backup::cleanup::{delete_backup, delete_backups_batch, enforce_backup_limit};
 use crate::backup::common::{BACKUP_DIR_NAME, INDEX_FILE_NAME};
+#[cfg(windows)]
+use crate::backup::create::remove_stale_staging_dirs;
 use crate::backup::create::{perform_backup_for_game, perform_backup_for_game_internal};
 use crate::backup::data::{BackupInfo, build_save_paths};
 use crate::backup::hashing::calculate_hash;
@@ -1027,7 +1029,9 @@ fn test_same_second_orders_by_modified_fraction() {
     let at_millis = |millis| epoch(1_700_000_000) + std::time::Duration::from_millis(millis);
     let base = crate::filename_utils::format_backup_folder_name(
         0,
-        &jiff::ZonedDateTime::try_from(epoch(1_700_000_000)).unwrap(),
+        &jiff::Timestamp::try_from(epoch(1_700_000_000))
+            .unwrap()
+            .to_zoned_datetime(crate::filename_utils::folder_name_zone()),
     );
     let reused = base.clone();
     let suffixed = format!("{base} (2)");
@@ -1315,6 +1319,447 @@ fn test_restore_and_deletion_log_the_backup_once() {
     let (result, entries) = crate::test_log::capture(|| delete_backup(save_dir, &backup));
     result.unwrap();
     assert_eq!(info_entries_naming(&entries, &name, "private note"), 1);
+}
+
+/// Requirement: a single delete of a backup with an open file fails and leaves every file, the
+/// listing, and the note.
+/// Not redundant: the batch tests with a held file do not check the files of the failed folder.
+#[cfg(windows)]
+#[test]
+fn test_held_file_keeps_the_whole_backup() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folder = noted_backups(save_dir, 0..1).remove(0);
+    set_backup_lock(&folder, true).unwrap();
+    let files =
+        || ["gamesave_1.sav", ".hash", ".locked"].map(|name| fs::read(folder.join(name)).ok());
+    let before = files();
+    assert!(before.iter().all(Option::is_some));
+    let aged = age_index(save_dir);
+    // The save sorts after `.hash` and `.locked`, so a delete file by file removes both first.
+    let held = hold_backup(&folder);
+
+    let result = delete_backup(save_dir, &folder);
+    drop(held);
+
+    assert!(result.is_err());
+    assert_eq!(files(), before);
+    assert_eq!(backup_root_entries(save_dir), [folder_name(&folder)]);
+    let listed = get_backups(save_dir, false, None).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].note.as_deref(), Some("note 0"));
+    assert_eq!(index_modified(save_dir), aged);
+}
+
+/// Requirement: the limit deletes the other old backups when one cannot be deleted, logs that one,
+/// and keeps only its index entries.
+/// Not redundant: the other limit tests delete every candidate.
+#[test]
+fn test_backup_limit_continues_after_a_failed_folder() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folders = noted_backups(save_dir, 0..3);
+    let listed = get_backups(save_dir, true, None).unwrap();
+    // A file at the listed path fails on every platform. The newest backup is deleted first.
+    fs::remove_dir_all(&folders[2]).unwrap();
+    fs::write(&folders[2], "not a folder").unwrap();
+    let mut index = BackupStore::new(save_dir).unwrap().index;
+
+    let (_, entries) = crate::test_log::capture(|| enforce_backup_limit(1, 1, &listed, &mut index));
+
+    assert!(!folders[0].exists() && !folders[1].exists());
+    assert!(folders[2].exists());
+    let failed = folder_name(&folders[2]);
+    assert_eq!(index.notes.keys().collect::<Vec<_>>(), [&failed]);
+    assert_eq!(index.games[&1].last_backup_path, failed);
+    assert!(
+        entries
+            .iter()
+            .any(|(level, message)| *level == log::Level::Error && message.contains(&failed))
+    );
+}
+
+/// Maps a copy of a system DLL from `folder` as an image. No handle stays open, so `folder` can be
+/// renamed, but the file cannot be deleted until the returned module is freed.
+#[cfg(windows)]
+fn map_undeletable_file(folder: &Path) -> MappedImage {
+    use std::os::windows::ffi::OsStrExt;
+
+    const LOAD_LIBRARY_AS_IMAGE_RESOURCE: u32 = 0x20;
+    let system_root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    // `!` sorts before the backup files, so a delete fails before it removes one of them.
+    let copy = folder.join("!mapped.dll");
+    fs::copy(system_root.join("System32").join("version.dll"), &copy).unwrap();
+    let wide: Vec<u16> = copy.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is nul-terminated, and the image is mapped as data, so no code of it runs.
+    let module = unsafe {
+        LoadLibraryExW(
+            wide.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        )
+    };
+    assert!(!module.is_null(), "{}", std::io::Error::last_os_error());
+    MappedImage(module)
+}
+
+#[cfg(windows)]
+struct MappedImage(*mut std::ffi::c_void);
+
+#[cfg(windows)]
+impl Drop for MappedImage {
+    fn drop(&mut self) {
+        // SAFETY: the module comes from `LoadLibraryExW` and is freed once.
+        unsafe { FreeLibrary(self.0) };
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryExW(
+        name: *const u16,
+        file: *mut std::ffi::c_void,
+        flags: u32,
+    ) -> *mut std::ffi::c_void;
+    fn FreeLibrary(module: *mut std::ffi::c_void) -> i32;
+}
+
+/// Requirement: a delete that stops after the rename reports success and prunes the index, and its
+/// leftover is not listed and is removed at a later app start.
+/// Not redundant: the other leftover tests make their folders by hand and do not delete a backup.
+#[cfg(windows)]
+#[test]
+fn test_delete_interrupted_after_rename_leaves_a_removable_leftover() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folder = noted_backups(save_dir, 0..1).remove(0);
+    let mapped = map_undeletable_file(&folder);
+
+    let (result, entries) = crate::test_log::capture(|| delete_backup(save_dir, &folder));
+
+    assert_eq!(result, Ok(()));
+    let levels: Vec<_> = entries.iter().map(|(level, _)| *level).collect();
+    assert!(levels.contains(&log::Level::Warn) && !levels.contains(&log::Level::Error));
+    let index = BackupStore::new(save_dir).unwrap().index;
+    assert!(index.notes.is_empty() && index.games.is_empty());
+    assert!(get_backups(save_dir, false, None).unwrap().is_empty());
+    let leftover = backup_root_entries(save_dir).remove(0);
+    let own_prefix = format!(".staging-{}-", std::process::id());
+    let counter = leftover.strip_prefix(&own_prefix).unwrap();
+    drop(mapped);
+
+    // A later app start runs under another process id.
+    let backup_root = save_dir.join(BACKUP_DIR_NAME);
+    let later = format!(".staging-{}-{counter}", std::process::id() + 1);
+    fs::rename(backup_root.join(&leftover), backup_root.join(later)).unwrap();
+    remove_stale_staging_dirs(&backup_root);
+
+    assert!(backup_root_entries(save_dir).is_empty());
+}
+
+const SLOT_BACKUP: &str = "Game 1 - 01-Jan-2024 10-00-00 AM";
+
+/// Builds a save folder with one slot 1 backup that holds `files`.
+fn save_dir_with_slot_backup(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join(BACKUP_DIR_NAME).join(SLOT_BACKUP);
+    fs::create_dir_all(&folder).unwrap();
+    for (name, content) in files {
+        fs::write(folder.join(name), content).unwrap();
+    }
+    (dir, folder)
+}
+
+/// Returns the name and content of each file in the save folder, `.backups` excluded.
+fn live_files(save_dir: &Path) -> std::collections::BTreeMap<String, String> {
+    fs::read_dir(save_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .map(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, fs::read_to_string(path).unwrap())
+        })
+        .collect()
+}
+
+fn files(entries: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    entries
+        .iter()
+        .map(|(name, content)| (name.to_string(), content.to_string()))
+        .collect()
+}
+
+/// Requirement: a restore replaces only the files of the selected slot that the backup holds.
+/// Not redundant: the other restore tests use backups without stray files and with a live `.bak`
+/// that the backup replaces.
+#[test]
+fn test_restore_replaces_only_the_selected_slot() {
+    let (dir, folder) = save_dir_with_slot_backup(&[
+        ("gamesave_0.sav", "backup"),
+        ("gamesave_2.sav", "stray"),
+        ("gamesave_2.sav.bak", "stray bak"),
+    ]);
+    let save_dir = dir.path();
+    for (name, content) in [
+        ("gamesave_0.sav", "live"),
+        ("gamesave_0.sav.bak", "live bak"),
+        ("gamesave_2.sav", "other"),
+        ("gamesave_2.sav.bak", "other bak"),
+    ] {
+        fs::write(save_dir.join(name), content).unwrap();
+    }
+
+    restore_backup(&folder, save_dir).unwrap();
+
+    assert_eq!(
+        live_files(save_dir),
+        files(&[
+            ("gamesave_0.sav", "backup"),
+            ("gamesave_0.sav.bak", "live bak"),
+            ("gamesave_2.sav", "other"),
+            ("gamesave_2.sav.bak", "other bak"),
+        ])
+    );
+}
+
+/// Requirement: a restore of a backup without a main save fails and changes no live file.
+/// Not redundant: no other test restores a backup that lacks the main save.
+#[test]
+fn test_restore_without_main_save_changes_nothing() {
+    let (dir, folder) = save_dir_with_slot_backup(&[("gamesave_0.sav.bak", "backup bak")]);
+    let save_dir = dir.path();
+    let live = [
+        ("gamesave_0.sav", "live"),
+        ("gamesave_0.sav.bak", "live bak"),
+    ];
+    for (name, content) in live {
+        fs::write(save_dir.join(name), content).unwrap();
+    }
+
+    assert!(restore_backup(&folder, save_dir).is_err());
+
+    assert_eq!(live_files(save_dir), files(&live));
+}
+
+/// Requirement: a failed copy changes no live file and leaves no temporary file.
+/// Not redundant: no other test makes a copy of a restore fail.
+#[test]
+fn test_restore_failed_copy_changes_nothing() {
+    let (dir, folder) = save_dir_with_slot_backup(&[
+        ("gamesave_0.sav", "backup"),
+        ("gamesave_0.sav.bak", "backup bak"),
+    ]);
+    let save_dir = dir.path();
+    let live = [
+        ("gamesave_0.sav", "live"),
+        ("gamesave_0.sav.bak", "live bak"),
+    ];
+    for (name, content) in live {
+        fs::write(save_dir.join(name), content).unwrap();
+    }
+    let second = folder.join("gamesave_0.sav.bak");
+
+    // Windows: a locked file opens but cannot be read, so the temporary file of this copy exists.
+    #[cfg(windows)]
+    let _held = {
+        let file = File::open(&second).unwrap();
+        file.lock().unwrap();
+        file
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&second, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    assert!(restore_backup(&folder, save_dir).is_err());
+
+    assert_eq!(live_files(save_dir), files(&live));
+}
+
+/// Requirement: a failed rename of the main save is tried again, then returns an error and leaves no
+/// temporary file. The `.bak` is renamed first, so it already holds the backup content.
+/// Not redundant: the failed copy test stops before any rename.
+#[test]
+fn test_restore_failed_main_rename_leaves_no_temp_file() {
+    let (dir, folder) = save_dir_with_slot_backup(&[
+        ("gamesave_0.sav", "backup"),
+        ("gamesave_0.sav.bak", "backup bak"),
+    ]);
+    let save_dir = dir.path();
+    fs::write(save_dir.join("gamesave_0.sav.bak"), "live bak").unwrap();
+    let main = save_dir.join("gamesave_0.sav");
+    // Windows: a file that is held without delete sharing cannot be replaced.
+    #[cfg(windows)]
+    let _held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
+        fs::write(&main, "live").unwrap();
+        File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ_AND_WRITE)
+            .open(&main)
+            .unwrap()
+    };
+    // Elsewhere: a directory at the main path cannot be replaced by a file.
+    #[cfg(not(windows))]
+    fs::create_dir(&main).unwrap();
+
+    #[cfg(windows)]
+    let start = std::time::Instant::now();
+    assert!(restore_backup(&folder, save_dir).is_err());
+
+    // The rename is tried 10 times, 50 ms apart. A slow runner only adds time.
+    #[cfg(windows)]
+    assert!(start.elapsed() >= Duration::from_millis(400));
+    #[cfg(not(windows))]
+    assert!(main.is_dir());
+    let expected = if cfg!(windows) {
+        files(&[
+            ("gamesave_0.sav", "live"),
+            ("gamesave_0.sav.bak", "backup bak"),
+        ])
+    } else {
+        files(&[("gamesave_0.sav.bak", "backup bak")])
+    };
+    assert_eq!(live_files(save_dir), expected);
+}
+
+/// Requirement: a restored save keeps the modified time of the backup file and is writable, also
+/// when the backup file is read-only.
+/// Not redundant: the other restore tests read file content only.
+#[test]
+fn test_restore_keeps_modified_time_and_writable_save() {
+    let (dir, folder) = save_dir_with_slot_backup(&[]);
+    let save_dir = dir.path();
+    let source = folder.join("gamesave_0.sav");
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    write_at(&source, "backup", modified);
+    let original = fs::metadata(&source).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&source, read_only).unwrap();
+
+    let result = restore_backup(&folder, save_dir);
+
+    fs::set_permissions(&source, original).unwrap();
+    result.unwrap();
+    let restored = fs::metadata(save_dir.join("gamesave_0.sav")).unwrap();
+    assert_eq!(restored.modified().unwrap(), modified);
+    assert!(!restored.permissions().readonly());
+}
+
+/// Requirement: a `.bak` entry that is not a file is skipped, and the main save is restored.
+/// Not redundant: the other restore tests hold a `.bak` file or no `.bak` entry.
+#[test]
+fn test_restore_skips_a_bak_folder() {
+    let (dir, folder) = save_dir_with_slot_backup(&[("gamesave_0.sav", "backup")]);
+    let save_dir = dir.path();
+    fs::create_dir(folder.join("gamesave_0.sav.bak")).unwrap();
+    fs::write(save_dir.join("gamesave_0.sav.bak"), "live bak").unwrap();
+
+    restore_backup(&folder, save_dir).unwrap();
+
+    assert_eq!(
+        live_files(save_dir),
+        files(&[
+            ("gamesave_0.sav", "backup"),
+            ("gamesave_0.sav.bak", "live bak"),
+        ])
+    );
+}
+
+/// Creates a file symlink. Returns false when the platform denies it. CI always sets `CI`, and a
+/// denied link there fails the test instead of skipping it.
+fn try_link_file(original: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let created = std::os::unix::fs::symlink(original, link).is_ok();
+    #[cfg(windows)]
+    let created = std::os::windows::fs::symlink_file(original, link).is_ok();
+    if !created {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "file link creation must work on CI"
+        );
+        eprintln!("SKIPPED: file link creation denied on this machine; CI runs this test");
+    }
+    created
+}
+
+/// Requirement: a live save that links to an existing file stays a link, through a chain too, and
+/// the target file gets the restored content. A dangling link reads as the restored content.
+/// Not redundant: the other restore tests replace regular files.
+#[test]
+fn test_restore_writes_through_linked_live_saves() {
+    let (dir, folder) = save_dir_with_slot_backup(&[
+        ("gamesave_0.sav", "backup"),
+        ("gamesave_0.sav.bak", "backup bak"),
+    ]);
+    let save_dir = dir.path();
+    let elsewhere = tempdir().unwrap();
+    let main_target = elsewhere.path().join("main");
+    let bak_target = elsewhere.path().join("bak");
+    let middle = elsewhere.path().join("middle");
+    fs::write(&main_target, "live").unwrap();
+    fs::write(&bak_target, "live bak").unwrap();
+    let main_link = save_dir.join("gamesave_0.sav");
+    let bak_link = save_dir.join("gamesave_0.sav.bak");
+    if !try_link_file(&main_target, &main_link)
+        || !try_link_file(&bak_target, &middle)
+        || !try_link_file(&middle, &bak_link)
+    {
+        return;
+    }
+
+    restore_backup(&folder, save_dir).unwrap();
+
+    for link in [&main_link, &bak_link, &middle] {
+        assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+    }
+    assert_eq!(fs::read_to_string(&main_target).unwrap(), "backup");
+    assert_eq!(fs::read_to_string(&bak_target).unwrap(), "backup bak");
+    assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 3);
+
+    fs::remove_file(&bak_target).unwrap();
+    restore_backup(&folder, save_dir).unwrap();
+    assert_eq!(fs::read_to_string(&bak_link).unwrap(), "backup bak");
+}
+
+/// Requirement: a restore into a save folder that cannot be resolved fails as an invalid path.
+/// Not redundant: the other rejection tests use an existing save folder.
+#[test]
+fn test_restore_rejects_a_missing_save_folder() {
+    let (dir, folder) = save_dir_with_slot_backup(&[("gamesave_0.sav", "backup")]);
+
+    let result = restore_backup(&folder, &dir.path().join("missing"));
+
+    assert_eq!(result, Err("Invalid save path".to_string()));
+}
+
+/// Requirement: a restore of the backup that the index already records does not write the index,
+/// also when the file has no `notes` key.
+/// Not redundant: the other restore tests change the recorded entry or do not observe the file.
+#[test]
+fn test_restore_of_the_recorded_backup_does_not_write_the_index() {
+    let (dir, folder) = save_dir_with_slot_backup(&[(".hash", "recorded")]);
+    let save_dir = dir.path();
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    write_at(&folder.join("gamesave_0.sav"), "backup", modified);
+    let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+    let earlier_format = format!(
+        r#"{{"games":{{"0":{{"last_hash":"recorded","last_source_size":6,"last_source_modified":1600000000000000000,"last_backup_path":"{SLOT_BACKUP}"}}}}}}"#
+    );
+    write_at(&index_path, &earlier_format, modified);
+
+    restore_backup(&folder, save_dir).unwrap();
+
+    assert_eq!(fs::read_to_string(&index_path).unwrap(), earlier_format);
+    assert_eq!(
+        fs::metadata(&index_path).unwrap().modified().unwrap(),
+        modified
+    );
 }
 
 /// Reads every file below `dir`, keyed by path.

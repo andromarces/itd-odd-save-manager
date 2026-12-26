@@ -24,7 +24,6 @@ export interface ConfigFeature {
   loadConfig: () => Promise<void>;
   savePath: () => Promise<void>;
   applyAutoDetectionAvailability: () => Promise<void>;
-  destroy: () => void;
 }
 
 export interface ConfigDependencies {
@@ -221,11 +220,8 @@ export function createConfigFeature(
     elements.pathsList.appendChild(item);
   }
 
-  const onDetectClick = () => void detectSteamSavePaths();
-  const onSaveClick = () => void savePath();
-
-  elements.detectButton.addEventListener("click", onDetectClick);
-  elements.saveButton.addEventListener("click", onSaveClick);
+  elements.detectButton.addEventListener("click", () => void detectSteamSavePaths());
+  elements.saveButton.addEventListener("click", () => void savePath());
   elements.pathsList.addEventListener("click", handlePathSelectionClick);
   elements.manualInput.addEventListener("input", updateRefreshAvailability);
 
@@ -235,11 +231,5 @@ export function createConfigFeature(
     loadConfig,
     savePath,
     applyAutoDetectionAvailability,
-    destroy: () => {
-      elements.detectButton.removeEventListener("click", onDetectClick);
-      elements.saveButton.removeEventListener("click", onSaveClick);
-      elements.pathsList.removeEventListener("click", handlePathSelectionClick);
-      elements.manualInput.removeEventListener("input", updateRefreshAvailability);
-    },
   };
 }

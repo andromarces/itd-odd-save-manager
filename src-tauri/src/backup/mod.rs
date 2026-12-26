@@ -6,6 +6,7 @@ pub mod hashing;
 pub mod index;
 pub mod listing;
 pub mod notes;
+pub mod path_check;
 pub mod restore;
 
 #[cfg(test)]
@@ -21,3 +22,4 @@ pub use restore::restore_backup;
 // Internal exports needed for other modules
 pub(crate) use create::{perform_backup_for_game_internal, remove_stale_staging_dirs};
 pub(crate) use index::{ensure_backup_root, load_index, lock_store, save_index};
+pub(crate) use path_check::verify_backup_path;
