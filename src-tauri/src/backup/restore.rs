@@ -1,88 +1,110 @@
-use super::common::{BACKUP_DIR_NAME, HASH_FILE_NAME};
+use super::common::HASH_FILE_NAME;
 use super::data::{build_save_paths, read_source_metadata};
 use super::hashing::calculate_hash;
 use super::index::{BackupStore, IndexEntry, lock_store};
+use super::path_check::verify_backup_path;
+use crate::atomic_file::create_temp;
 use crate::filename_utils;
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 
-/// Resolves the canonical backup folder and checks it against the canonical `.backups` root of
-/// the target. The folder must be a direct child of that root with a valid backup folder name.
-/// Both the pre-copy guard and the index update use this check, so they cannot disagree.
-fn validate_backup_source(
-    backup_folder_path: &Path,
-    target_save_dir: &Path,
-) -> Result<(PathBuf, String, filename_utils::BackupFolderInfo), String> {
-    let source = backup_folder_path
-        .canonicalize()
-        .map_err(|_| "Backup folder does not exist".to_string())?;
-    let backup_root = target_save_dir
-        .join(BACKUP_DIR_NAME)
-        .canonicalize()
-        .map_err(|_| "Target .backups directory not found".to_string())?;
-    if source.parent() != Some(backup_root.as_path()) {
-        return Err("Backup folder is not under the target .backups directory".to_string());
-    }
-    let folder_name = source
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| "Backup folder name is invalid".to_string())?
-        .to_string();
-    let info = filename_utils::parse_backup_folder_name(&folder_name)
-        .ok_or_else(|| "Backup folder name did not match expected format".to_string())?;
-    Ok((source, folder_name, info))
-}
-
-/// Restores a backup folder to the save directory.
+/// Restores the slot of a backup folder to the save directory.
+///
+/// Only `gamesave_N.sav`, which is required, and `gamesave_N.sav.bak` are restored, where N comes
+/// from the folder name.
 pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Result<(), String> {
     let _store_lock = lock_store();
-    if !backup_folder_path.exists() {
-        return Err("Backup folder does not exist".to_string());
-    }
-    if !target_save_dir.exists() {
-        return Err("Target save directory does not exist".to_string());
-    }
     // Validate before any file is copied.
-    let (backup_folder_path, _, _) = validate_backup_source(backup_folder_path, target_save_dir)?;
-    let backup_folder_path = backup_folder_path.as_path();
+    let backup_folder_path = verify_backup_path(target_save_dir, backup_folder_path)?;
+    let folder_name = backup_folder_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid backup folder name".to_string())?;
+    let game_number = filename_utils::parse_backup_folder_name(folder_name)
+        .ok_or_else(|| "Invalid backup folder name".to_string())?
+        .game_number;
 
-    let mut restored_any = false;
+    let source = build_save_paths(&backup_folder_path, game_number);
+    let live = build_save_paths(target_save_dir, game_number);
+    if !source.main_path.is_file() {
+        return Err("Backup has no main save file to restore".to_string());
+    }
+    let mut copies = vec![(source.main_path, live.main_path)];
+    if source.bak_path.try_exists().map_err(|e| e.to_string())? {
+        copies.push((source.bak_path, live.bak_path));
+    }
 
-    for entry in fs::read_dir(backup_folder_path).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let path = entry.path();
-        if path.is_file()
-            && let Some(_info) = filename_utils::parse_path(&path)
-        {
-            // It is a valid save file or bak
-            let file_name = path.file_name().unwrap();
-            let target_file = target_save_dir.join(file_name);
+    replace_files(&copies).map_err(|e| {
+        log::error!("Failed to restore backup {:?}: {}", backup_folder_path, e);
+        e.to_string()
+    })?;
+    log::info!(
+        "Restored backup from {:?} to {:?}",
+        backup_folder_path,
+        target_save_dir
+    );
+    update_index_after_restore(
+        &backup_folder_path,
+        target_save_dir,
+        game_number,
+        folder_name,
+    )
+}
 
-            fs::copy(&path, &target_file).map_err(|e| e.to_string())?;
-            restored_any = true;
+/// Replaces each target with its source. All sources are copied under temporary names before the
+/// first rename, so a failed copy changes no target. Renames run from the last pair to the first.
+///
+/// A failed rename keeps the targets that were renamed before it: a restore whose main save cannot
+/// be replaced leaves the restored `.bak` beside the old main save.
+// known-limit: a crash during a restore can leave a `*.tmp` file in the save folder
+fn replace_files(copies: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+    let mut staged = Vec::new();
+    let result = copies
+        .iter()
+        .try_for_each(|(source, target)| {
+            staged.push((copy_to_temp(source, target)?, target));
+            Ok(())
+        })
+        .and_then(|()| {
+            staged
+                .iter()
+                .rev()
+                .try_for_each(|(temp, target)| fs::rename(temp, target))
+        });
+    if result.is_err() {
+        // A renamed temporary file no longer exists, so its removal does nothing.
+        for (temp, _) in &staged {
+            let _ = fs::remove_file(temp);
         }
     }
+    result
+}
 
-    if restored_any {
-        log::info!(
-            "Restored backup from {:?} to {:?}",
-            backup_folder_path,
-            target_save_dir
-        );
-        update_index_after_restore(backup_folder_path, target_save_dir)
-    } else {
-        Err("No valid save files found in backup folder to restore".to_string())
+/// Copies `source` to a new temporary sibling of `target`, keeps the modified time, and flushes it.
+/// The read-only attribute is not copied. A failed copy leaves no temporary file.
+fn copy_to_temp(source: &Path, target: &Path) -> io::Result<PathBuf> {
+    let mut input = File::open(source)?;
+    let (mut output, temp) = create_temp(target)?;
+    let result = io::copy(&mut input, &mut output)
+        .and_then(|_| output.set_modified(input.metadata()?.modified()?))
+        .and_then(|()| output.sync_all());
+    drop(output);
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
     }
+    result.map(|()| temp)
 }
 
 /// Updates the backup index after a successful restore when possible.
+/// `backup_folder_path` is a path that `verify_backup_path` returned.
 fn update_index_after_restore(
     backup_folder_path: &Path,
     target_save_dir: &Path,
+    game_number: u32,
+    folder_name: &str,
 ) -> Result<(), String> {
-    let (_, folder_name, info) = validate_backup_source(backup_folder_path, target_save_dir)?;
-
-    let paths = build_save_paths(target_save_dir, info.game_number);
+    let paths = build_save_paths(target_save_dir, game_number);
     if !paths.main_path.exists() {
         return Err("Restored main save file was not found after restore".to_string());
     }
@@ -105,8 +127,8 @@ fn update_index_after_restore(
 
     let mut store = BackupStore::new(target_save_dir)?;
     store.index.games.insert(
-        info.game_number,
-        IndexEntry::from_source(hash, &source, folder_name),
+        game_number,
+        IndexEntry::from_source(hash, &source, folder_name.to_string()),
     );
     store.save()
 }

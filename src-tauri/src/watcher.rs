@@ -551,6 +551,20 @@ mod tests {
         assert!(!dir.path().join(".backups").exists());
     }
 
+    /// Requirement: the temporary files of a restore are not saves, so the watcher ignores them.
+    /// Not redundant: no other test feeds a name that `create_temp` makes to the save parser.
+    #[test]
+    fn test_restore_temporary_files_are_not_saves() {
+        let dir = tempdir().unwrap();
+        for name in ["gamesave_0.sav", "gamesave_0.sav.bak"] {
+            let (_file, temp) = crate::atomic_file::create_temp(&dir.path().join(name)).unwrap();
+            assert_eq!(filename_utils::parse_path(&temp), None);
+        }
+
+        assert!(!scan_and_backup_existing(dir.path(), 100));
+        assert!(!dir.path().join(".backups").exists());
+    }
+
     /// Checks that scan_and_backup_existing backs up multiple save files correctly.
     #[test]
     fn test_initial_scan_batch_processing() {

@@ -1315,3 +1315,171 @@ fn test_restore_and_deletion_log_the_backup_once() {
     result.unwrap();
     assert_eq!(info_entries_naming(&entries, &name, "private note"), 1);
 }
+
+const SLOT_BACKUP: &str = "Game 1 - 01-Jan-2024 10-00-00 AM";
+
+/// Builds a save folder with one slot 1 backup that holds `files`.
+fn save_dir_with_slot_backup(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join(BACKUP_DIR_NAME).join(SLOT_BACKUP);
+    fs::create_dir_all(&folder).unwrap();
+    for (name, content) in files {
+        fs::write(folder.join(name), content).unwrap();
+    }
+    (dir, folder)
+}
+
+/// Returns the name and content of each file in the save folder, `.backups` excluded.
+fn live_files(save_dir: &Path) -> std::collections::BTreeMap<String, String> {
+    fs::read_dir(save_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .map(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, fs::read_to_string(path).unwrap())
+        })
+        .collect()
+}
+
+fn files(entries: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    entries
+        .iter()
+        .map(|(name, content)| (name.to_string(), content.to_string()))
+        .collect()
+}
+
+/// Requirement: a restore replaces only the files of the selected slot that the backup holds.
+/// Not redundant: the other restore tests use backups without stray files and with a live `.bak`
+/// that the backup replaces.
+#[test]
+fn test_restore_replaces_only_the_selected_slot() {
+    let (dir, folder) = save_dir_with_slot_backup(&[
+        ("gamesave_0.sav", "backup"),
+        ("gamesave_2.sav", "stray"),
+        ("gamesave_2.sav.bak", "stray bak"),
+    ]);
+    let save_dir = dir.path();
+    for (name, content) in [
+        ("gamesave_0.sav", "live"),
+        ("gamesave_0.sav.bak", "live bak"),
+        ("gamesave_2.sav", "other"),
+        ("gamesave_2.sav.bak", "other bak"),
+    ] {
+        fs::write(save_dir.join(name), content).unwrap();
+    }
+
+    restore_backup(&folder, save_dir).unwrap();
+
+    assert_eq!(
+        live_files(save_dir),
+        files(&[
+            ("gamesave_0.sav", "backup"),
+            ("gamesave_0.sav.bak", "live bak"),
+            ("gamesave_2.sav", "other"),
+            ("gamesave_2.sav.bak", "other bak"),
+        ])
+    );
+}
+
+/// Requirement: a restore of a backup without a main save fails and changes no live file.
+/// Not redundant: no other test restores a backup that lacks the main save.
+#[test]
+fn test_restore_without_main_save_changes_nothing() {
+    let (dir, folder) = save_dir_with_slot_backup(&[("gamesave_0.sav.bak", "backup bak")]);
+    let save_dir = dir.path();
+    let live = [
+        ("gamesave_0.sav", "live"),
+        ("gamesave_0.sav.bak", "live bak"),
+    ];
+    for (name, content) in live {
+        fs::write(save_dir.join(name), content).unwrap();
+    }
+
+    assert!(restore_backup(&folder, save_dir).is_err());
+
+    assert_eq!(live_files(save_dir), files(&live));
+}
+
+/// Requirement: a failed copy changes no live file and leaves no temporary file.
+/// Not redundant: no other test makes a copy of a restore fail.
+#[test]
+fn test_restore_failed_copy_changes_nothing() {
+    let (dir, folder) = save_dir_with_slot_backup(&[
+        ("gamesave_0.sav", "backup"),
+        ("gamesave_0.sav.bak", "backup bak"),
+    ]);
+    let save_dir = dir.path();
+    let live = [
+        ("gamesave_0.sav", "live"),
+        ("gamesave_0.sav.bak", "live bak"),
+    ];
+    for (name, content) in live {
+        fs::write(save_dir.join(name), content).unwrap();
+    }
+    let second = folder.join("gamesave_0.sav.bak");
+
+    // Windows: a locked file opens but cannot be read, so the temporary file of this copy exists.
+    #[cfg(windows)]
+    let _held = {
+        let file = File::open(&second).unwrap();
+        file.lock().unwrap();
+        file
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&second, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    assert!(restore_backup(&folder, save_dir).is_err());
+
+    assert_eq!(live_files(save_dir), files(&live));
+}
+
+/// Requirement: a failed rename of the main save returns an error and leaves no temporary file.
+/// The `.bak` is renamed first, so it already holds the backup content.
+/// Not redundant: the failed copy test stops before any rename.
+#[test]
+fn test_restore_failed_main_rename_leaves_no_temp_file() {
+    let (dir, folder) = save_dir_with_slot_backup(&[
+        ("gamesave_0.sav", "backup"),
+        ("gamesave_0.sav.bak", "backup bak"),
+    ]);
+    let save_dir = dir.path();
+    fs::write(save_dir.join("gamesave_0.sav.bak"), "live bak").unwrap();
+    // A directory at the main path cannot be replaced by a file.
+    fs::create_dir(save_dir.join("gamesave_0.sav")).unwrap();
+
+    assert!(restore_backup(&folder, save_dir).is_err());
+
+    assert!(save_dir.join("gamesave_0.sav").is_dir());
+    assert_eq!(
+        live_files(save_dir),
+        files(&[("gamesave_0.sav.bak", "backup bak")])
+    );
+}
+
+/// Requirement: a restored save keeps the modified time of the backup file and is writable, also
+/// when the backup file is read-only.
+/// Not redundant: the other restore tests read file content only.
+#[test]
+fn test_restore_keeps_modified_time_and_writable_save() {
+    let (dir, folder) = save_dir_with_slot_backup(&[]);
+    let save_dir = dir.path();
+    let source = folder.join("gamesave_0.sav");
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    write_at(&source, "backup", modified);
+    let original = fs::metadata(&source).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&source, read_only).unwrap();
+
+    let result = restore_backup(&folder, save_dir);
+
+    fs::set_permissions(&source, original).unwrap();
+    result.unwrap();
+    let restored = fs::metadata(save_dir.join("gamesave_0.sav")).unwrap();
+    assert_eq!(restored.modified().unwrap(), modified);
+    assert!(!restored.permissions().readonly());
+}

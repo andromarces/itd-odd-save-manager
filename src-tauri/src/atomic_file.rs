@@ -24,7 +24,7 @@ fn unique_temp_path(path: &Path) -> PathBuf {
 }
 
 /// Creates a new sibling temporary file. `create_new` guarantees that this call owns the file.
-fn create_temp(path: &Path) -> io::Result<(File, PathBuf)> {
+pub(crate) fn create_temp(path: &Path) -> io::Result<(File, PathBuf)> {
     loop {
         let tmp_path = unique_temp_path(path);
         match OpenOptions::new()
