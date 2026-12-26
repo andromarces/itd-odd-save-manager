@@ -23,7 +23,6 @@ type ConfigElements = Pick<
 export interface ConfigFeature {
   loadConfig: () => Promise<void>;
   savePath: () => Promise<void>;
-  detectSteamSavePaths: () => Promise<void>;
   applyAutoDetectionAvailability: () => Promise<void>;
   destroy: () => void;
 }
@@ -199,13 +198,6 @@ export function createConfigFeature(
   }
 
   /**
-   * Handles manual path input changes.
-   */
-  function handleManualPathInput(): void {
-    updateRefreshAvailability();
-  }
-
-  /**
    * Applies platform-specific auto-detection availability to the UI.
    */
   async function applyAutoDetectionAvailability(): Promise<void> {
@@ -229,20 +221,19 @@ export function createConfigFeature(
   elements.detectButton.addEventListener("click", onDetectClick);
   elements.saveButton.addEventListener("click", onSaveClick);
   elements.pathsList.addEventListener("click", handlePathSelectionClick);
-  elements.manualInput.addEventListener("input", handleManualPathInput);
+  elements.manualInput.addEventListener("input", updateRefreshAvailability);
 
   updateRefreshAvailability();
 
   return {
     loadConfig,
     savePath,
-    detectSteamSavePaths,
     applyAutoDetectionAvailability,
     destroy: () => {
       elements.detectButton.removeEventListener("click", onDetectClick);
       elements.saveButton.removeEventListener("click", onSaveClick);
       elements.pathsList.removeEventListener("click", handlePathSelectionClick);
-      elements.manualInput.removeEventListener("input", handleManualPathInput);
+      elements.manualInput.removeEventListener("input", updateRefreshAvailability);
     },
   };
 }

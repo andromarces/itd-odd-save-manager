@@ -1,6 +1,8 @@
 import { formatDate } from "../utils";
 import type { BackupInfo } from "../types";
 
+export type BackupAction = "restore" | "lock" | "note" | "delete";
+
 /**
  * Returns the display label for a backup entry.
  */
@@ -23,7 +25,6 @@ export function buildRestoreConfirmationMessage(backup: BackupInfo): string {
  */
 export function createBackupRow(backup: BackupInfo): HTMLTableRowElement {
   const row = document.createElement("tr");
-  row.dataset.backupId = backup.path;
 
   const fileCell = document.createElement("td");
   fileCell.textContent = getBackupDisplayName(backup);
@@ -63,7 +64,7 @@ export function createBackupRow(backup: BackupInfo): HTMLTableRowElement {
  */
 export function createNoteRow(note: string): HTMLTableRowElement {
   const noteRow = document.createElement("tr");
-  noteRow.className = "note-row expanded";
+  noteRow.className = "note-row";
   const noteCell = document.createElement("td");
   noteCell.colSpan = 3;
   noteCell.textContent = note;
@@ -78,11 +79,12 @@ export function createNoteRow(note: string): HTMLTableRowElement {
 function createActionButton(
   label: string,
   id: string,
-  action: string,
+  action: BackupAction,
   className?: string,
   title?: string,
 ): HTMLButtonElement {
   const btn = document.createElement("button");
+  btn.type = "button";
   btn.textContent = label;
   const baseClassName = `small ${className || ""}`.trim();
   btn.className = action === "lock" ? `${baseClassName} lock-toggle`.trim() : baseClassName;

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createBackupsFeature } from ".";
 import { renderAppShell } from "../dom";
@@ -154,5 +155,36 @@ describe("batch delete", () => {
 
     expect(elements.backupsList.textContent).toContain("No backups found.");
     feature.destroy();
+  });
+});
+
+describe("backup update events", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupDom();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // Requirement: a rejected listen call gives a log entry and leaves the feature usable.
+  // Not redundant: every other test resolves listen. An unhandled rejection fails the run.
+  it("logs a rejected listen call and still loads backups", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(listen).mockRejectedValueOnce("events denied");
+    vi.mocked(invoke).mockResolvedValue({ save_path: "C:\\Saves", backups: [] });
+    const flush = () => new Promise((resolve) => setTimeout(resolve));
+
+    const elements = renderAppShell();
+    const feature = createBackupsFeature(elements);
+    await flush();
+    await feature.loadBackups();
+    feature.destroy();
+    await flush();
+
+    const log = document.querySelector("#activity-log") as HTMLElement;
+    expect(log.textContent).toContain("Failed to watch for backup updates: events denied");
+    expect(log.textContent).toContain("Loaded 0 backups.");
   });
 });

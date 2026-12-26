@@ -1,12 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { StatusType } from "./types";
 
 export interface SafeInvokeOptions {
-  actionName?: string;
+  actionName: string;
   successLog?: string;
   successAlert?: string;
   alertOnError?: boolean;
   onError?: (error: unknown) => void;
-  logContainer?: HTMLDivElement;
 }
 
 /**
@@ -37,21 +37,12 @@ export function getInvokeErrorMessage(error: unknown): string {
   return String(error);
 }
 
-let cachedLogContainer: HTMLDivElement | null = null;
-
 /**
- * Appends a message to the activity log with a timestamp.
+ * Appends a message to the activity log with a timestamp. The log scrolls to the new entry,
+ * unless its panel is hidden.
  */
-export function logActivity(message: string, logContainer?: HTMLDivElement): void {
-  // Invalidated stale cache if element is removed from DOM
-  if (cachedLogContainer && !document.body.contains(cachedLogContainer)) {
-    cachedLogContainer = null;
-  }
-
-  const container =
-    logContainer ||
-    cachedLogContainer ||
-    (cachedLogContainer = document.querySelector<HTMLDivElement>("#activity-log"));
+export function logActivity(message: string): void {
+  const container = document.querySelector<HTMLDivElement>("#activity-log");
   if (!container) return;
 
   const entry = document.createElement("div");
@@ -72,7 +63,9 @@ export function logActivity(message: string, logContainer?: HTMLDivElement): voi
     container.firstElementChild?.remove();
   }
 
-  container.scrollTop = container.scrollHeight;
+  if (!container.closest<HTMLElement>("[data-tab-panel]")?.hidden) {
+    container.scrollTop = container.scrollHeight;
+  }
 }
 
 /**
@@ -80,15 +73,14 @@ export function logActivity(message: string, logContainer?: HTMLDivElement): voi
  */
 export async function safeInvoke<T>(
   command: string,
-  args?: Record<string, unknown>,
-  options: SafeInvokeOptions = {},
+  args: Record<string, unknown> | undefined,
+  options: SafeInvokeOptions,
 ): Promise<T | undefined> {
-  const action = options.actionName || command;
   try {
     const data = await invoke<T>(command, args);
 
     if (options.successLog) {
-      logActivity(options.successLog, options.logContainer);
+      logActivity(options.successLog);
     }
 
     if (options.successAlert) {
@@ -97,11 +89,11 @@ export async function safeInvoke<T>(
 
     return data;
   } catch (error) {
-    const msg = `Failed to ${action}`;
+    const msg = `Failed to ${options.actionName}`;
     const errorStr = getInvokeErrorMessage(error);
 
     console.error(`${msg}:`, error);
-    logActivity(`${msg}: ${errorStr}`, options.logContainer);
+    logActivity(`${msg}: ${errorStr}`);
 
     if (options.alertOnError) {
       alert(`${msg}: ${errorStr}`);
@@ -116,25 +108,10 @@ export async function safeInvoke<T>(
 }
 
 /**
- * A wrapper around safeInvoke that focuses on performing an action with standard feedback.
- * Useful for button clicks and simple actions.
- */
-export async function invokeAction<T>(
-  command: string,
-  args: Record<string, unknown> | undefined,
-  actionDescription: string,
-  options: Omit<SafeInvokeOptions, "actionName"> = {},
-): Promise<T | undefined> {
-  return safeInvoke<T>(command, args, {
-    actionName: actionDescription,
-    ...options,
-  });
-}
-
-/**
  * Helper to manage button state during async operations.
  * Captures the current text, disables the button, sets busy text, runs the action,
  * and finally restores the original state. Returns the result of the action.
+ * A button that had the focus gets it back, unless another element took it.
  */
 export async function withBusyButton<T>(
   btn: HTMLButtonElement,
@@ -143,6 +120,7 @@ export async function withBusyButton<T>(
 ): Promise<T> {
   const originalText = btn.textContent;
   const wasDisabled = btn.disabled;
+  const hadFocus = document.activeElement === btn;
   btn.disabled = true;
   btn.textContent = busyText;
   try {
@@ -150,6 +128,11 @@ export async function withBusyButton<T>(
   } finally {
     btn.disabled = wasDisabled;
     btn.textContent = originalText;
+    // A browser moves the focus from a disabled button to the body.
+    const active = document.activeElement;
+    if (hadFocus && !btn.disabled && (!active || active === document.body || active === btn)) {
+      btn.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -160,7 +143,7 @@ export async function withBusyButton<T>(
 export function updateStatus(
   element: HTMLElement,
   message: string,
-  type: "info" | "success" | "error" = "info",
+  type: StatusType = "info",
 ): void {
   element.textContent = message;
   element.classList.add("status-text");
@@ -168,45 +151,9 @@ export function updateStatus(
   element.classList.toggle("error", type === "error");
 }
 
-const MONTH_ABBREVIATIONS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-];
-
 /**
- * Pads a number to two digits.
- */
-function padTwoDigits(value: number): string {
-  return value.toString().padStart(2, "0");
-}
-
-/**
- * Formats a local hour value into 12-hour time.
- */
-function formatHour12(hours24: number): string {
-  const hours12 = hours24 % 12 || 12;
-  return padTwoDigits(hours12);
-}
-
-/**
- * Returns the meridiem marker for a local hour value.
- */
-function formatMeridiem(hours24: number): string {
-  return hours24 >= 12 ? "PM" : "AM";
-}
-
-/**
- * Formats an ISO date string as dd/MMM/yyyy hh:mm:ss AM/PM.
+ * Formats an ISO date string as dd/MMM/yyyy hh:mm:ss AM/PM in local time. Returns the input
+ * for an invalid date.
  */
 export function formatDate(isoString: string): string {
   const date = new Date(isoString);
@@ -214,13 +161,18 @@ export function formatDate(isoString: string): string {
     return isoString;
   }
 
-  const day = padTwoDigits(date.getDate());
-  const month = MONTH_ABBREVIATIONS[date.getMonth()] ?? "???";
-  const year = date.getFullYear().toString();
-  const hours = formatHour12(date.getHours());
-  const minutes = padTwoDigits(date.getMinutes());
-  const seconds = padTwoDigits(date.getSeconds());
-  const meridiem = formatMeridiem(date.getHours());
+  // Parts, because the en-US order and spacing differ from the output format.
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  });
+  const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
+  for (const { type, value } of formatter.formatToParts(date)) parts[type] = value;
 
-  return `${day}/${month}/${year} ${hours}:${minutes}:${seconds} ${meridiem}`;
+  return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}:${parts.second} ${parts.dayPeriod}`;
 }

@@ -13,7 +13,7 @@ vi.mock("../utils", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../utils")>();
   return {
     ...actual,
-    invokeAction: vi.fn(),
+    safeInvoke: vi.fn(),
     logActivity: vi.fn(),
   };
 });
@@ -56,7 +56,7 @@ async function submitDelete(elements: AppElements): Promise<unknown> {
   elements.masterDeleteForm.dispatchEvent(new Event("submit", { cancelable: true }));
   await vi.waitFor(() => expect(elements.masterDeleteDialog.close).toHaveBeenCalled());
   return vi
-    .mocked(uiUtils.invokeAction)
+    .mocked(uiUtils.safeInvoke)
     .mock.calls.find(([command]) => command === "batch_delete_backups_command")?.[1];
 }
 
@@ -64,7 +64,7 @@ describe("MasterDeleteController", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    vi.mocked(uiUtils.invokeAction).mockReset();
+    vi.mocked(uiUtils.safeInvoke).mockReset();
   });
 
   it("closes the dialog when cancel is clicked", () => {
@@ -111,12 +111,12 @@ describe("MasterDeleteController", () => {
     const elements = createAppElements();
     elements.manualInput.value = "/a";
     vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
-    vi.mocked(uiUtils.invokeAction).mockResolvedValue(listFrom("/a"));
+    vi.mocked(uiUtils.safeInvoke).mockResolvedValue(listFrom("/a"));
     const feature = createBackupsFeature(elements);
     await feature.loadBackups();
 
     elements.masterDeleteButton.click();
-    vi.mocked(uiUtils.invokeAction).mockResolvedValue(listFrom("/b"));
+    vi.mocked(uiUtils.safeInvoke).mockResolvedValue(listFrom("/b"));
     await feature.loadBackups(true);
 
     expect(await submitDelete(elements)).toMatchObject({ save_path: "/a" });
@@ -132,7 +132,7 @@ describe("MasterDeleteController", () => {
     elements.manualInput.value = "/a";
     vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
     let resolveOld!: (list: BackupList) => void;
-    vi.mocked(uiUtils.invokeAction)
+    vi.mocked(uiUtils.safeInvoke)
       .mockReturnValueOnce(new Promise<BackupList>((resolve) => (resolveOld = resolve)))
       .mockResolvedValue(listFrom("/b"));
     const feature = createBackupsFeature(elements);
@@ -145,6 +145,52 @@ describe("MasterDeleteController", () => {
 
     expect(await submitDelete(elements)).toMatchObject({ save_path: "/b" });
     feature.destroy();
+  });
+
+  /**
+   * Requirement: the delete request holds the choices of the form, numeric game numbers included.
+   * Not redundant: the other tests check only the save path of the request.
+   */
+  it.each([
+    ["the default choices", "all-but-latest", "exclude", true, false],
+    ["the other choices", "all", "include", false, true],
+  ])("sends %s", async (_name, mode, locked, keepLatest, deleteLocked) => {
+    const elements = createAppElements();
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+    vi.mocked(uiUtils.safeInvoke).mockResolvedValue(1);
+    new MasterDeleteController(elements, vi.fn().mockResolvedValue(undefined)).open(listFrom("/a"));
+    for (const [name, value] of [
+      ["delete-mode", mode],
+      ["delete-locked", locked],
+    ]) {
+      document.querySelector<HTMLInputElement>(`input[name="${name}"][value="${value}"]`)!.checked =
+        true;
+    }
+
+    expect(await submitDelete(elements)).toEqual({
+      save_path: "/a",
+      game_numbers: [0],
+      keep_latest: keepLatest,
+      delete_locked: deleteLocked,
+    });
+  });
+
+  /**
+   * Requirement: a submit without a selected game alerts, sends nothing, and does not navigate.
+   * Not redundant: the other submits have a selected game.
+   */
+  it("alerts and sends nothing when no game is selected", () => {
+    const elements = createAppElements();
+    vi.stubGlobal("alert", vi.fn());
+    new MasterDeleteController(elements, vi.fn()).open(listFrom("/a"));
+    elements.masterDeleteGameList.querySelector("input")!.checked = false;
+    const submit = new Event("submit", { cancelable: true });
+
+    elements.masterDeleteForm.dispatchEvent(submit);
+
+    expect(submit.defaultPrevented).toBe(true);
+    expect(alert).toHaveBeenCalledWith("Please select at least one game.");
+    expect(uiUtils.safeInvoke).not.toHaveBeenCalled();
   });
 
   it("re-enables the confirm button even if onComplete throws", async () => {
@@ -160,8 +206,8 @@ describe("MasterDeleteController", () => {
     // Mock window.confirm to return true
     vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
 
-    // Mock invokeAction to return a successful count
-    vi.mocked(uiUtils.invokeAction).mockImplementation(() => {
+    // Mock safeInvoke to return a successful count
+    vi.mocked(uiUtils.safeInvoke).mockImplementation(() => {
       disabledDuringDelete = elements.masterDeleteConfirmBtn.disabled;
       return Promise.resolve(5);
     });

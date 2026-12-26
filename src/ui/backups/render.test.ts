@@ -54,7 +54,10 @@ describe("createBackupRow", () => {
   it("renders a formatted date in one of the cells", () => {
     const backup = createBackup();
     const row = createBackupRow(backup);
-    expect(row.dataset.backupId).toBe(backup.path);
+    const buttons = Array.from(row.querySelectorAll("button"));
+    expect(buttons.map((button) => [button.type, button.dataset.backupId])).toEqual(
+      buttons.map(() => ["button", backup.path]),
+    );
     const cells = Array.from(row.querySelectorAll("td"));
     const formattedDate = formatDate(backup.modified);
     const cellWithDate = cells.find((cell) => cell.textContent === formattedDate);
