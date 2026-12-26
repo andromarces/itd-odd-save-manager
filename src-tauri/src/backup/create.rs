@@ -65,8 +65,9 @@ pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
 
 /// Runs `operation` up to 10 times, 50 ms apart, while it fails in a way that another open handle
 /// (virus scanner, indexer, sync client) causes. Returns the last result.
-/// Only for a step on files inside `.backups`, whose input cannot change between attempts.
-fn retry_transient<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+/// Only for a step whose input cannot change between attempts: a step on files inside `.backups`,
+/// or on a staged restore file.
+pub(super) fn retry_transient<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..10 {
         match operation() {
             // Raw error 32 is the Windows sharing violation, which has no `ErrorKind`.

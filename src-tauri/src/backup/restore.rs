@@ -1,4 +1,5 @@
 use super::common::HASH_FILE_NAME;
+use super::create::retry_transient;
 use super::data::{build_save_paths, read_source_metadata};
 use super::hashing::calculate_hash;
 use super::index::{BackupStore, IndexEntry, lock_store};
@@ -12,9 +13,13 @@ use std::path::{Path, PathBuf};
 /// Restores the slot of a backup folder to the save directory.
 ///
 /// Only `gamesave_N.sav`, which is required, and `gamesave_N.sav.bak` are restored, where N comes
-/// from the folder name.
+/// from the folder name. A live save that is a file link stays a link, and its target is written.
 pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Result<(), String> {
     let _store_lock = lock_store();
+    // Resolved once, so that a link that changes its target cannot redirect a later step.
+    let target_save_dir = &target_save_dir
+        .canonicalize()
+        .map_err(|_| "Invalid save path".to_string())?;
     // Validate before any file is copied.
     let backup_folder_path = verify_backup_path(target_save_dir, backup_folder_path)?;
     let folder_name = backup_folder_path
@@ -30,10 +35,18 @@ pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Resu
     if !source.main_path.is_file() {
         return Err("Backup has no main save file to restore".to_string());
     }
-    let mut copies = vec![(source.main_path, live.main_path)];
-    if source.bak_path.try_exists().map_err(|e| e.to_string())? {
-        copies.push((source.bak_path, live.bak_path));
+    let mut slot_files = vec![(source.main_path, live.main_path)];
+    match fs::metadata(&source.bak_path) {
+        Ok(bak) if bak.is_file() => slot_files.push((source.bak_path, live.bak_path)),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
     }
+    let copies = slot_files
+        .into_iter()
+        .map(|(source, live)| Ok((source, write_target(live)?)))
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
 
     replace_files(&copies).map_err(|e| {
         log::error!("Failed to restore backup {:?}: {}", backup_folder_path, e);
@@ -52,12 +65,27 @@ pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Resu
     )
 }
 
+/// Returns the file that a write to `path` reaches: the target of a file link, which can be
+/// missing, or else `path`.
+fn write_target(path: PathBuf) -> io::Result<PathBuf> {
+    let Ok(link) = fs::read_link(&path) else {
+        return Ok(path);
+    };
+    match path.canonicalize() {
+        // A dangling link. `join` keeps an absolute link target as it is.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Ok(path.parent().unwrap_or(Path::new("")).join(link))
+        }
+        resolved => resolved,
+    }
+}
+
 /// Replaces each target with its source. All sources are copied under temporary names before the
 /// first rename, so a failed copy changes no target. Renames run from the last pair to the first.
 ///
 /// A failed rename keeps the targets that were renamed before it: a restore whose main save cannot
 /// be replaced leaves the restored `.bak` beside the old main save.
-// known-limit: a crash during a restore can leave a `*.tmp` file in the save folder
+// known-limit: a crash during a restore can leave a `*.tmp` file beside a live save
 fn replace_files(copies: &[(PathBuf, PathBuf)]) -> io::Result<()> {
     let mut staged = Vec::new();
     let result = copies
@@ -70,12 +98,12 @@ fn replace_files(copies: &[(PathBuf, PathBuf)]) -> io::Result<()> {
             staged
                 .iter()
                 .rev()
-                .try_for_each(|(temp, target)| fs::rename(temp, target))
+                .try_for_each(|(temp, target)| retry_transient(|| fs::rename(temp, target)))
         });
     if result.is_err() {
         // A renamed temporary file no longer exists, so its removal does nothing.
         for (temp, _) in &staged {
-            let _ = fs::remove_file(temp);
+            remove_temp(temp);
         }
     }
     result
@@ -91,9 +119,19 @@ fn copy_to_temp(source: &Path, target: &Path) -> io::Result<PathBuf> {
         .and_then(|()| output.sync_all());
     drop(output);
     if result.is_err() {
-        let _ = fs::remove_file(&temp);
+        remove_temp(&temp);
     }
     result.map(|()| temp)
+}
+
+/// Removes a temporary file that still exists, and logs one that cannot be removed.
+fn remove_temp(temp: &Path) {
+    match retry_transient(|| fs::remove_file(temp)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            log::error!("Failed to remove temporary file {:?}: {}", temp, e);
+        }
+        _ => {}
+    }
 }
 
 /// Updates the backup index after a successful restore when possible.
@@ -125,10 +163,60 @@ fn update_index_after_restore(
         hash
     };
 
-    let mut store = BackupStore::new(target_save_dir)?;
+    // A `.backups` that disappeared during the restore is an error and is not created again.
+    let mut store = BackupStore::load_if_exists(target_save_dir)?
+        .ok_or_else(|| "Backup folder does not exist".to_string())?;
     store.index.games.insert(
         game_number,
         IndexEntry::from_source(hash, &source, folder_name.to_string()),
     );
     store.save()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    /// Requirement: the index update of a restore fails when `.backups` is gone and does not
+    /// create it again.
+    /// Not redundant: no restore test can remove `.backups` between the copy and the index update.
+    #[test]
+    fn test_index_update_does_not_create_the_backup_folder() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("gamesave_0.sav"), "restored").unwrap();
+
+        let result = update_index_after_restore(&dir.path().join("gone"), dir.path(), 0, "gone");
+
+        assert!(result.is_err());
+        assert!(!dir.path().join(".backups").exists());
+    }
+
+    /// Requirement: a temporary file that cannot be removed gives one error entry with its path, and
+    /// a file that is already gone gives none.
+    /// Not redundant: no restore test can hold a temporary file, whose name it cannot know in time.
+    #[cfg(windows)]
+    #[test]
+    fn test_temporary_file_removal_logs_only_a_lasting_failure() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempdir().unwrap();
+        let held_path = dir.path().join("held.tmp");
+        fs::write(&held_path, "data").unwrap();
+        let _held = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&held_path)
+            .unwrap();
+
+        let ((), entries) = crate::test_log::capture(|| {
+            remove_temp(&dir.path().join("gone.tmp"));
+            remove_temp(&held_path);
+        });
+
+        assert!(
+            matches!(&entries[..], [(log::Level::Error, m)] if m.contains("held.tmp")),
+            "unexpected entries: {entries:#?}"
+        );
+    }
 }

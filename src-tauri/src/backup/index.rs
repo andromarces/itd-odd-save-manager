@@ -11,8 +11,8 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Locks the backup store. An operation that changes the index, or checks and then changes a
 /// backup folder, holds the guard across its existence check, listing, marker check, index load,
-/// change, and save. The path validation of a Tauri command runs before the lock, so the
-/// operation checks existence again under it.
+/// change, and save. Lock, note, and delete validate the command path before the lock, so they
+/// check existence again under it. Restore validates its path under the lock.
 ///
 /// The lock is not reentrant: only an outer operation takes it, never `BackupStore`,
 /// `load_index`, `save_index`, or a listing. It is the innermost lock: a holder takes no other
@@ -77,6 +77,7 @@ pub(crate) struct BackupStore {
 
 impl BackupStore {
     /// Initializes the backup store, creating the backup directory if it does not exist.
+    #[cfg(test)]
     pub(crate) fn new(save_dir: &Path) -> Result<Self, String> {
         let root = ensure_backup_root(save_dir)?;
         let index = load_index(&root);
