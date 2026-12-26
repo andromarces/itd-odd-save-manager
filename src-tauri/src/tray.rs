@@ -44,7 +44,7 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                     app.exit(0);
                 }
                 "open" => {
-                    show_main_window(app, false);
+                    show_main_window(app);
                 }
                 "launch" => {
                     let app_handle = app.clone();
@@ -57,7 +57,7 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         })
         .on_tray_icon_event(|tray, event: TrayIconEvent| {
             if should_show_main_window_from_tray_event(&event) {
-                show_main_window(tray.app_handle(), false);
+                show_main_window(tray.app_handle());
             }
         })
         .icon(tauri::include_image!("icons/32x32.png"))
