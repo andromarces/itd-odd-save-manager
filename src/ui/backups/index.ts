@@ -191,6 +191,20 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   }
 
   /**
+   * `loadBackups` for other modules, where `force` means that the save path changed. The listed
+   * backups then belong to another folder, so they are dropped, and Batch Delete stays off until a
+   * load succeeds.
+   */
+  function loadForCaller(force?: boolean): Promise<void> {
+    if (force) {
+      currentList = { save_path: null, backups: [] };
+      currentBackupsMap.clear();
+      elements.masterDeleteButton.disabled = true;
+    }
+    return loadBackups(force);
+  }
+
+  /**
    * Updates whether the refresh button is enabled for a valid save path.
    * Defers the DOM update when a load is current so the busy state is not
    * overridden; the value is applied when the current load settles.
@@ -332,7 +346,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   elements.refreshBackupsButton.addEventListener("click", onRefreshClick);
 
   return {
-    loadBackups,
+    loadBackups: loadForCaller,
     setRefreshAvailability,
     destroy: () => {
       void unlistenPromise.then((unlisten) => unlisten());

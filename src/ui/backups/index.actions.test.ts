@@ -166,6 +166,44 @@ describe("unknown backup list", () => {
 
     backups.destroy();
   });
+
+  // Requirement: after a path change, no backup of the previous folder can be acted on, and Batch Delete stays off until a load succeeds. Not redundant: the other failed load tests stay in one folder, which keeps the cache.
+  it("drops the listed backups on a path change until a load succeeds", async () => {
+    const folderB = {
+      save_path: "C:\\Other",
+      backups: [{ ...list.backups[0], path: "C:\\Other\\save_2.sav", game_number: 1 }],
+    };
+    vi.mocked(invoke).mockResolvedValue(list);
+    const elements = renderAppShell();
+    elements.masterDeleteDialog.showModal = vi.fn();
+    const backups = createBackupsFeature(elements);
+    await backups.loadBackups();
+    // The panel of Set Path is hidden until its tab is selected.
+    elements.saveButton.closest("[hidden]")!.removeAttribute("hidden");
+    elements.saveButton.focus();
+
+    vi.mocked(invoke).mockRejectedValue("The backup index could not be read.");
+    const change = backups.loadBackups(true);
+    // The table still shows the previous folder while the load runs.
+    elements.backupsList.querySelector<HTMLElement>('[data-action="delete"]')!.click();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(elements.masterDeleteButton.disabled).toBe(true);
+    expect(document.activeElement).toBe(elements.saveButton);
+
+    await change;
+    elements.masterDeleteButton.click();
+    expect(elements.masterDeleteDialog.showModal).not.toHaveBeenCalled();
+
+    await backups.loadBackups();
+    expect(elements.masterDeleteButton.disabled).toBe(true);
+
+    vi.mocked(invoke).mockResolvedValue(folderB);
+    await backups.loadBackups();
+    elements.masterDeleteButton.click();
+    expect(elements.masterDeleteGameList.textContent?.trim()).toBe("Game 2");
+
+    backups.destroy();
+  });
 });
 
 describe("batch delete", () => {
