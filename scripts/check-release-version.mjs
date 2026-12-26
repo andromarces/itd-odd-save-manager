@@ -26,12 +26,22 @@ export function findVersionProblems({ packageJson, cargoToml, tauriConfig, refTy
     }
   };
 
-  // Only the `[package]` table: a dependency table can hold a `version` line too.
-  const packageTable = cargoToml.split(/^(?=\[)/m).find((table) => table.startsWith("[package]"));
+  // Only the `[package]` table: another table can hold a `version` line too.
+  // known-limit: single-line spellings only. Multi-line strings, escapes, dotted keys, inline
+  // tables, and workspace inheritance are not read.
+  const packageTable = cargoToml
+    .split(/^(?=[ \t]*\[)/m)
+    .find((table) =>
+      /^[ \t]*\[[ \t]*(?:package|"package"|'package')[ \t]*\][ \t]*(?:#.*)?\r?$/m.test(table),
+    );
+  const crate =
+    /^[ \t]*(?:version|"version"|'version')[ \t]*=[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)')[ \t]*(?:#.*)?\r?$/m.exec(
+      packageTable ?? "",
+    );
   const version = jsonVersion(packageJson);
   const versions = [
     ["package.json", version],
-    ["src-tauri/Cargo.toml", /^version\s*=\s*"([^"]+)"/m.exec(packageTable ?? "")?.[1]],
+    ["src-tauri/Cargo.toml", crate?.[1] ?? crate?.[2]],
     ["src-tauri/tauri.conf.json", jsonVersion(tauriConfig)],
   ];
   const problems = [];
