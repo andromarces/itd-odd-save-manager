@@ -79,24 +79,21 @@ pub fn run() {
     #[cfg(windows)]
     ignore_tz_variable();
 
-    let config_path = config::get_config_path();
-    let (initial_config, startup_messages) = bootstrap_config(&config_path);
-    let watcher = FileWatcher::new(initial_config.max_backups_per_game);
+    let (startup_tx, startup_rx) = std::sync::mpsc::channel();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
-        .manage(ConfigState(std::sync::Mutex::new(initial_config.clone())))
-        .manage(watcher)
         .manage(MonitorInvalidator(Arc::new(AtomicBool::new(false))))
         .setup(move |app| {
             // Logger setup. A log that cannot be created must not stop the app.
             if let Err(e) = logger::register(app.handle()) {
                 wrapper_launch::debug_output(&format!("Failed to set up the log: {e}"));
             }
+            let (startup_messages, auto_launch_game) = startup_rx.try_recv()?;
             startup_log::replay(startup_messages);
 
             // Set before the frontend can start the watcher.
@@ -114,7 +111,7 @@ pub fn run() {
             game_manager::start_monitor(app.handle().clone());
 
             // Auto Launch Game if enabled (skip if already launched via wrapper)
-            if initial_config.auto_launch_game && !launched_via_wrapper {
+            if auto_launch_game && !launched_via_wrapper {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(1));
@@ -164,8 +161,18 @@ pub fn run() {
             commands::init_watcher,
             game_manager::launch_game
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("error while running tauri application");
+
+    // The settings are read after `build`, where the single-instance plugin ends a second instance,
+    // and their state is managed before `run`, which creates the windows that can call a command.
+    let (config, startup_messages) = bootstrap_config(&config::get_config_path());
+    let auto_launch_game = config.auto_launch_game;
+    app.manage(FileWatcher::new(config.max_backups_per_game));
+    app.manage(ConfigState(std::sync::Mutex::new(config)));
+    // The setup hook holds the receiver, and fails if nothing was sent.
+    let _ = startup_tx.send((startup_messages, auto_launch_game));
+    app.run(|_, _| {});
 }
 
 #[cfg(all(test, target_os = "windows"))]
