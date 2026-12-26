@@ -1,5 +1,7 @@
+import { invoke } from "@tauri-apps/api/core";
 import { invokeAction, logActivity } from "../ui_utils";
 import type { AppElements } from "./dom";
+import type { AppConfig } from "./types";
 
 type SettingsElements = Pick<
   AppElements,
@@ -14,29 +16,84 @@ export interface SettingsFeature {
  * Sets up the game launcher and settings feature.
  */
 export function setupSettingsFeature(elements: SettingsElements): SettingsFeature {
+  let saveQueue = Promise.resolve();
+  let pendingSaves = 0;
+  let limitTyped = false; // Text was typed in the limit field after the last save started.
+  let skippedLimit: string | null = null; // Backend limit that a restore left out for a draft.
+
   /**
-   * Saves game settings (auto launch and auto close).
+   * Shows the settings that the running backend uses, as `get_config` returns
+   * them, without a second alert or log entry. A save that fails can still change
+   * a part of them. A limit that is being typed stays.
    */
-  async function saveGameSettings(): Promise<void> {
+  async function showStoredSettings(): Promise<void> {
+    try {
+      const config = await invoke<AppConfig>("get_config");
+      // A save that was queued during the read holds newer control values.
+      if (pendingSaves > 1) return;
+      elements.autoLaunchCheck.checked = config.auto_launch_game;
+      elements.autoCloseCheck.checked = config.auto_close;
+      const limit = String(config.max_backups_per_game);
+      // Without focus, a draft either fired `change`, which queued a save, or ended unchanged.
+      if (limitTyped && document.activeElement === elements.maxBackupsInput) {
+        skippedLimit = limit;
+      } else {
+        elements.maxBackupsInput.value = limit;
+      }
+    } catch (error) {
+      console.error("Failed to read the stored settings:", error);
+    }
+  }
+
+  /**
+   * Saves the game settings. Saves run one at a time in the order of the edits,
+   * and only the last pending save restores the controls after a failure.
+   */
+  function saveGameSettings(): void {
     const autoLaunch = elements.autoLaunchCheck.checked;
     const autoClose = elements.autoCloseCheck.checked;
 
-    const rawMax = parseInt(elements.maxBackupsInput.value, 10);
+    const rawMax = Math.trunc(elements.maxBackupsInput.valueAsNumber);
     const maxBackups = isNaN(rawMax) ? 100 : Math.max(0, rawMax);
     elements.maxBackupsInput.value = String(maxBackups);
+    limitTyped = false;
+    skippedLimit = null;
 
-    await invokeAction(
-      "set_game_settings",
-      {
-        auto_launch_game: autoLaunch,
-        auto_close: autoClose,
-        max_backups_per_game: maxBackups,
-      },
-      "save game settings",
-      {
-        successLog: `Updated game settings: Auto-Launch=${autoLaunch}, Auto-Close=${autoClose}, Max-Backups=${maxBackups}`,
-      },
-    );
+    pendingSaves++;
+    saveQueue = saveQueue.then(async () => {
+      const success = await invokeAction(
+        "set_game_settings",
+        {
+          auto_launch_game: autoLaunch,
+          auto_close: autoClose,
+          max_backups_per_game: maxBackups,
+        },
+        "save game settings",
+        {
+          successLog: `Updated game settings: Auto-Launch=${autoLaunch}, Auto-Close=${autoClose}, Max-Backups=${maxBackups}`,
+          alertOnError: true,
+        },
+      );
+      if (success === undefined && pendingSaves === 1) await showStoredSettings();
+      pendingSaves--;
+    });
+  }
+
+  /**
+   * Marks the limit field as holding typed text.
+   */
+  function handleLimitInput(): void {
+    limitTyped = true;
+  }
+
+  /**
+   * Ends a draft that fired no `change` event, which a browser fires before
+   * `blur`. A window that loses focus keeps the field focused, and the draft.
+   */
+  function handleLimitBlur(): void {
+    if (skippedLimit === null || document.activeElement === elements.maxBackupsInput) return;
+    elements.maxBackupsInput.value = skippedLimit;
+    skippedLimit = null;
   }
 
   /**
@@ -58,38 +115,21 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
     void launchGame();
   }
 
-  /**
-   * Handles the auto launch setting change.
-   */
-  function handleAutoLaunchChange(): void {
-    void saveGameSettings();
-  }
-
-  /**
-   * Handles the auto close setting change.
-   */
-  function handleAutoCloseChange(): void {
-    void saveGameSettings();
-  }
-
-  /**
-   * Handles the max backups setting change.
-   */
-  function handleMaxBackupsChange(): void {
-    void saveGameSettings();
-  }
-
   elements.launchGameButton.addEventListener("click", handleLaunchGameClick);
-  elements.autoLaunchCheck.addEventListener("change", handleAutoLaunchChange);
-  elements.autoCloseCheck.addEventListener("change", handleAutoCloseChange);
-  elements.maxBackupsInput.addEventListener("change", handleMaxBackupsChange);
+  elements.autoLaunchCheck.addEventListener("change", saveGameSettings);
+  elements.autoCloseCheck.addEventListener("change", saveGameSettings);
+  elements.maxBackupsInput.addEventListener("change", saveGameSettings);
+  elements.maxBackupsInput.addEventListener("input", handleLimitInput);
+  elements.maxBackupsInput.addEventListener("blur", handleLimitBlur);
 
   return {
     destroy: () => {
       elements.launchGameButton.removeEventListener("click", handleLaunchGameClick);
-      elements.autoLaunchCheck.removeEventListener("change", handleAutoLaunchChange);
-      elements.autoCloseCheck.removeEventListener("change", handleAutoCloseChange);
-      elements.maxBackupsInput.removeEventListener("change", handleMaxBackupsChange);
+      elements.autoLaunchCheck.removeEventListener("change", saveGameSettings);
+      elements.autoCloseCheck.removeEventListener("change", saveGameSettings);
+      elements.maxBackupsInput.removeEventListener("change", saveGameSettings);
+      elements.maxBackupsInput.removeEventListener("input", handleLimitInput);
+      elements.maxBackupsInput.removeEventListener("blur", handleLimitBlur);
     },
   };
 }
