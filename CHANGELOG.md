@@ -75,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Unused `save_config` function and the Vite icon reference.
 - Unused webview permissions for opening URLs and sending notifications.
+- The MSI installer is no longer published. To move from the MSI to the NSIS installer, do these steps in this order. To keep the settings, first copy `ITD ODD Save Manager.config.json` out of the old installation folder. Then uninstall the MSI version, run the NSIS installer, and, with the app closed, copy the file into the new installation folder.
 
 ## [1.0.0] - 2026-01-31
 

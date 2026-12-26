@@ -82,7 +82,7 @@ For detailed build instructions and reproducibility steps, please refer to [BUIL
 - `pnpm run test:run` runs the frontend and `scripts/` tests.
 - `pnpm run lint` lints the repository with `oxlint`.
 - `pnpm run format` formats the repository files with `oxfmt` and `rustfmt`.
-- `pnpm run tauri build` creates the production executable and installers.
+- `pnpm run tauri build` creates the production executable and the NSIS installer.
 
 ## Verification
 
