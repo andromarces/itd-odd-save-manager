@@ -97,7 +97,7 @@ Integrity verification steps:
 - **Local-First**: The app does not upload save data or backups. Backups are in `.backups` inside the save folder. Settings are beside the executable, in a `.config.json` file named after it, such as `ITD ODD Save Manager.config.json`.
 - **No Telemetry**: This application does not collect or transmit user data.
 - **Network**: The application is offline-capable.
-- **Local Log**: The app writes a log to `%LOCALAPPDATA%\com.itd.odd.savemanager\logs\ITD ODD Save Manager.log`. When the file reaches about 1 MB, the app deletes it and starts a new one. The app does not transmit the log. The log contains the save path, which can include the Windows user name. Review the log before sharing it.
+- **Local Log**: The app writes a log to `%LOCALAPPDATA%\com.itd.odd.savemanager\logs\ITD ODD Save Manager.log`. When the file reaches about 1 MB, the app deletes it and starts a new one. The app does not transmit the log. The log holds times, the settings file, save, and backup paths (which can include the Windows user name), game settings values, backup activity, game start and exit detection, and error messages. It does not hold note text. Review the log before sharing it.
 
 ## License & Attribution
 

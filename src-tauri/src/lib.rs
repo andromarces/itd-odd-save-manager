@@ -6,6 +6,7 @@ mod commands;
 mod config;
 pub mod filename_utils;
 mod game_manager;
+mod logger;
 mod save_paths;
 mod startup_log;
 #[cfg(test)]
@@ -80,13 +81,8 @@ pub fn run() {
         .manage(MonitorInvalidator(Arc::new(AtomicBool::new(false))))
         .setup(move |app| {
             // Logger setup. A log that cannot be created must not stop the app.
-            let logger = tauri_plugin_log::Builder::new()
-                .level(log::LevelFilter::Info)
-                .max_file_size(1_000_000)
-                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepOne)
-                .build();
-            if let Err(e) = app.handle().plugin(logger) {
-                eprintln!("Failed to set up the log: {e}");
+            if let Err(e) = logger::register(app.handle()) {
+                wrapper_launch::debug_output(&format!("Failed to set up the log: {e}"));
             }
             startup_log::replay(startup_messages);
 
