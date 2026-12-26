@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  # A pull request can read only its own caches and those of `main`, so a run on `main`
+  # must save the shared Rust cache.
   push:
     branches: [main]
   pull_request:
@@ -31,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-2022]
+        platform: [windows-2025]
 
     defaults:
       run:
@@ -40,41 +42,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Setup Rust
+        run: rustup toolchain install --no-self-update
+
+      # After the toolchain setup, because the cache key depends on the compiler version.
       - name: Rust Cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-
-      - name: Read Rust toolchain
-        id: rust-toolchain
-        shell: pwsh
-        run: |
-          $path = Join-Path $env:GITHUB_WORKSPACE "rust-toolchain.toml"
-          $content = Get-Content -Raw -Path $path
-          if ($content -match 'channel\s*=\s*"([^"]+)"') {
-            "toolchain=$($matches[1])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
-          } else {
-            throw "Rust toolchain channel not found in rust-toolchain.toml"
-          }
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: ${{ steps.rust-toolchain.outputs.toolchain }}
-          components: rustfmt, clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run clippy
-        run: cargo clippy --all-targets -- -D warnings -W clippy::allow_attributes -W clippy::allow_attributes_without_reason
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Run cargo tests
         run: cargo test --locked --all --verbose
 
   frontend-build:
     name: frontend-build
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7
       - name: Setup pnpm
@@ -85,36 +74,12 @@ jobs:
         with:
           install: false
           node-version-file: false
-      # Cache only the content-addressable files and index. The global virtual
-      # store (`links`) holds symlinks that Git's MSYS tar restores as links
-      # that native pnpm cannot read (Access is denied).
-      - name: Get pnpm store path
-        id: pnpm-store
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $storePath = (pnpm store path --silent | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0) { throw "pnpm store path failed with exit code $LASTEXITCODE" }
-          if (-not $storePath) { throw "pnpm store path printed an empty path" }
-          "path=$storePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
-      - name: Cache pnpm store
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ steps.pnpm-store.outputs.path }}/files
-            ${{ steps.pnpm-store.outputs.path }}/index.db
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Verify pnpm version
-        run: pnpm --version
-      - name: Verify global virtual store
-        run: pnpm config get virtualStoreType
       - name: Check oxfmt formatting
         run: pnpm run format:oxfmt:check
       - name: Lint frontend

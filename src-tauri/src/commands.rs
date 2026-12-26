@@ -1,12 +1,11 @@
 use crate::backup::common::BACKUP_DIR_NAME;
 use crate::backup::index::BackupStore;
 use crate::backup::{self, BackupInfo};
-use crate::config::ConfigState;
+use crate::config::{start_configured_watcher, ConfigState};
 use crate::watcher::FileWatcher;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use tauri::{async_runtime, Emitter, Manager, State};
+use tauri::{async_runtime, Manager, State};
 
 /// Extracts the configured save path without holding the mutex across blocking work.
 fn extract_save_path(state: &State<'_, ConfigState>) -> Result<Option<PathBuf>, String> {
@@ -20,7 +19,7 @@ fn extract_save_path(state: &State<'_, ConfigState>) -> Result<Option<PathBuf>, 
 }
 
 /// Runs blocking work on the blocking thread pool and surfaces join errors.
-async fn run_blocking<T, F>(task: F) -> Result<T, String>
+pub(crate) async fn run_blocking<T, F>(task: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
@@ -217,34 +216,17 @@ fn delete_batch_for_listed_path(
 
 /// Command to initialize the watcher from the frontend.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn init_watcher(
-    app: tauri::AppHandle,
-    state: State<'_, ConfigState>,
-) -> Result<(), String> {
+pub async fn init_watcher(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
         if !window.is_visible().unwrap_or(false) {
             return Err("Watcher initialization deferred: window not yet visible".to_string());
         }
     }
 
-    let config = state
-        .0
-        .lock()
-        .map_err(|e| format!("Failed to lock config: {}", e))?;
-    if let Some(path_str) = &config.save_path {
-        let path = PathBuf::from(path_str);
-        if path.exists() {
-            let watcher = app.state::<FileWatcher>();
-            let app_handle = app.clone();
-            let on_backup = Arc::new(move || {
-                if let Err(e) = app_handle.emit("backups-updated", ()) {
-                    log::error!("Failed to emit backups-updated event: {}", e);
-                }
-            });
-            watcher.start(path, config.max_backups_per_game, Some(on_backup))?;
-        }
-    }
-    Ok(())
+    run_blocking(move || {
+        start_configured_watcher(&app.state::<ConfigState>(), &app.state::<FileWatcher>())
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -379,6 +361,20 @@ mod tests {
 
         assert!(backup::restore_backup(&outside, &save_path).is_err());
         assert!(!save_path.join("gamesave_0.sav").exists());
+    }
+
+    /// Requirement: the command path check accepts a backup folder with a suffix.
+    /// Not redundant: delete, lock, and restore commands reject a name the parser rejects.
+    #[test]
+    fn test_verify_backup_path_accepts_suffixed_folder() {
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let folder = temp_dir
+            .path()
+            .join(BACKUP_DIR_NAME)
+            .join(format!("{VALID_FOLDER} (2)"));
+        std::fs::create_dir_all(&folder).expect("failed to create backup dir");
+
+        assert!(verify_backup_path(temp_dir.path(), &folder).is_ok());
     }
 
     /// Verifies the security logic of the verify_backup_path helper.

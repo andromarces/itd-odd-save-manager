@@ -58,25 +58,62 @@ pub(crate) fn is_auto_detection_supported() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::ffi::OsString;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
     #[cfg(not(target_os = "windows"))]
     use tauri::async_runtime::block_on;
 
     static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
-    /// Runs a closure with USERPROFILE set, restoring the original value afterward.
-    fn with_userprofile<T>(value: &Path, f: impl FnOnce() -> T) -> T {
-        let _guard = ENV_MUTEX.lock().expect("env mutex locked");
-        let original = env::var_os("USERPROFILE");
-        env::set_var("USERPROFILE", value);
-        let result = f();
-        match original {
-            Some(value) => env::set_var("USERPROFILE", value),
-            None => env::remove_var("USERPROFILE"),
+    /// Locks the mutex that serializes every test access to USERPROFILE.
+    fn lock_env() -> MutexGuard<'static, ()> {
+        ENV_MUTEX.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Restores USERPROFILE to the captured value on drop, also during a panic.
+    struct RestoreUserProfile(Option<OsString>);
+
+    impl Drop for RestoreUserProfile {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => env::set_var("USERPROFILE", value),
+                None => env::remove_var("USERPROFILE"),
+            }
         }
-        result
+    }
+
+    /// Runs a closure with USERPROFILE set, restoring the original value afterward.
+    pub(crate) fn with_userprofile<T>(value: &Path, f: impl FnOnce() -> T) -> T {
+        let _lock = lock_env();
+        set_userprofile_for(value, f)
+    }
+
+    /// The caller must hold the guard from `lock_env`, and release it after this call returns.
+    fn set_userprofile_for<T>(value: &Path, f: impl FnOnce() -> T) -> T {
+        let _restore = RestoreUserProfile(env::var_os("USERPROFILE"));
+        env::set_var("USERPROFILE", value);
+        f()
+    }
+
+    /// Verifies USERPROFILE is restored after a panic in the closure.
+    /// Not redundant: the other environment tests only run closures that return.
+    #[test]
+    fn userprofile_is_restored_after_panic() {
+        let temp_dir = tempfile::tempdir().expect("temp directory created");
+        let _lock = lock_env();
+        let original = env::var_os("USERPROFILE");
+
+        let result = std::panic::catch_unwind(|| {
+            set_userprofile_for(temp_dir.path(), || panic!("closure failure"))
+        });
+
+        assert!(result.is_err());
+        assert!(
+            env::var_os("USERPROFILE") == original,
+            "USERPROFILE was not restored"
+        );
     }
 
     /// Verifies that the expected local save path is returned when it exists.
