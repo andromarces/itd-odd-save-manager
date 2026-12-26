@@ -83,8 +83,11 @@ export function createConfigFeature(
     const fragment = document.createDocumentFragment();
     for (const path of paths) {
       const item = document.createElement("li");
-      item.textContent = path;
-      item.title = "Click to use this path";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = path;
+      button.title = "Click to use this path";
+      item.appendChild(button);
       fragment.appendChild(item);
     }
     elements.pathsList.appendChild(fragment);
@@ -187,13 +190,7 @@ export function createConfigFeature(
    * Handles delegated clicks on the detected paths list.
    */
   function handlePathSelectionClick(event: Event): void {
-    const target = event.target as HTMLElement;
-    const li = target.closest("li");
-    if (!li || li.classList.contains("empty") || li.classList.contains("error")) {
-      return;
-    }
-
-    const path = li.textContent;
+    const path = (event.target as HTMLElement).closest("button")?.textContent;
     if (path) {
       elements.manualInput.value = path;
       setStatus('Path selected from list. Click "Set Path" to save.', "info");

@@ -213,3 +213,57 @@ describe("config refresh availability", () => {
     expect(elements.configStatus.classList.contains("error")).toBe(true);
   });
 });
+
+describe("detected path buttons", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+  });
+
+  /**
+   * Runs one detection against a backend that answers with `detect`.
+   */
+  async function detectWith(detect: () => Promise<string[]>) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(detect);
+
+    const { createConfigFeature } = await import("./config");
+    const elements = createElements();
+    const feature = createConfigFeature(elements, {
+      loadBackups: vi.fn().mockResolvedValue(undefined),
+      setRefreshAvailability: vi.fn(),
+    });
+
+    await feature.detectSteamSavePaths();
+    return elements;
+  }
+
+  // Justification: only a native button gives a detected path keyboard focus and activation.
+  it("offers each detected path as a native button that selects it", async () => {
+    const elements = await detectWith(() => Promise.resolve(["C:\\A", "C:\\B"]));
+    const buttons = Array.from(elements.pathsList.querySelectorAll("button"));
+
+    expect(buttons.map((button) => [button.type, button.textContent])).toEqual([
+      ["button", "C:\\A"],
+      ["button", "C:\\B"],
+    ]);
+
+    buttons[1].click();
+
+    expect(elements.manualInput.value).toBe("C:\\B");
+    expect(elements.configStatus.textContent).toBe(
+      'Path selected from list. Click "Set Path" to save.',
+    );
+  });
+
+  // Justification: a message must not be focusable or selectable as if it were a path.
+  it("offers no button for the empty and error messages", async () => {
+    const empty = await detectWith(() => Promise.resolve([]));
+    expect(empty.pathsList.textContent).toBe("No save paths detected.");
+    expect(empty.pathsList.querySelector("button")).toBeNull();
+
+    const failed = await detectWith(() => Promise.reject(new Error("boom")));
+    expect(failed.pathsList.textContent).toBe("Detection failed");
+    expect(failed.pathsList.querySelector("button")).toBeNull();
+  });
+});

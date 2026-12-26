@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clamping of the maximum backups setting to 0 or greater, with the normalized value shown in the input.
 - SHA-256 hex validation test for backup file hashing.
 - `.gitattributes` file.
+- Arrow, Home, and End keys move between the tabs.
 
 ### Changed
 
@@ -40,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - False-positive suppression detection for regex literals and prose comments in the pre-push script.
 - `oxfmt` wrapper script tolerates paths that cannot be formatted.
 - `rand` is updated to 0.9.3 and 0.8.6 in `Cargo.lock`.
+- Detected save paths can be selected with the keyboard.
+- Keyboard focus shows a visible outline.
+- Text colors have a contrast of at least 4.5:1 on their backgrounds.
+- Screen readers get a name for the save path input and the delete dialog, and announce the configuration status.
 
 ### Removed
 
