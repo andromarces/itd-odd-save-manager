@@ -94,7 +94,7 @@ Integrity verification steps:
 
 ## Privacy & Security
 
-- **Local-First**: All save data and backups are stored locally on the local machine. Backups are in `.backups` inside the save folder. Settings are in `ITD ODD Save Manager.config.json` beside the executable.
+- **Local-First**: The app does not upload save data or backups. Backups are in `.backups` inside the save folder. Settings are beside the executable, in a `.config.json` file named after it, such as `ITD ODD Save Manager.config.json`.
 - **No Telemetry**: This application does not collect or transmit user data.
 - **Network**: The application is offline-capable.
 

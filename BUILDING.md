@@ -14,7 +14,7 @@ This document outlines how to build the ITD ODD Save Manager from source.
 
 ### Windows
 
-- **Microsoft Visual Studio C++ Build Tools**, with the "Desktop development with C++" workload: Required for compiling Rust artifacts on Windows.
+- **Microsoft Visual Studio C++ Build Tools** or Visual Studio, with the "Desktop development with C++" workload: Required for compiling Rust artifacts on Windows.
 - **Microsoft Edge WebView2 Runtime**: Required.
 
 ## Build Steps
@@ -35,13 +35,13 @@ This document outlines how to build the ITD ODD Save Manager from source.
    _Note: `--frozen-lockfile` gives reproducible environments because it fails if `pnpm-lock.yaml` does not match `package.json`. The install also runs the `prepare` lifecycle script, which installs the Vite+ git hooks automatically. `pnpm-workspace.yaml` sets `virtualStoreType: global`, so `node_modules` entries link into the shared pnpm store (run `pnpm store path` to locate it)._
 
 3. **Build Application**
-   To build the release artifacts (installer and executable):
+   To build the release artifacts (installers and executable):
 
    ```bash
    pnpm run tauri build
    ```
 
-   - The artifacts will be located in `src-tauri/target/release/bundle/`.
+   - The installers are in `src-tauri/target/release/bundle/`.
    - The raw executable is at `src-tauri/target/release/ITD ODD Save Manager.exe`.
 
 ## Git Hooks
@@ -185,10 +185,10 @@ The `fallback` setting makes Cargo prefer crate versions that support the versio
    ```
 
 3. Update `CHANGELOG.md`. The release notes are the whole file.
-4. Merge these changes through a pull request. `main` requires one.
-5. Push the tag `v<version>` on the merged commit. The tag starts the [Release workflow](.github/workflows/release.yml).
-6. Wait for the workflow. It creates a draft release with the installers, the portable ZIP, and `SHA256SUMS.txt`.
-7. Publish the draft release.
+4. Merge these changes through a pull request.
+5. Create the tag `v<version>` on the merged commit and push it. The pushed tag starts the [Release workflow](.github/workflows/release.yml).
+6. The workflow creates a draft release with the installers, the portable ZIP, and `SHA256SUMS.txt`.
+7. After the workflow succeeds, publish the draft release for that tag.
 
 ## Migrating an Existing Clone
 

@@ -39,8 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - False-positive suppression detection for regex literals and prose comments in the pre-push script.
 - `rand` is updated to 0.9.3 and 0.8.6 in `Cargo.lock`.
 - Deleting a backup also removes its note row from the backup list.
-- Settings and the backup index are saved through a temporary file that then replaces the target, so an interrupted save does not leave a partly written file. A damaged settings file or index is copied to `<name>.corrupt-<timestamp>` before a save replaces it.
-- Restore, lock, and delete accept only a backup folder that resolves to a direct child of `.backups` and has a valid backup folder name. Restore checks the folder before it copies a file, and writes only to the configured save folder.
+- Settings and the backup index are saved through a temporary file that then replaces the target, so an interrupted save does not leave a partly written settings file or index. A damaged settings file or index is copied to a `<name>.corrupt-*` file before a save replaces it.
+- Restore, lock, and single-backup delete accept only a backup folder that resolves to a direct child of `.backups` and has a valid backup folder name. Restore checks the backup folder before it copies saves into the configured save folder.
 
 ### Removed
 
