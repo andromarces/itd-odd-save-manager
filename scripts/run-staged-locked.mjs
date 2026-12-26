@@ -8,7 +8,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
 
 /** A hook takes seconds, so this covers a long queue of commits and still ends a stuck wait. */
 const WAIT_MS = 120_000;
@@ -45,10 +44,16 @@ export function findLockPath(options) {
  * data is written, and the file stays in place, because its removal would let two runs lock two
  * different files.
  *
- * A signal does not end this process while the command runs, so the lock outlasts the command. The
- * signal is not passed on: a terminal sends it to the command too.
+ * A lock that arrives after the wait bound counts as not taken, so the command does not start.
  *
- * known-limit: a hard kill of this process on macOS frees the lock while the command still runs.
+ * A SIGINT, SIGTERM, or SIGHUP that this process can catch does not end it while the command runs,
+ * so the lock outlasts the command. The signal is not passed on. A terminal sends its own signals to
+ * the command too.
+ *
+ * known-limit: a forced end of this process is not covered. On Windows, a SIGTERM from the process
+ * API ended the command too, and the backup entry of the run stayed in the stash. Windows also ends
+ * a process about 10 seconds after its console closes. On macOS, a hard kill frees the lock while
+ * the command still runs.
  *
  * @param {string} lockPath - Lock file, which is created when missing.
  * @param {string} command - Executable.
@@ -63,24 +68,30 @@ export async function runLocked(
   { waitMs = WAIT_MS, error = console.error } = {},
 ) {
   let lock;
+  const expired = `Commit stopped: another pre-commit hook held the lock ${lockPath} for ${waitMs / 1000} s. Wait for that commit to end, or end its \`vp staged\` process, then commit again.`;
   try {
     lock = new DatabaseSync(lockPath, { timeout: Math.min(SLICE_MS, waitMs) });
     const deadline = Date.now() + waitMs;
-    for (;;) {
+    let taken = false;
+    let late = false;
+    while (!taken && !late) {
       try {
         lock.exec("BEGIN EXCLUSIVE");
-        break;
+        taken = true;
       } catch (cause) {
-        if (!isBusy(cause) || Date.now() >= deadline) throw cause;
+        if (!isBusy(cause)) throw cause;
       }
+      late = Date.now() >= deadline;
+    }
+    if (late) {
+      // Closing frees a lock that arrived late.
+      lock.close();
+      error(expired);
+      return 1;
     }
   } catch (cause) {
     lock?.close();
-    error(
-      isBusy(cause)
-        ? `Commit stopped: another pre-commit hook held the lock ${lockPath} for ${waitMs / 1000} s. Wait for that commit to end, or end its process, then commit again.`
-        : `Commit stopped: cannot take the lock ${lockPath}. ${cause.message}`,
-    );
+    error(`Commit stopped: cannot take the lock ${lockPath}. ${cause.message}`);
     return 1;
   }
 
@@ -101,10 +112,11 @@ export async function runLocked(
   }
 }
 
-if (
-  process.argv[1] &&
-  path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])
-) {
+// An older Node has no `import.meta.main`. The hook then fails, and never exits 0 without a run.
+if (import.meta.main === undefined) {
+  throw new Error("Commit stopped: use a Node version that `engines` in package.json allows.");
+}
+if (import.meta.main) {
   // Node runs the `vp` entry file directly: the Windows shim is a `.cmd` file, which needs a shell.
   const manifest = createRequire(import.meta.url).resolve("vite-plus/package.json");
   const vp = path.join(path.dirname(manifest), "bin", "vp");

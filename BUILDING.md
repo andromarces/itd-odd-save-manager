@@ -63,9 +63,13 @@ The hook does not lint.
 
 `vp staged` keeps a backup in the Git stash, which linked work trees share. So the script holds a lock on `staged-hook.lock.db` in the shared Git directory, and one hook runs at a time. The lock ends with its process, so never delete the file. A `git stash` command that you run does not take the lock, and neither does a work tree whose checkout lacks the script.
 
-A commit waits up to 120 s for the lock and then fails. Wait for the other commit to end, or end its hook process, then commit again.
+A commit waits about 120 s for the lock and then fails. Wait for the other commit to end, or end its `vp staged` process, then commit again.
 
-A partly staged file keeps its unstaged changes out of the commit and in the work tree. A failed task stops the commit, and the index and work tree return to their state before the hook. The same applies when a formatter changes the lines of an unstaged edit.
+After a killed hook, `git stash list` can hold a `lint-staged automatic backup` entry, which can have changes that the work tree lacks, so inspect it before you drop it. On macOS, a hard kill of the script also frees the lock while `vp staged` still runs.
+
+In a repository with a commit, a partly staged file keeps its unstaged changes out of the commit and in the work tree. A failed task stops the commit, and the index and work tree return to their state before the hook. The same applies when a formatter changes a line of an unstaged edit, or a line next to it.
+
+Before the first commit, `vp staged` takes no backup. A failed task can then leave the index changed, and the unstaged edit of a partly staged file only in a patch file under `lint-staged/` in the Git directory. An unstaged edit on a formatted line leaves conflict markers.
 
 ### pre-push
 

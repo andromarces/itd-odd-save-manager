@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -46,9 +47,19 @@ async function startHolder() {
   return holder;
 }
 
-/** Tries to take the lock with a short wait. */
-function tryLock(error = () => {}) {
-  return runLocked(lockPath, process.execPath, ["-e", ""], { waitMs: 50, error });
+/** The environment without the variables that point Git at the repository of an outer commit. */
+function envWithoutGit() {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+  );
+}
+
+/**
+ * Runs an empty command under the lock. The default wait suits an expected success on a slow
+ * machine. An expected failure passes a short one.
+ */
+function tryLock(waitMs = 10_000) {
+  return runLocked(lockPath, process.execPath, ["-e", ""], { waitMs, error: () => {} });
 }
 
 describe("runLocked", () => {
@@ -87,6 +98,30 @@ describe("runLocked", () => {
     }
   });
 
+  // Requirement: a lock that comes free after the wait bound does not start the command. The expired
+  // wait test holds the lock throughout, so it cannot reach this.
+  it("fails without running the command when the lock arrives after the deadline", async () => {
+    const marker = path.join(dir, "ran");
+    const error = vi.fn();
+    // The first reading sets the deadline, and each later one is past it.
+    const now = vi.spyOn(Date, "now").mockReturnValue(1e9).mockReturnValueOnce(0);
+    let code;
+    try {
+      code = await runLocked(
+        lockPath,
+        process.execPath,
+        ["-e", `require("fs").writeFileSync(${JSON.stringify(marker)}, "")`],
+        { waitMs: 1000, error },
+      );
+    } finally {
+      now.mockRestore();
+    }
+    expect(code).toBe(1);
+    expect(existsSync(marker)).toBe(false);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("Commit stopped"));
+    await expect(tryLock()).resolves.toBe(0);
+  });
+
   // Requirement: a lock that cannot be taken for another reason also fails without a run.
   it("fails without running the command when the lock cannot be opened", async () => {
     const marker = path.join(dir, "ran");
@@ -116,19 +151,18 @@ describe("runLocked", () => {
   it("takes the lock after its holder is killed", async () => {
     const holder = await startHolder();
     try {
-      await expect(tryLock()).resolves.toBe(1);
+      await expect(tryLock(50)).resolves.toBe(1);
       const exit = once(holder, "exit");
       holder.kill("SIGKILL");
       await exit;
-      await expect(
-        runLocked(lockPath, process.execPath, ["-e", ""], { waitMs: 10_000 }),
-      ).resolves.toBe(0);
+      await expect(tryLock()).resolves.toBe(0);
     } finally {
       holder.stdin.end();
     }
   }, 30_000);
 
-  // Requirement: a signal does not release the lock while the command runs. Windows cannot send one.
+  // Requirement: a signal does not release the lock while the command runs. The process API
+  // of Windows cannot send one.
   it.skipIf(process.platform === "win32")(
     "keeps the lock on a signal until the command ends",
     async () => {
@@ -138,7 +172,7 @@ describe("runLocked", () => {
         for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) holder.kill(signal);
         // Time for the signals to arrive.
         await new Promise((resolve) => setTimeout(resolve, 500));
-        await expect(tryLock()).resolves.toBe(1);
+        await expect(tryLock(50)).resolves.toBe(1);
       } finally {
         holder.stdin.end();
       }
@@ -151,10 +185,7 @@ describe("runLocked", () => {
 describe("findLockPath", () => {
   // Requirement: linked work trees share one lock, so that their hooks exclude each other.
   it("gives the same path in a repository and its linked work tree", () => {
-    // Git hook variables of an outer commit must not point these commands at this repository.
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
-    );
+    const env = envWithoutGit();
     const main = path.join(dir, "main");
     const linked = path.join(dir, "linked");
     const git = (...args) => execFileSync("git", args, { cwd: dir, env, stdio: "ignore" });
@@ -175,5 +206,27 @@ describe("findLockPath", () => {
 
     expect(findLockPath({ cwd: linked, env })).toBe(findLockPath({ cwd: main, env }));
     expect(existsSync(path.dirname(findLockPath({ cwd: linked, env })))).toBe(true);
+  });
+});
+
+describe("run-staged-locked.mjs", () => {
+  // Requirement: a direct run through a link to its folder runs the hook, and never exits 0 without
+  // a run. The tests above import the module, so none of them starts it as a script.
+  it("runs the hook when it is started through a link to its folder", () => {
+    const link = path.join(dir, "linked scripts");
+    // A junction on Windows, which needs no special right, and a symbolic link elsewhere.
+    symlinkSync(path.dirname(fileURLToPath(SCRIPT_URL)), link, "junction");
+    try {
+      // Outside any repository the hook stops at the Git call, before `vp staged`.
+      const run = spawnSync(process.execPath, [path.join(link, "run-staged-locked.mjs")], {
+        cwd: dir,
+        env: { ...envWithoutGit(), GIT_CEILING_DIRECTORIES: path.dirname(dir) },
+        encoding: "utf8",
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain("not a git repository");
+    } finally {
+      unlinkSync(link);
+    }
   });
 });
