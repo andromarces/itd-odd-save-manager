@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The backup index and the settings file are not written again when their content is unchanged.
 - The content security policy is tighter: it no longer allows asset URLs or inline styles.
 - Dependencies are updated through Dependabot.
+- The CI workflow pins its third-party actions to commit SHAs.
 
 ### Fixed
 
