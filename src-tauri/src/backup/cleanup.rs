@@ -86,7 +86,7 @@ pub fn delete_backups_batch(
     let mut failed_count = 0;
 
     for &game_number in target_games {
-        // Newest first, so the skip keeps the latest backup of the game.
+        // Newest first, so with `keep_latest` the skip keeps the latest backup of the game.
         let candidates = backups
             .iter()
             .filter(|backup| backup.game_number == game_number)

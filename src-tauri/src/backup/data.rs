@@ -21,7 +21,8 @@ pub struct BackupInfo {
     /// Whether the backup is locked (preventing auto-deletion).
     pub locked: bool,
     /// The SHA-256 hash of the main save file. Empty when the listing was asked for no hashes, or
-    /// when the hash file of the folder cannot be read.
+    /// when the `.hash` file of the folder is missing, cannot be read as UTF-8 text, or is empty
+    /// or holds only white space.
     pub hash: String,
     /// An optional user-provided note.
     pub note: Option<String>,

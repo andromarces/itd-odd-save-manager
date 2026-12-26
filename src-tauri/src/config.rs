@@ -281,7 +281,7 @@ pub(crate) fn apply_save_path(
     // First, so that a settings file that was not read is the one cause, also for a mistyped path.
     read_config(config_state)?;
 
-    // A folder that exists is accepted, and so is a file that exists or can be created in one.
+    // A file path, or a missing path with an extension, stands for its parent, which must exist.
     let Some(final_path) = crate::filename_utils::normalize_to_directory(Path::new(path))
         .ok()
         .filter(|folder| folder.exists())
@@ -309,8 +309,8 @@ pub(crate) fn apply_save_path(
     Ok(final_path_str)
 }
 
-/// Signals the monitor when `auto_close` changes: a change to disabled invalidates its
-/// game-running state, and a change to enabled wakes it.
+/// Signals the monitor when `auto_close` changes: a change to disabled sets the flag that
+/// invalidates its game-running state, and a change to enabled ends its disabled wait.
 ///
 /// No-op without a change (`false→false`, `true→true`).
 pub(crate) fn signal_monitor(
@@ -373,8 +373,9 @@ mod tests {
         assert_eq!(config.max_backups_per_game, 100);
     }
 
-    /// Requirement: Set Path accepts an existing folder or file and a new file name in an existing
-    /// folder, and rejects every other input with one message, a bare file name included.
+    /// Requirement: Set Path accepts an existing folder or file and a new file name with an
+    /// extension in an existing folder, and rejects every other input with one message, a bare file
+    /// name included.
     /// Not redundant: no other test sends these input classes through the path validation.
     #[test]
     fn test_save_path_validation_by_input_class() {
@@ -888,7 +889,7 @@ mod tests {
         assert!(!inv.0.load(Ordering::Relaxed));
     }
 
-    /// Verifies the invalidator is not signaled when auto_close is being enabled.
+    /// Verifies enabling auto_close does not set the invalidation flag.
     #[test]
     fn test_signal_invalidator_no_op_false_to_true() {
         use crate::game_manager::MonitorInvalidator;

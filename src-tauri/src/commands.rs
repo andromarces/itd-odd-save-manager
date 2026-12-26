@@ -170,7 +170,7 @@ pub async fn init_watcher(app: tauri::AppHandle) -> Result<(), String> {
     .await
 }
 
-/// Detects the save directory for the game and returns it as a string.
+/// Returns the detected save directory of the game, as a list of zero or one path.
 #[tauri::command(rename_all = "snake_case")]
 pub(crate) async fn detect_steam_save_paths() -> Vec<String> {
     save_paths::detect_steam_save_paths().await
@@ -224,7 +224,8 @@ pub async fn set_save_path(app: AppHandle, path: String) -> Result<String, Strin
 /// Sets the game launch and auto-close settings.
 ///
 /// A change of `auto_close` signals the process monitor via `MonitorInvalidator`: a change to
-/// disabled clears any stale game-running state, and a change to enabled wakes the monitor.
+/// disabled makes it clear its game-running state when it reads the signal, and a change to
+/// enabled ends its disabled wait.
 ///
 /// # Arguments
 ///

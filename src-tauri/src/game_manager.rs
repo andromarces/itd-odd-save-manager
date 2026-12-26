@@ -15,14 +15,15 @@ const GAME_APP_ID: &str = "2239710";
 // Matches "IntoTheDead" case-insensitively. This is a heuristic and relies on the
 // executable name containing this substring. If the game executable is renamed
 // or differs significantly, detection will fail.
-const PROCESS_NAME_PART: &str = "intothedead"; // Lowercase match
+const PROCESS_NAME_PART: &str = "intothedead";
 
-/// Signals the process monitor to invalidate its game-running state, and wakes it.
+/// Signals the process monitor to invalidate its game-running state, and ends its disabled wait.
 ///
 /// The flag is written to `true` by `set_game_settings` when `auto_close` transitions from
 /// enabled to disabled. Read and cleared atomically by the monitor loop after each process scan,
-/// before the scan result is applied, so `game_was_running` is never stale across a disable event.
-/// The other fields hold a wake that no wait has used yet.
+/// before the scan result is applied. A disable signal that this read observes clears
+/// `game_was_running` before that result is applied.
+/// The `Mutex` holds a wake that no wait has used yet, and the `Condvar` signals it.
 #[derive(Default)]
 pub struct MonitorInvalidator(pub Arc<AtomicBool>, Mutex<bool>, Condvar);
 
@@ -150,12 +151,12 @@ pub(crate) fn back_up_before_exit(config_state: &ConfigState, watcher: &FileWatc
 /// Initiates the background process monitor.
 ///
 /// The process scan only executes when `auto_close` is enabled. When disabled,
-/// the thread waits without incurring scan cost, until `auto_close` is enabled.
+/// the thread waits up to 30 seconds at a time without incurring scan cost. Enabling
+/// `auto_close` ends that wait, but not the 5-second sleep between scans.
 ///
-/// `game_was_running` is cleared atomically whenever `set_game_settings` disables
-/// `auto_close`, including fast disable/re-enable cycles that complete entirely
-/// within the 5-second sleep. The signal is written by the config path and read
-/// via `MonitorInvalidator` after the process scan of each enabled iteration.
+/// The config path signals each disable of `auto_close` through `MonitorInvalidator`. The thread
+/// reads the signal after the process scan of each enabled iteration and then clears
+/// `game_was_running`, also after a disable and re-enable within one 5-second sleep.
 pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
     log::info!("Starting game process monitor...");
     let invalidator: Arc<_> = {
@@ -340,8 +341,8 @@ mod tests {
         MonitorInvalidator::default()
     }
 
-    /// Requirement: turning auto-close on wakes the monitor, also before it waits, and only once.
-    /// Saving settings that do not turn it on wakes nothing.
+    /// Requirement: turning auto-close on ends one monitor wait, also one that starts later.
+    /// Saving settings that do not turn it on ends no wait.
     /// Not redundant: no other test waits on the monitor signal.
     #[test]
     fn test_enabling_auto_close_wakes_the_monitor_once() {
