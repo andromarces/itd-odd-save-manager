@@ -1,55 +1,27 @@
+import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { createConfigFeature } from "./config";
+import { renderAppShell, type AppElements } from "./dom";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
 /**
- * Builds the DOM elements required by the config feature.
+ * Renders the application shell used by the config feature.
  */
-function createElements(): {
-  manualInput: HTMLInputElement;
-  saveButton: HTMLButtonElement;
-  configStatus: HTMLParagraphElement;
-  detectButton: HTMLButtonElement;
-  pathsList: HTMLUListElement;
-  autoLaunchCheck: HTMLInputElement;
-  autoCloseCheck: HTMLInputElement;
-  maxBackupsInput: HTMLInputElement;
-} {
-  document.body.innerHTML = "";
-
-  const manualInput = document.createElement("input");
-  const saveButton = document.createElement("button");
-  saveButton.textContent = "Set Path";
-  const configStatus = document.createElement("p");
-  const detectButton = document.createElement("button");
-  const pathsList = document.createElement("ul");
-  const autoLaunchCheck = document.createElement("input");
-  const autoCloseCheck = document.createElement("input");
-  const maxBackupsInput = document.createElement("input");
-
-  return {
-    manualInput,
-    saveButton,
-    configStatus,
-    detectButton,
-    pathsList,
-    autoLaunchCheck,
-    autoCloseCheck,
-    maxBackupsInput,
-  };
+function createElements(): AppElements {
+  document.body.innerHTML = '<div id="app"></div>';
+  return renderAppShell();
 }
 
 describe("config refresh availability", () => {
-  beforeEach(async () => {
-    vi.resetModules();
+  beforeEach(() => {
     vi.clearAllMocks();
-    document.body.innerHTML = "";
   });
 
   it("enables refresh when config provides a valid save path", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockResolvedValue({
       save_path: "C:\\Saves",
       auto_launch_game: false,
@@ -57,7 +29,6 @@ describe("config refresh availability", () => {
       max_backups_per_game: 100,
     });
 
-    const { createConfigFeature } = await import("./config");
     const elements = createElements();
     const setRefreshAvailability = vi.fn();
 
@@ -72,7 +43,6 @@ describe("config refresh availability", () => {
   });
 
   it("disables refresh when no save path is configured", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockResolvedValue({
       save_path: null,
       auto_launch_game: false,
@@ -80,7 +50,6 @@ describe("config refresh availability", () => {
       max_backups_per_game: 100,
     });
 
-    const { createConfigFeature } = await import("./config");
     const elements = createElements();
     const setRefreshAvailability = vi.fn();
 
@@ -95,7 +64,6 @@ describe("config refresh availability", () => {
   });
 
   it("disables refresh when the input diverges from the valid path", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockResolvedValue({
       save_path: "C:\\Saves",
       auto_launch_game: false,
@@ -103,7 +71,6 @@ describe("config refresh availability", () => {
       max_backups_per_game: 100,
     });
 
-    const { createConfigFeature } = await import("./config");
     const elements = createElements();
     const setRefreshAvailability = vi.fn();
 
@@ -121,7 +88,6 @@ describe("config refresh availability", () => {
   });
 
   it("enables refresh after a successful save path validation", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockImplementation((command: string) => {
       if (command === "set_save_path") {
         return Promise.resolve("C:\\Saves");
@@ -129,7 +95,6 @@ describe("config refresh availability", () => {
       return Promise.resolve(undefined);
     });
 
-    const { createConfigFeature } = await import("./config");
     const elements = createElements();
     elements.manualInput.value = "C:\\Saves";
     const setRefreshAvailability = vi.fn();
@@ -146,7 +111,6 @@ describe("config refresh availability", () => {
   });
 
   it("calls loadBackups with force=true after a successful path save", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockImplementation((command: string) => {
       if (command === "set_save_path") {
         return Promise.resolve("C:\\Saves");
@@ -154,7 +118,6 @@ describe("config refresh availability", () => {
       return Promise.resolve(undefined);
     });
 
-    const { createConfigFeature } = await import("./config");
     const elements = createElements();
     elements.manualInput.value = "C:\\Saves";
     const loadBackups = vi.fn().mockResolvedValue(undefined);
@@ -170,12 +133,10 @@ describe("config refresh availability", () => {
   });
 
   it("preserves the attempted path in the input when set_save_path rejects", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockRejectedValue(
       "The provided path must exist, or be a new file path within an existing directory.",
     );
 
-    const { createConfigFeature } = await import("./config");
     const elements = createElements();
     elements.manualInput.value = "C:\\Invalid\\Path";
     const setRefreshAvailability = vi.fn();
@@ -191,12 +152,10 @@ describe("config refresh availability", () => {
   });
 
   it("shows the backend error message in the status area when set_save_path rejects", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockRejectedValue(
       "The provided path must exist, or be a new file path within an existing directory.",
     );
 
-    const { createConfigFeature } = await import("./config");
     const elements = createElements();
     elements.manualInput.value = "C:\\Invalid\\Path";
 
@@ -211,5 +170,22 @@ describe("config refresh availability", () => {
       "The provided path must exist, or be a new file path within an existing directory.",
     );
     expect(elements.configStatus.classList.contains("error")).toBe(true);
+  });
+});
+
+describe("config auto-detection availability", () => {
+  it("hides auto-detection when unsupported", async () => {
+    vi.mocked(invoke).mockResolvedValue(false);
+    const feature = createConfigFeature(createElements(), {
+      loadBackups: vi.fn().mockResolvedValue(undefined),
+      setRefreshAvailability: vi.fn(),
+    });
+
+    await feature.applyAutoDetectionAvailability();
+
+    expect(document.querySelector("#detect")).toBeNull();
+    const emptyMessage = document.querySelector("#paths li.empty");
+    expect(emptyMessage).not.toBeNull();
+    expect(emptyMessage?.textContent).toBeTruthy();
   });
 });

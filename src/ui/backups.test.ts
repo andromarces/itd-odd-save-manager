@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { createBackupsFeature } from "./backups";
+import { renderAppShell, type AppElements } from "./dom";
 import type { BackupInfo } from "./types";
+import { invokeAction } from "../ui_utils";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
 }));
 
-vi.mock("../ui_utils", () => ({
+vi.mock("../ui_utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ui_utils")>()),
   invokeAction: vi.fn(),
   logActivity: vi.fn(),
   formatDate: vi.fn((d: string) => d),
@@ -34,63 +38,18 @@ function makeBackup(overrides: Partial<BackupInfo> = {}): BackupInfo {
   };
 }
 
-/** Builds the minimal DOM elements required by createBackupsFeature. */
-function setupDom(): {
-  manualInput: HTMLInputElement;
-  refreshBackupsButton: HTMLButtonElement;
-  backupsTable: HTMLTableElement;
-  backupsList: HTMLTableSectionElement;
-  masterDeleteButton: HTMLButtonElement;
-  masterDeleteDialog: HTMLDialogElement;
-  masterDeleteForm: HTMLFormElement;
-  masterDeleteGameList: HTMLElement;
-  masterDeleteModeRadios: NodeListOf<HTMLInputElement>;
-  masterDeleteLockedRadios: NodeListOf<HTMLInputElement>;
-  masterDeleteCancelBtn: HTMLButtonElement;
-  masterDeleteConfirmBtn: HTMLButtonElement;
-} {
-  document.body.innerHTML = `
-    <input id="manual-input" value="/saves/game.sav" />
-    <button id="refresh-btn"></button>
-    <table id="backups-table">
-      <tbody id="backups-list"></tbody>
-    </table>
-    <button id="master-delete-btn"></button>
-    <dialog id="master-delete-dialog">
-      <form id="master-delete-form">
-        <div id="master-delete-game-list"></div>
-        <div id="master-delete-modes"></div>
-        <div id="master-delete-locked"></div>
-        <button id="master-delete-cancel"></button>
-        <button id="master-delete-confirm"></button>
-      </form>
-    </dialog>
-  `;
-
-  return {
-    manualInput: document.getElementById("manual-input") as HTMLInputElement,
-    refreshBackupsButton: document.getElementById("refresh-btn") as HTMLButtonElement,
-    backupsTable: document.getElementById("backups-table") as HTMLTableElement,
-    backupsList: document.getElementById("backups-list") as HTMLTableSectionElement,
-    masterDeleteButton: document.getElementById("master-delete-btn") as HTMLButtonElement,
-    masterDeleteDialog: document.getElementById("master-delete-dialog") as HTMLDialogElement,
-    masterDeleteForm: document.getElementById("master-delete-form") as HTMLFormElement,
-    masterDeleteGameList: document.getElementById("master-delete-game-list") as HTMLElement,
-    masterDeleteModeRadios: document.querySelectorAll(
-      "#master-delete-modes input",
-    ) as NodeListOf<HTMLInputElement>,
-    masterDeleteLockedRadios: document.querySelectorAll(
-      "#master-delete-locked input",
-    ) as NodeListOf<HTMLInputElement>,
-    masterDeleteCancelBtn: document.getElementById("master-delete-cancel") as HTMLButtonElement,
-    masterDeleteConfirmBtn: document.getElementById("master-delete-confirm") as HTMLButtonElement,
-  };
+/** Renders the application shell with a save path already entered. */
+function setupDom(): AppElements {
+  document.body.innerHTML = '<div id="app"></div>';
+  const elements = renderAppShell();
+  elements.manualInput.value = "/saves/game.sav";
+  return elements;
 }
 
 describe("createBackupsFeature - loadBackups serialization", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
+    vi.mocked(invokeAction).mockReset();
   });
 
   afterEach(() => {
@@ -104,9 +63,6 @@ describe("createBackupsFeature - loadBackups serialization", () => {
   it("does not issue a concurrent second backend call when two loads overlap", async () => {
     const elements = setupDom();
 
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
     let resolve!: (v: BackupInfo[]) => void;
     const deferred = new Promise<BackupInfo[]>((res) => {
       resolve = res;
@@ -116,43 +72,22 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     const feature = createBackupsFeature(elements);
 
     feature.loadBackups();
-    feature.loadBackups(); // Joins in-flight — must not start a second concurrent request
+    const joined = feature.loadBackups(); // Joins in-flight — must not start a second request
+    let joinedSettled = false;
+    void joined.then(() => {
+      joinedSettled = true;
+    });
+    await Promise.resolve();
+
+    expect(joinedSettled).toBe(false);
 
     // Before the deferred resolves: only one backend call should have been issued
     expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(1);
 
     resolve([makeBackup({ filename: "once.sav", path: "/b/once.sav" })]);
-    await deferred; // Let the first load settle
+    await joined; // Let the shared load settle
 
     expect(elements.backupsList.innerHTML).toContain("once.sav");
-
-    feature.destroy();
-  });
-
-  /**
-   * Verifies that both overlapping callers receive the shared result.
-   */
-  it("returns the same promise to both overlapping callers", async () => {
-    const elements = setupDom();
-
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    let resolve!: (v: BackupInfo[]) => void;
-    const deferred = new Promise<BackupInfo[]>((res) => {
-      resolve = res;
-    });
-    vi.mocked(invokeAction).mockReturnValue(deferred);
-
-    const feature = createBackupsFeature(elements);
-
-    const call1 = feature.loadBackups();
-    const call2 = feature.loadBackups();
-
-    expect(call1).toBe(call2);
-
-    resolve([]);
-    await Promise.all([call1, call2]);
 
     feature.destroy();
   });
@@ -162,9 +97,6 @@ describe("createBackupsFeature - loadBackups serialization", () => {
    */
   it("issues a new backend call after the previous load completes", async () => {
     const elements = setupDom();
-
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
 
     const backup = makeBackup({ filename: "seq.sav", path: "/b/seq.sav" });
     vi.mocked(invokeAction).mockResolvedValue([backup]);
@@ -180,34 +112,11 @@ describe("createBackupsFeature - loadBackups serialization", () => {
   });
 
   /**
-   * Verifies that a single load call applies its result normally.
-   */
-  it("applies the result when only one call is in flight", async () => {
-    const elements = setupDom();
-
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    const backup = makeBackup({ filename: "only.sav", path: "/b/only.sav" });
-    vi.mocked(invokeAction).mockResolvedValue([backup]);
-
-    const feature = createBackupsFeature(elements);
-    await feature.loadBackups();
-
-    expect(elements.backupsList.innerHTML).toContain("only.sav");
-
-    feature.destroy();
-  });
-
-  /**
    * Verifies that a force load while another is in flight starts a new backend
    * call immediately and discards the superseded in-flight result.
    */
   it("force load starts a new request and discards the superseded in-flight result", async () => {
     const elements = setupDom();
-
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
 
     const oldBackup = makeBackup({ filename: "old.sav", path: "/b/old.sav" });
     const newBackup = makeBackup({ filename: "new.sav", path: "/b/new.sav" });
@@ -255,9 +164,6 @@ describe("createBackupsFeature - loadBackups serialization", () => {
   it("abandoned in-flight finally does not clear the new in-flight reference", async () => {
     const elements = setupDom();
 
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
     let resolveOld!: (v: BackupInfo[]) => void;
     let resolveNew!: (v: BackupInfo[]) => void;
 
@@ -275,14 +181,17 @@ describe("createBackupsFeature - loadBackups serialization", () => {
 
     const feature = createBackupsFeature(elements);
 
-    feature.loadBackups();
+    const oldCall = feature.loadBackups();
     const newCall = feature.loadBackups(true);
 
     // Old settles — its finally should not touch the new in-flight
     resolveOld([]);
-    await Promise.resolve(); // Flush microtasks from old finally
+    await oldCall; // Settles after the old finally handler
 
-    // The new call should still be resolvable (in-flight not clobbered)
+    // A further load must join the new in-flight request, not start a third one
+    void feature.loadBackups();
+    expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(2);
+
     const backup = makeBackup({
       filename: "intact.sav",
       path: "/b/intact.sav",
@@ -301,9 +210,6 @@ describe("createBackupsFeature - loadBackups serialization", () => {
    */
   it("schedules a follow-up fetch when a refresh arrives during an active load", async () => {
     const elements = setupDom();
-
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
 
     const followUpBackup = makeBackup({
       filename: "follow.sav",
@@ -340,8 +246,8 @@ describe("createBackupsFeature - loadBackups serialization", () => {
 
 describe("createBackupsFeature - rowMap integrity after failed load", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
+    vi.mocked(invokeAction).mockReset();
   });
 
   afterEach(() => {
@@ -356,24 +262,14 @@ describe("createBackupsFeature - rowMap integrity after failed load", () => {
    */
   it("falls back to renderBackups on lock action after a failed load clears rowMap", async () => {
     const elements = setupDom();
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
     const backup = makeBackup({ filename: "stale.sav", path: "/b/stale.sav" });
 
     vi.mocked(invokeAction)
       .mockResolvedValueOnce([backup]) // first load: success — rowMap populated
-      .mockImplementationOnce(
-        async (
-          _action: unknown,
-          _params: unknown,
-          _label: unknown,
-          options?: { onError?: () => void },
-        ) => {
-          options?.onError?.(); // second load: failure — clears rowMap and sets error innerHTML
-          return undefined;
-        },
-      )
+      .mockImplementationOnce(async (_action, _params, _label, options) => {
+        options?.onError?.(new Error("load failed")); // second load: failure — clears rowMap and sets error innerHTML
+        return undefined;
+      })
       .mockResolvedValueOnce(true); // toggle lock: success
 
     const feature = createBackupsFeature(elements);
@@ -404,25 +300,15 @@ describe("createBackupsFeature - rowMap integrity after failed load", () => {
    */
   it("falls back to renderBackups on note action after a failed load clears rowMap", async () => {
     const elements = setupDom();
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
     const backup = makeBackup({ filename: "stale.sav", path: "/b/stale.sav" });
     vi.spyOn(window, "prompt").mockReturnValue("updated note");
 
     vi.mocked(invokeAction)
       .mockResolvedValueOnce([backup]) // first load: success — rowMap populated
-      .mockImplementationOnce(
-        async (
-          _action: unknown,
-          _params: unknown,
-          _label: unknown,
-          options?: { onError?: () => void },
-        ) => {
-          options?.onError?.(); // second load: failure — clears rowMap and sets error innerHTML
-          return undefined;
-        },
-      )
+      .mockImplementationOnce(async (_action, _params, _label, options) => {
+        options?.onError?.(new Error("load failed")); // second load: failure — clears rowMap and sets error innerHTML
+        return undefined;
+      })
       .mockResolvedValueOnce(true); // set note: success
 
     const feature = createBackupsFeature(elements);
@@ -449,8 +335,8 @@ describe("createBackupsFeature - rowMap integrity after failed load", () => {
 
 describe("createBackupsFeature - refresh button state", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
+    vi.mocked(invokeAction).mockReset();
   });
 
   afterEach(() => {
@@ -465,9 +351,6 @@ describe("createBackupsFeature - refresh button state", () => {
     const elements = setupDom();
     elements.refreshBackupsButton.textContent = "Refresh";
     elements.refreshBackupsButton.disabled = false;
-
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
 
     let resolve!: (v: BackupInfo[]) => void;
     vi.mocked(invokeAction).mockReturnValue(
@@ -499,9 +382,6 @@ describe("createBackupsFeature - refresh button state", () => {
     const elements = setupDom();
     elements.refreshBackupsButton.textContent = "Refresh";
     elements.refreshBackupsButton.disabled = false;
-
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
 
     let resolveOld!: (v: BackupInfo[]) => void;
     let resolveNew!: (v: BackupInfo[]) => void;
@@ -548,9 +428,6 @@ describe("createBackupsFeature - refresh button state", () => {
     const elements = setupDom();
     elements.refreshBackupsButton.textContent = "Refresh";
     elements.refreshBackupsButton.disabled = false;
-
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
 
     let resolveFirst!: (v: BackupInfo[]) => void;
     let resolveFollowUp!: (v: BackupInfo[]) => void;
@@ -599,9 +476,6 @@ describe("createBackupsFeature - refresh button state", () => {
     const elements = setupDom();
     elements.refreshBackupsButton.textContent = "Refresh";
     elements.refreshBackupsButton.disabled = false;
-
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
 
     let resolve!: (v: BackupInfo[]) => void;
     vi.mocked(invokeAction).mockReturnValue(
