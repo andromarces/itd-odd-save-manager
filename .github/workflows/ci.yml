@@ -33,7 +33,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-2025]
+        platform: [windows-2025, macos-latest]
+
+    # One key per platform, because the outputs of all matrix legs are combined.
+    outputs:
+      windows-2025: ${{ steps.leg.outputs.windows-2025 }}
+      macos-latest: ${{ steps.leg.outputs.macos-latest }}
 
     defaults:
       run:
@@ -41,6 +46,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      # Clippy and the tests pass with an invalid icon, but `tauri dev` stops at startup on macOS.
+      - name: Check the macOS icon
+        if: runner.os == 'macOS'
+        run: |
+          if [[ "$(head -c 4 icons/icon.icns)" != "icns" ]]; then
+            echo "::error::src-tauri/icons/icon.icns does not start with 'icns'."
+            exit 1
+          fi
 
       - name: Setup Rust
         run: rustup toolchain install --no-self-update
@@ -60,6 +74,12 @@ jobs:
 
       - name: Run cargo tests
         run: cargo test --locked --all --verbose
+
+      # Stays the last step, so a leg reports to `ci-success` only after each check passed.
+      - name: Report the leg
+        id: leg
+        shell: bash
+        run: echo "${{ matrix.platform }}=true" >> "$GITHUB_OUTPUT"
 
   frontend-build:
     name: frontend-build
@@ -95,8 +115,17 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
+      # A matrix leg that gets no runner can end as `cancelled` while the `needs` result reads
+      # `success`, so each `rust-tests` leg must also report. A new platform needs its output
+      # and its check.
       - name: Check job results
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          WINDOWS: ${{ needs.rust-tests.outputs.windows-2025 }}
+          MACOS: ${{ needs.rust-tests.outputs.macos-latest }}
         run: |
-          if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
-            exit 1
-          fi
+          status=0
+          [[ "$FAILED" != "true" ]] || status=1
+          [[ "$WINDOWS" == "true" ]] || { echo "::error::rust-tests (windows-2025) did not report."; status=1; }
+          [[ "$MACOS" == "true" ]] || { echo "::error::rust-tests (macos-latest) did not report."; status=1; }
+          exit "$status"
