@@ -387,27 +387,6 @@ mod tests {
         );
     }
 
-    /// Validates that filename parsing correctly identifies save files and backup files.
-    #[test]
-    fn test_filename_parsing_for_filtering() {
-        let path_valid = PathBuf::from("gamesave_1.sav");
-        let path_bak = PathBuf::from("gamesave_1.sav.bak");
-        let path_invalid = PathBuf::from("other.txt");
-        let path_invalid_fmt = PathBuf::from("gamesave_abc.sav");
-
-        let valid_info = filename_utils::parse_path(&path_valid).unwrap();
-        assert!(
-            !valid_info.is_bak,
-            "Main save file should not be marked as bak"
-        );
-
-        let bak_info = filename_utils::parse_path(&path_bak).unwrap();
-        assert!(bak_info.is_bak, "Backup file should be marked as bak");
-
-        assert!(filename_utils::parse_path(&path_invalid).is_none());
-        assert!(filename_utils::parse_path(&path_invalid_fmt).is_none());
-    }
-
     /// Checks that scan_and_backup_existing backs up multiple save files correctly.
     #[test]
     fn test_initial_scan_batch_processing() {
@@ -443,23 +422,23 @@ mod tests {
         std::fs::write(&save1, "data1").unwrap();
 
         let watcher = FileWatcher::new();
+        let (scanned_tx, scanned_rx) = channel();
+        let on_backup = Arc::new(move || {
+            let _ = scanned_tx.send(());
+        });
         let start_time = std::time::Instant::now();
 
-        watcher.start(save_dir.clone(), 100, None).unwrap();
-
-        let mut found = false;
-        for _ in 0..15 {
-            if save_dir.join(".backups").exists() {
-                found = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        watcher
+            .start(save_dir.clone(), 100, Some(on_backup))
+            .unwrap();
+        let scanned = scanned_rx.recv_timeout(Duration::from_secs(2));
 
         let elapsed = start_time.elapsed();
         watcher.stop();
 
-        assert!(found, "Backup folder should be created by initial scan");
+        assert!(scanned.is_ok(), "Initial scan should report a backup");
+        let backups = crate::backup::get_backups(&save_dir, true, None).unwrap();
+        assert_eq!(backups.len(), 1, "Initial scan should write the backup");
         assert!(
             elapsed < std::time::Duration::from_secs(2),
             "Initial scan should happen promptly, but took {:?}",

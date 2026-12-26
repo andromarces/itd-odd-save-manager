@@ -112,7 +112,11 @@ mod tests {
 
         let loaded = load_index(dir.path());
         assert_eq!(loaded.notes.get("folder").map(String::as_str), Some("note"));
-        assert!(!dir.path().join("index.json.tmp").exists());
+        assert!(!fs::read_dir(dir.path()).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")));
     }
 
     /// Verifies a missing index loads as empty and creates no quarantine file.
