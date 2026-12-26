@@ -35,14 +35,16 @@ This document outlines how to build the ITD ODD Save Manager from source.
    _Note: `--frozen-lockfile` gives reproducible environments because it fails if `pnpm-lock.yaml` does not match `package.json`. The install also runs the `prepare` lifecycle script, which runs `vp config --no-agent` to install the Vite+ git hooks (see [Git Hooks](#git-hooks) to check the result). `pnpm-workspace.yaml` sets `virtualStoreType: global`, so `node_modules` entries link into the shared pnpm store (run `pnpm store path` to locate it)._
 
 3. **Build Application**
-   To build the release artifacts (installers and executable):
+   To build the release artifacts (installer and executable):
 
    ```bash
    pnpm run tauri build
    ```
 
-   - The installers are in `src-tauri/target/release/bundle/`.
+   - The NSIS installer is in `src-tauri/target/release/bundle/nsis/`.
    - The raw executable is at `src-tauri/target/release/ITD ODD Save Manager.exe`.
+
+   On macOS, use `pnpm run tauri build --no-bundle`, which builds the executable without an installer.
 
 ## Git Hooks
 
@@ -172,8 +174,8 @@ The `fallback` setting makes Cargo prefer crate versions that support the versio
 
 3. Update `CHANGELOG.md`. The release notes are the whole file.
 4. Merge these changes through a pull request.
-5. Create the tag `v<version>` on the merged commit and push it. The pushed tag starts the [Release workflow](.github/workflows/release.yml).
-6. The workflow creates a draft release with the installers, the portable ZIP, and `SHA256SUMS.txt`.
+5. Create the tag `v<version>` on the merged commit and push it. The pushed tag starts the [Release workflow](.github/workflows/release.yml). The workflow fails before the build if the tag is not `v<version>`, or if the three files of step 1 hold different versions or a version cannot be read.
+6. The workflow creates a draft release with the NSIS installer, the portable ZIP, and `SHA256SUMS.txt`.
 7. After the workflow succeeds, publish the draft release for that tag.
 
 ## Verifying Reproducibility
