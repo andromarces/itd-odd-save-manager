@@ -24,7 +24,7 @@ export class MasterDeleteController {
 
   /**
    * Creates a new MasterDeleteController. `onComplete` reloads the list after a delete request;
-   * `logLoaded` is false after a failed one, whose error is the only log entry.
+   * `logLoaded` is false after a failed one, so that the reload adds no entry beside the error.
    */
   constructor(elements: DialogElements, onComplete: (logLoaded: boolean) => Promise<void>) {
     this.elements = elements;

@@ -653,7 +653,8 @@ fn test_persist_failure_propagates_from_backup() {
     );
 }
 
-/// Tests that batch deletion returns an error when the index file cannot be written.
+/// Tests that batch deletion returns an error with both counts and the save error when the index
+/// file cannot be written.
 ///
 /// Uses OS-level read-only enforcement. On Unix this is ineffective when the process
 /// runs as root, so the test is skipped on that platform to avoid a false green.
@@ -693,6 +694,14 @@ fn test_persist_failure_propagates_from_batch_delete() {
         result.is_err(),
         "batch delete should return Err when index cannot be written"
     );
+    let error = result.unwrap_err();
+    let save_error = error
+        .strip_prefix(
+            "Deleted 1 backup. 0 backups could not be deleted. \
+             The backup index could not be saved: ",
+        )
+        .unwrap_or_else(|| panic!("unexpected error: {error}"));
+    assert!(!save_error.is_empty());
 }
 
 /// Creates one backup of game 1 for each offset, each with a note, and returns the folders oldest

@@ -24,8 +24,8 @@ pub fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
 
 /// Batch deletes backups based on criteria and returns the number deleted.
 ///
-/// A folder that cannot be deleted does not stop the batch. The call then returns an error that
-/// states both counts. The index is saved only when a backup was deleted.
+/// A folder that cannot be deleted does not stop the batch. The index is saved only when a backup
+/// was deleted. A failed folder or a failed index save gives an error that states both counts.
 pub fn delete_backups_batch(
     save_dir: &Path,
     target_games: &[u32],
@@ -85,8 +85,8 @@ pub fn delete_backups_batch(
         _ => Ok(()),
     };
 
-    if failed_count == 0 {
-        return saved.map(|()| deleted_count);
+    if failed_count == 0 && saved.is_ok() {
+        return Ok(deleted_count);
     }
 
     let backups = |count: usize| if count == 1 { "backup" } else { "backups" };
