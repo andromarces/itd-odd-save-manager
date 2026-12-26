@@ -9,8 +9,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Locks the backup store. An operation that changes the index or checks and then changes a
-/// backup folder holds the guard from its first read to its last write.
+/// Locks the backup store. An operation that changes the index, or checks and then changes a
+/// backup folder, holds the guard across its existence check, listing, marker check, index load,
+/// change, and save. The path validation of a Tauri command runs before the lock, so the
+/// operation checks existence again under it.
 ///
 /// The lock is not reentrant: only an outer operation takes it, never `BackupStore`,
 /// `load_index`, `save_index`, or a listing. It is the innermost lock: a holder takes no other

@@ -61,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A note edit is rejected when the backup is not in the configured save folder.
 - A backup that runs at the same time as a note edit, lock change, restore, or delete no longer overwrites that change, and a lock change no longer falls inside a delete.
 - Clearing a note no longer creates the `.backups` folder.
+- A note edit for a backup folder that no longer exists returns an error and stores nothing.
 - The batch delete dialog always opens with "Delete all except latest" and "Exclude locked backups" selected.
 
 ### Removed

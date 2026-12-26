@@ -1,4 +1,4 @@
-use super::common::LOCKED_FILE_NAME;
+use super::common::{BACKUP_DIR_NAME, LOCKED_FILE_NAME};
 use super::index::{lock_store, BackupStore};
 use std::fs;
 use std::path::Path;
@@ -23,8 +23,8 @@ pub fn set_backup_lock(backup_folder_path: &Path, locked: bool) -> Result<(), St
     Ok(())
 }
 
-/// Sets or updates a note for a specific backup. A missing or blank note clears it, which never
-/// creates the backup folder.
+/// Sets or updates a note for a specific backup. A missing or blank note clears it. A backup
+/// folder that does not exist is an error, so this never creates `.backups`.
 pub fn set_backup_note(
     save_dir: &Path,
     folder_name: &str,
@@ -33,13 +33,10 @@ pub fn set_backup_note(
     let note = note.as_deref().map(str::trim).filter(|n| !n.is_empty());
     let _store_lock = lock_store();
 
-    let mut store = match note {
-        Some(_) => BackupStore::new(save_dir)?,
-        None => match BackupStore::load_if_exists(save_dir)? {
-            Some(store) => store,
-            None => return Ok(()),
-        },
-    };
+    if !save_dir.join(BACKUP_DIR_NAME).join(folder_name).exists() {
+        return Err("Backup folder does not exist".to_string());
+    }
+    let mut store = BackupStore::new(save_dir)?;
 
     match note {
         Some(n) => {

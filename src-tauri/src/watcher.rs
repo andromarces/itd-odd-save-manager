@@ -434,6 +434,9 @@ mod tests {
                 std::fs::write(save, format!("round {round} game {game}")).unwrap();
             }
         };
+        for n in 0..NOTES {
+            std::fs::create_dir_all(save_dir.join(".backups").join(format!("folder {n}"))).unwrap();
+        }
         write_saves(0);
         assert!(perform_batch_backups(save_dir, &games, 2));
 

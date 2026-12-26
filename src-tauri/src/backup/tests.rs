@@ -998,12 +998,21 @@ fn index_modified(save_dir: &Path) -> SystemTime {
         .unwrap()
 }
 
+/// Creates an empty folder in `.backups` and returns its path.
+fn add_backup_dir(save_dir: &Path, name: &str) -> PathBuf {
+    let folder = save_dir.join(BACKUP_DIR_NAME).join(name);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
 /// Requirement: a note edit that changes nothing does not rewrite the index file.
 /// Not redundant: the other note tests change the stored note.
 #[test]
 fn test_unchanged_note_edits_do_not_rewrite_index() {
     let dir = tempdir().unwrap();
     let save_dir = dir.path();
+    add_backup_dir(save_dir, "kept");
+    add_backup_dir(save_dir, "other");
     set_backup_note(save_dir, "kept", Some("note".to_string())).unwrap();
     let aged = age_index(save_dir);
 
@@ -1028,6 +1037,7 @@ fn test_deletes_without_index_entries_do_not_rewrite_index() {
         .join("Game 1 - 01-Jan-2024 10-00-00 AM");
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("gamesave_0.sav"), "data").unwrap();
+    add_backup_dir(save_dir, "kept");
     set_backup_note(save_dir, "kept", Some("note".to_string())).unwrap();
     let aged = age_index(save_dir);
 
@@ -1052,6 +1062,7 @@ fn test_no_op_operations_create_no_index_file() {
         .join(BACKUP_DIR_NAME)
         .join("Game 1 - 01-Jan-2024 10-00-00 AM");
     fs::create_dir_all(&folder).unwrap();
+    add_backup_dir(save_dir, "other");
     let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
 
     set_backup_note(save_dir, "other", None).unwrap();
@@ -1064,14 +1075,36 @@ fn test_no_op_operations_create_no_index_file() {
     assert!(!index_path.exists(), "single delete");
 }
 
-/// Requirement: clearing a note does not create the backup folder.
-/// Not redundant: the other no-op tests start with a backup folder.
+/// Requirement: a note edit without a backup folder is an error and does not create `.backups`.
+/// Not redundant: the other note tests start with a backup folder.
 #[test]
-fn test_clearing_a_note_creates_no_backup_folder() {
+fn test_note_edit_without_backup_root_creates_nothing() {
     let dir = tempdir().unwrap();
 
-    set_backup_note(dir.path(), "folder", None).unwrap();
-    set_backup_note(dir.path(), "folder", Some(" ".to_string())).unwrap();
+    for note in [None, Some(" "), Some("note")] {
+        let result = set_backup_note(dir.path(), "folder", note.map(str::to_string));
+        assert_eq!(result, Err("Backup folder does not exist".to_string()));
+    }
 
     assert!(!dir.path().join(BACKUP_DIR_NAME).exists());
+}
+
+/// Requirement: a note edit for a deleted backup, also one deleted after the path check of the
+/// command, is an error and leaves the index file unchanged.
+/// Not redundant: the other note edit errors have no index file.
+#[test]
+fn test_note_edit_for_deleted_backup_fails() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    add_backup_dir(save_dir, "kept");
+    set_backup_note(save_dir, "kept", Some("note".to_string())).unwrap();
+    let gone = add_backup_dir(save_dir, "gone");
+    delete_backup(save_dir, &gone).unwrap();
+    let aged = age_index(save_dir);
+
+    for note in [Some("late"), None] {
+        let result = set_backup_note(save_dir, "gone", note.map(str::to_string));
+        assert_eq!(result, Err("Backup folder does not exist".to_string()));
+        assert_eq!(index_modified(save_dir), aged);
+    }
 }
