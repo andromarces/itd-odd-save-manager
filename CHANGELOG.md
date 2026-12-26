@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Watcher reliability and state consistency are improved.
 - Backup file hashing is improved.
 - Linux support is removed. The application targets Windows only.
+- The backup index and the settings file are not written again when their content is unchanged.
 - Dependencies are updated through Dependabot.
 
 ### Fixed
@@ -58,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard focus stays on the row button when the backup list is rebuilt.
 - Batch delete runs only in the save folder that the list showed when the dialog opened. It deletes nothing when another save path is configured at the start of the delete.
 - A note edit is rejected when the backup is not in the configured save folder.
+- A backup that runs at the same time as a note edit, lock change, restore, or delete no longer overwrites that change, and a lock change no longer falls inside a delete.
+- A note edit no longer creates the `.backups` folder.
+- A note edit checks that the backup folder exists. When the check does not find it, for example after a delete, the edit returns an error and stores nothing.
 - The batch delete dialog always opens with "Delete all except latest" and "Exclude locked backups" selected.
 
 ### Removed
