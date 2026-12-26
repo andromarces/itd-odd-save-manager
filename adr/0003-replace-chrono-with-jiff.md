@@ -27,5 +27,6 @@ Rejected:
 ## Links
 
 - Implementing issue: https://github.com/andromarces/itd-odd-save-manager/issues/286
+- Pull request: https://github.com/andromarces/itd-odd-save-manager/pull/305
 - Advisory: https://rustsec.org/advisories/RUSTSEC-2026-0543
 - Code: [`filename_utils.rs`](../src-tauri/src/filename_utils.rs), [`listing.rs`](../src-tauri/src/backup/listing.rs), [`Cargo.toml`](../src-tauri/Cargo.toml)

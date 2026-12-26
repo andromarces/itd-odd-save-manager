@@ -26,4 +26,5 @@ Rejected: a fallback to the AppData folder, which adds code for an installer tha
 ## Links
 
 - Implementing issue: https://github.com/andromarces/itd-odd-save-manager/issues/293
+- Pull request: https://github.com/andromarces/itd-odd-save-manager/pull/305
 - Code: [`config.rs`](../src-tauri/src/config.rs), [`tauri.conf.json`](../src-tauri/tauri.conf.json), [`release.yml`](../.github/workflows/release.yml)

@@ -29,4 +29,5 @@ Rejected:
 ## Links
 
 - Implementing issue: https://github.com/andromarces/itd-odd-save-manager/issues/283
+- Pull request: https://github.com/andromarces/itd-odd-save-manager/pull/305
 - Code: [`lib.rs`](../src-tauri/src/lib.rs), [`config.rs`](../src-tauri/src/config.rs)

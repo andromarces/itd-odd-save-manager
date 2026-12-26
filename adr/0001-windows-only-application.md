@@ -21,4 +21,5 @@ The application targets Windows only. macOS stays a development platform: the co
 ## Links
 
 - Implementing issue: https://github.com/andromarces/itd-odd-save-manager/issues/301
+- Pull request: https://github.com/andromarces/itd-odd-save-manager/pull/305
 - Code: [`window.rs`](../src-tauri/src/window.rs), [`lib.rs`](../src-tauri/src/lib.rs), [`Cargo.toml`](../src-tauri/Cargo.toml), [`save_paths.rs`](../src-tauri/src/save_paths.rs)
