@@ -1,38 +1,27 @@
+import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { renderAppShell, type AppElements } from "./dom";
+import { setupSettingsFeature } from "./settings";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
 /**
- * Builds the minimal DOM elements required by the settings feature.
+ * Renders the application shell used by the settings feature.
  */
-function createElements(): {
-  launchGameButton: HTMLButtonElement;
-  autoLaunchCheck: HTMLInputElement;
-  autoCloseCheck: HTMLInputElement;
-  maxBackupsInput: HTMLInputElement;
-} {
-  const launchGameButton = document.createElement("button");
-  const autoLaunchCheck = document.createElement("input");
-  autoLaunchCheck.type = "checkbox";
-  const autoCloseCheck = document.createElement("input");
-  autoCloseCheck.type = "checkbox";
-  const maxBackupsInput = document.createElement("input");
-  maxBackupsInput.type = "number";
-
-  return { launchGameButton, autoLaunchCheck, autoCloseCheck, maxBackupsInput };
+function createElements(): AppElements {
+  document.body.innerHTML = '<div id="app"></div>';
+  return renderAppShell();
 }
 
 describe("setupSettingsFeature max-backups normalization", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
   });
 
   it("passes a positive integer through unchanged", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const { setupSettingsFeature } = await import("./settings");
     const elements = createElements();
     elements.maxBackupsInput.value = "50";
 
@@ -45,9 +34,9 @@ describe("setupSettingsFeature max-backups normalization", () => {
   });
 
   it("falls back to 100 when the input is empty", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const { setupSettingsFeature } = await import("./settings");
     const elements = createElements();
+    // Without the template default, 100 can only come from the fallback
+    elements.maxBackupsInput.defaultValue = "";
     elements.maxBackupsInput.value = "";
 
     setupSettingsFeature(elements);
@@ -58,9 +47,7 @@ describe("setupSettingsFeature max-backups normalization", () => {
     expect(args["max_backups_per_game"]).toBe(100);
   });
 
-  it("clamps a negative value to 0", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const { setupSettingsFeature } = await import("./settings");
+  it("clamps a negative value to 0 and writes it back into the input", async () => {
     const elements = createElements();
     elements.maxBackupsInput.value = "-5";
 
@@ -70,25 +57,10 @@ describe("setupSettingsFeature max-backups normalization", () => {
     await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
     const args = vi.mocked(invoke).mock.calls[0][1] as Record<string, unknown>;
     expect(args["max_backups_per_game"]).toBe(0);
-  });
-
-  it("normalizes a negative value back into the input element", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
-    vi.mocked(invoke).mockResolvedValue(undefined);
-    const { setupSettingsFeature } = await import("./settings");
-    const elements = createElements();
-    elements.maxBackupsInput.value = "-5";
-
-    setupSettingsFeature(elements);
-    elements.maxBackupsInput.dispatchEvent(new Event("change"));
-
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
     expect(elements.maxBackupsInput.value).toBe("0");
   });
 
   it("truncates a decimal to its integer part", async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const { setupSettingsFeature } = await import("./settings");
     const elements = createElements();
     elements.maxBackupsInput.value = "3.7";
 
@@ -103,7 +75,6 @@ describe("setupSettingsFeature max-backups normalization", () => {
 
 describe("setupSettingsFeature saving", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
     vi.stubGlobal("alert", vi.fn());
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -132,10 +103,9 @@ describe("setupSettingsFeature saving", () => {
    * pending until the test settles it.
    */
   async function setupFeature() {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const { setupSettingsFeature } = await import("./settings");
     const elements = createElements();
-    document.body.append(...Object.values(elements)); // Focus needs attached elements.
+    // A field in the hidden settings panel cannot take focus.
+    elements.tabPanels.forEach((panel) => (panel.hidden = false));
     elements.maxBackupsInput.value = String(initial.max_backups_per_game);
 
     let stored: Settings = { ...initial };
@@ -306,7 +276,6 @@ describe("setupSettingsFeature saving", () => {
     "shows the backend limit when a draft is undone and left %s the settings read",
     async (when) => {
       const { elements, change, typeLimit, settle, holdRead } = await setupFeature();
-      const { invoke } = await import("@tauri-apps/api/core");
       const releaseRead = holdRead();
 
       typeLimit("10");
