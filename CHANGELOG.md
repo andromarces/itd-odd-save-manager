@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Detected save paths can be selected with the keyboard.
 - Keyboard focus shows a visible outline.
 - Text colors have a contrast of at least 4.5:1 on their backgrounds.
+- Restore replaces only the saves of the selected slot, and needs the main save in the backup. A restore that fails while it copies leaves the live saves unchanged.
 - Screen readers get a name for the save path input and the delete dialog, and announce the configuration status.
 - A backup limit in exponent notation, such as `1e3`, is saved as its full value.
 - A lock, note, delete, batch delete, or settings save that returns an error shows an alert and one log entry. After a failed settings save, the controls show the settings in use, and a limit that is being typed stays.

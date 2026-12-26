@@ -88,7 +88,8 @@ pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
 
 /// Runs `operation` up to 10 times, 50 ms apart, while it fails in a way that another open handle
 /// (virus scanner, indexer, sync client) causes. Returns the last result.
-/// Only for a step on files inside `.backups`, whose input cannot change between attempts.
+/// Only for a step whose input cannot change between attempts: a step on files inside `.backups`,
+/// or on a staged restore file.
 pub(super) fn retry_transient<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..10 {
         match operation() {
@@ -394,6 +395,40 @@ mod tests {
             let result = retry_transient(|| failure.take().map_or(Ok(()), Err));
             assert!(result.is_ok(), "{label} must be retried");
         }
+    }
+
+    /// Requirement: the Windows error of a rename over a held file counts as transient.
+    /// Not redundant: the other retry tests build their errors and do not take one from Windows.
+    #[cfg(windows)]
+    #[test]
+    fn test_retry_transient_retries_a_rename_over_a_held_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
+
+        let dir = tempdir().unwrap();
+        let (source, target) = (dir.path().join("new"), dir.path().join("live"));
+        fs::write(&source, "new").unwrap();
+        fs::write(&target, "old").unwrap();
+        let mut held = Some(
+            fs::File::options()
+                .read(true)
+                .share_mode(FILE_SHARE_READ_AND_WRITE)
+                .open(&target)
+                .unwrap(),
+        );
+        let mut attempts = 0;
+
+        retry_transient(|| {
+            attempts += 1;
+            let result = fs::rename(&source, &target);
+            drop(held.take());
+            result
+        })
+        .unwrap();
+
+        assert_eq!(attempts, 2);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
     }
 
     /// Requirement: the retry is bounded and other errors are returned at once.
