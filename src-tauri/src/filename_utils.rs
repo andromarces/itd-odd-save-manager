@@ -194,15 +194,19 @@ pub(crate) fn resolve_backup_instant(
             .filter_map(|seconds| time.checked_sub(SignedDuration::from_secs(seconds)).ok())
             .find(|earlier| names(earlier))
     };
-    // known-limit: without a time zone change, a backup made in daylight saving time, or in the
-    // repeated time at its end, can be listed late or early by about the shift (1 h, 30 min on Lord
-    // Howe Island), so the backup limit and "Delete all except latest" can take the wrong newest one.
-    // This needs a file time that no rule above accepts, such as one that a tool moved to an earlier
-    // second or more than 2 s later, or a coarse one of a name that was written with the setting off
-    // and is read with it on.
-    // A coarse time that a tool moved by about the shift can be trusted when it matches the name in
-    // the other pass of the repeated hour or, with the setting off, in the other zone.
-    // A finer time that a tool moved by whole quarter hours can be trusted and can err by more.
+    // known-limit: the backup limit and "Delete all except latest" can take the wrong newest backup.
+    // Known cases without a time zone change:
+    // - A backup made in daylight saving time, or in the repeated time at its end, whose file time
+    //   no rule above accepts, can be listed late or early by about the shift (1 h, 30 min on Lord
+    //   Howe Island). Examples: a tool moved the time to an earlier second or more than 2 s later,
+    //   or the time is coarse and the name was written with the setting off and is read with it on.
+    // - A coarse time that a tool moved by about the shift is accepted when it matches the name in
+    //   the other pass of the repeated hour or, with the setting off, in the other zone. The
+    //   rounding rule also accepts an even second that is 1 or 2 s after such a match.
+    // - A finer time that a tool moved by whole quarter hours can be trusted, and can err by more
+    //   than the shift.
+    // - A rounded time has lost its fraction, so of two backups saved in one second, a rounded
+    //   newer one can sort before an intact older one.
     modified
         .and_then(|time| Timestamp::try_from(time).ok())
         .map(|time| time.to_zoned_datetime(named.time_zone().clone()))
@@ -540,25 +544,30 @@ mod tests {
     /// Not redundant: the other repeated hour test uses file times within the named second.
     #[test]
     fn test_rounded_time_selects_the_pass_of_a_repeated_hour() {
-        for (local_time, modified, listed) in [
+        // The second pass. The name alone reads as the first.
+        assert_eq!(
+            resolve("01-30-00 AM", Some("2026-11-01T06:30:02Z")),
+            "2026-11-01T01:30:00-05:00"
+        );
+        // The first pass, with the setting off. The name alone reads as the second.
+        for (name, modified, listed) in [
             (
-                "01-30-00 AM",
-                "2026-11-01T06:30:02Z",
-                "2026-11-01T01:30:00-05:00",
-            ),
-            (
-                "01-30-01 AM",
+                "01-Nov-2026 01-30-01 AM",
                 "2026-11-01T05:30:02Z",
-                "2026-11-01T01:30:01-04:00",
+                "2026-11-01T00:30:01-05:00",
             ),
             // The file time is 01:00:00 of the second pass.
             (
-                "01-59-59 AM",
+                "01-Nov-2026 01-59-59 AM",
                 "2026-11-01T06:00:00Z",
-                "2026-11-01T01:59:59-04:00",
+                "2026-11-01T00:59:59-05:00",
             ),
         ] {
-            assert_eq!(resolve(local_time, Some(modified)), listed, "{modified}");
+            assert_eq!(
+                resolve_with_setting_off(name, modified),
+                listed,
+                "{name} {modified}"
+            );
         }
     }
 
@@ -600,18 +609,13 @@ mod tests {
         assert_eq!(backups.map(|backup| backup.filename), [newer, older]);
     }
 
-    /// Requirement: a file time shifted by an hour, also with 1 or 2 s more, in whole seconds or in
-    /// steps of 10 ms as FAT, exFAT, and ZIP DOS times store them, is not trusted.
+    /// Requirement: a file time shifted by an hour, in whole seconds or in steps of 10 ms as FAT,
+    /// exFAT, and ZIP DOS times store them, is not trusted.
     /// Not redundant: the other fallback cases are not a whole offset away from the name.
     #[test]
     fn test_coarse_time_an_hour_off_falls_back_to_name() {
         for modified in [
-            "2026-11-01T16:00:00Z",
-            "2026-11-01T16:00:01Z",
-            "2026-11-01T16:00:02Z",
             "2026-11-01T18:00:00Z",
-            "2026-11-01T18:00:01Z",
-            "2026-11-01T18:00:02Z",
             "2026-11-01T18:00:00.010Z",
             "2026-11-01T18:00:00.250Z",
         ] {
@@ -623,22 +627,91 @@ mod tests {
         }
     }
 
+    /// Lists a `Game 1` folder in US Eastern with automatic daylight saving time off, and returns
+    /// the listed time. A name written in daylight saving time reads an hour late from the name
+    /// alone, so an accepted file time shows.
+    fn resolve_with_setting_off(name: &str, modified: &str) -> String {
+        let zone = choose_folder_name_zone(Some((true, 300)), us_eastern());
+        let modified = SystemTime::try_from(modified.parse::<Timestamp>().unwrap()).unwrap();
+        let path = PathBuf::from(format!("Game 1 - {name}"));
+        listed_with(&path, zone, &us_eastern(), modified).modified
+    }
+
     /// Requirement: a coarse time counts as rounded up only when it is an even whole second at most
     /// 2 s after the named second.
-    /// Not redundant: the one hour cases are far outside these limits.
+    /// Not redundant: no other test is next to these limits.
     #[test]
     fn test_coarse_time_outside_the_rounding_limits_falls_back_to_name() {
-        // The name is 17:00:00 UTC.
-        for modified in [
-            "2026-11-01T17:00:01Z",
-            "2026-11-01T17:00:04Z",
-            "2026-11-01T16:59:58Z",
-            "2026-11-01T17:00:02.010Z",
+        // Written in daylight saving time at 17:30:00 UTC. The name alone reads as 18:30:00 UTC.
+        for (modified, listed) in [
+            // Within the limits.
+            ("2026-07-15T17:30:02Z", "2026-07-15T12:30:00-05:00"),
+            // An odd second, more than 2 s later, an earlier second, and a fraction.
+            ("2026-07-15T17:30:01Z", "2026-07-15T13:30:00-05:00"),
+            ("2026-07-15T17:30:04Z", "2026-07-15T13:30:00-05:00"),
+            ("2026-07-15T17:29:58Z", "2026-07-15T13:30:00-05:00"),
+            ("2026-07-15T17:30:02.010Z", "2026-07-15T13:30:00-05:00"),
         ] {
             assert_eq!(
-                resolve("12-00-00 PM", Some(modified)),
-                "2026-11-01T12:00:00-05:00",
+                resolve_with_setting_off("15-Jul-2026 01-30-00 PM", modified),
+                listed,
                 "{modified}"
+            );
+        }
+    }
+
+    /// Requirement: a coarse time one hour off, also with 1 or 2 s more, is not taken for a rounded
+    /// time.
+    /// Not redundant: in the other hour test, a match a whole hour away gives the same time as the
+    /// name alone.
+    #[test]
+    fn test_rounded_time_an_hour_off_falls_back_to_name() {
+        // Early, with the setting off. The name alone reads as 18:30 UTC.
+        for (name, modified, listed) in [
+            (
+                "15-Jul-2026 01-30-00 PM",
+                "2026-07-15T16:30:00Z",
+                "2026-07-15T13:30:00-05:00",
+            ),
+            (
+                "15-Jul-2026 01-30-00 PM",
+                "2026-07-15T16:30:02Z",
+                "2026-07-15T13:30:00-05:00",
+            ),
+            (
+                "15-Jul-2026 01-30-01 PM",
+                "2026-07-15T16:30:02Z",
+                "2026-07-15T13:30:01-05:00",
+            ),
+        ] {
+            assert_eq!(
+                resolve_with_setting_off(name, modified),
+                listed,
+                "{name} {modified}"
+            );
+        }
+        // Late, an hour after the second pass of a repeated hour. The name alone reads as the first.
+        for (local_time, modified, listed) in [
+            (
+                "01-30-00 AM",
+                "2026-11-01T07:30:00Z",
+                "2026-11-01T01:30:00-04:00",
+            ),
+            (
+                "01-30-00 AM",
+                "2026-11-01T07:30:02Z",
+                "2026-11-01T01:30:00-04:00",
+            ),
+            (
+                "01-30-01 AM",
+                "2026-11-01T07:30:02Z",
+                "2026-11-01T01:30:01-04:00",
+            ),
+        ] {
+            assert_eq!(
+                resolve(local_time, Some(modified)),
+                listed,
+                "{local_time} {modified}"
             );
         }
     }
