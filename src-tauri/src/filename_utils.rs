@@ -689,7 +689,7 @@ mod tests {
         sort_newest_first(&mut backups);
 
         // A limit of 2 keeps one old backup, to make room for the next one.
-        enforce_backup_limit(0, 2, &backups, &mut BackupIndex::default()).unwrap();
+        enforce_backup_limit(0, 2, &backups, &mut BackupIndex::default());
 
         assert!(!folders[0].exists(), "the older folder is deleted");
         assert!(folders[1].exists(), "the newer folder survives");

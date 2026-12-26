@@ -1,5 +1,7 @@
-use crate::backup::cleanup::{delete_backup, delete_backups_batch};
+use crate::backup::cleanup::{delete_backup, delete_backups_batch, enforce_backup_limit};
 use crate::backup::common::{BACKUP_DIR_NAME, INDEX_FILE_NAME};
+#[cfg(windows)]
+use crate::backup::create::remove_stale_staging_dirs;
 use crate::backup::create::{perform_backup_for_game, perform_backup_for_game_internal};
 use crate::backup::data::{BackupInfo, build_save_paths};
 use crate::backup::hashing::calculate_hash;
@@ -1314,4 +1316,140 @@ fn test_restore_and_deletion_log_the_backup_once() {
     let (result, entries) = crate::test_log::capture(|| delete_backup(save_dir, &backup));
     result.unwrap();
     assert_eq!(info_entries_naming(&entries, &name, "private note"), 1);
+}
+
+/// Requirement: a single delete that fails leaves every file, the listing, and the note.
+/// Not redundant: the batch tests with a held file do not check the files of the failed folder.
+#[cfg(windows)]
+#[test]
+fn test_failed_delete_keeps_the_whole_backup() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folder = noted_backups(save_dir, 0..1).remove(0);
+    set_backup_lock(&folder, true).unwrap();
+    let files =
+        || ["gamesave_1.sav", ".hash", ".locked"].map(|name| fs::read(folder.join(name)).ok());
+    let before = files();
+    assert!(before.iter().all(Option::is_some));
+    let aged = age_index(save_dir);
+    // The save sorts after `.hash` and `.locked`, so a delete file by file removes both first.
+    let held = hold_backup(&folder);
+
+    let result = delete_backup(save_dir, &folder);
+    drop(held);
+
+    assert!(result.is_err());
+    assert_eq!(files(), before);
+    assert_eq!(backup_root_entries(save_dir), [folder_name(&folder)]);
+    let listed = get_backups(save_dir, false, None).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].note.as_deref(), Some("note 0"));
+    assert_eq!(index_modified(save_dir), aged);
+}
+
+/// Requirement: the limit deletes the other old backups when one cannot be deleted, logs that one,
+/// and keeps only its index entries.
+/// Not redundant: the other limit tests delete every candidate.
+#[test]
+fn test_backup_limit_continues_after_a_failed_folder() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folders = noted_backups(save_dir, 0..3);
+    let listed = get_backups(save_dir, true, None).unwrap();
+    // A file at the listed path fails on every platform. The newest backup is deleted first.
+    fs::remove_dir_all(&folders[2]).unwrap();
+    fs::write(&folders[2], "not a folder").unwrap();
+    let mut index = BackupStore::new(save_dir).unwrap().index;
+
+    let (_, entries) = crate::test_log::capture(|| enforce_backup_limit(1, 1, &listed, &mut index));
+
+    assert!(!folders[0].exists() && !folders[1].exists());
+    assert!(folders[2].exists());
+    let failed = folder_name(&folders[2]);
+    assert_eq!(index.notes.keys().collect::<Vec<_>>(), [&failed]);
+    assert_eq!(index.games[&1].last_backup_path, failed);
+    assert!(
+        entries
+            .iter()
+            .any(|(level, message)| *level == log::Level::Error && message.contains(&failed))
+    );
+}
+
+/// Maps a copy of a system DLL from `folder` as an image. No handle stays open, so `folder` can be
+/// renamed, but the file cannot be deleted until the returned module is freed.
+#[cfg(windows)]
+fn map_undeletable_file(folder: &Path) -> MappedImage {
+    use std::os::windows::ffi::OsStrExt;
+
+    const LOAD_LIBRARY_AS_IMAGE_RESOURCE: u32 = 0x20;
+    let system_root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    // `!` sorts before the backup files, so a delete fails before it removes one of them.
+    let copy = folder.join("!mapped.dll");
+    fs::copy(system_root.join("System32").join("version.dll"), &copy).unwrap();
+    let wide: Vec<u16> = copy.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is nul-terminated, and the image is mapped as data, so no code of it runs.
+    let module = unsafe {
+        LoadLibraryExW(
+            wide.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        )
+    };
+    assert!(!module.is_null(), "{}", std::io::Error::last_os_error());
+    MappedImage(module)
+}
+
+#[cfg(windows)]
+struct MappedImage(*mut std::ffi::c_void);
+
+#[cfg(windows)]
+impl Drop for MappedImage {
+    fn drop(&mut self) {
+        // SAFETY: the module comes from `LoadLibraryExW` and is freed once.
+        unsafe { FreeLibrary(self.0) };
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryExW(
+        name: *const u16,
+        file: *mut std::ffi::c_void,
+        flags: u32,
+    ) -> *mut std::ffi::c_void;
+    fn FreeLibrary(module: *mut std::ffi::c_void) -> i32;
+}
+
+/// Requirement: a delete that stops after the rename reports success and prunes the index, and its
+/// leftover is not listed and is removed at a later app start.
+/// Not redundant: the other leftover tests make their folders by hand and do not delete a backup.
+#[cfg(windows)]
+#[test]
+fn test_delete_interrupted_after_rename_leaves_a_removable_leftover() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folder = noted_backups(save_dir, 0..1).remove(0);
+    let mapped = map_undeletable_file(&folder);
+
+    let (result, entries) = crate::test_log::capture(|| delete_backup(save_dir, &folder));
+
+    assert_eq!(result, Ok(()));
+    let levels: Vec<_> = entries.iter().map(|(level, _)| *level).collect();
+    assert!(levels.contains(&log::Level::Warn) && !levels.contains(&log::Level::Error));
+    let index = BackupStore::new(save_dir).unwrap().index;
+    assert!(index.notes.is_empty() && index.games.is_empty());
+    assert!(get_backups(save_dir, false, None).unwrap().is_empty());
+    let leftover = backup_root_entries(save_dir).remove(0);
+    let own_prefix = format!(".staging-{}-", std::process::id());
+    let counter = leftover.strip_prefix(&own_prefix).unwrap();
+    drop(mapped);
+
+    // A later app start runs under another process id.
+    let backup_root = save_dir.join(BACKUP_DIR_NAME);
+    let later = format!(".staging-{}-{counter}", std::process::id() + 1);
+    fs::rename(backup_root.join(&leftover), backup_root.join(later)).unwrap();
+    remove_stale_staging_dirs(&backup_root);
+
+    assert!(backup_root_entries(save_dir).is_empty());
 }

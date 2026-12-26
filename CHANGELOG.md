@@ -75,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Log tab opens at the newest entry.
 - A failure to watch for backup updates is written to the activity log.
 - An error in the configuration status keeps the normal status layout and changes only its color.
+- A backup delete that fails leaves the backup whole. A deleted backup whose files cannot all be removed leaves the list, and a later app start tries to remove the rest.
+- The backup limit continues with the other old backups when one of them cannot be deleted.
 
 ### Removed
 
