@@ -51,18 +51,11 @@ fn bootstrap_config(config_path: &Path) -> AppConfig {
     config
 }
 
-/// Makes `jiff` use the zone of Windows and its bundled zone rules, whatever the environment says.
-/// A process that the app starts after this call inherits the changed variables.
+/// Keeps folder names on the Windows clock: `jiff` reads `TZ` before the zone of Windows. A process
+/// that the app starts after this call does not inherit `TZ`.
 #[cfg(windows)]
-fn ignore_time_zone_variables() {
-    // `TZ` names a zone, and `TZDIR` a folder of zone rules.
+fn ignore_tz_variable() {
     std::env::remove_var("TZ");
-    std::env::remove_var("TZDIR");
-    // `jiff` also reads Android zone files below these folders, or below `\system` and
-    // `\data\misc` when they are not set. No Windows path can hold `?`.
-    for name in ["ANDROID_ROOT", "ANDROID_DATA"] {
-        std::env::set_var(name, "?");
-    }
 }
 
 /// Runs the Tauri application entry point.
@@ -74,7 +67,7 @@ pub fn run() {
 
     // Before a thread starts and before the first use of `jiff`.
     #[cfg(windows)]
-    ignore_time_zone_variables();
+    ignore_tz_variable();
 
     let config_path = config::get_config_path();
     let initial_config = bootstrap_config(&config_path);
@@ -168,7 +161,7 @@ mod tests {
     use super::*;
     use save_paths::tests::with_userprofile;
 
-    /// Requirement: on Windows, `TZ` does not change the zone that folder names are read in.
+    /// Requirement: on Windows, `TZ` does not change the zone of folder names.
     /// Not redundant: no other test starts with a `TZ` value that differs from the Windows zone.
     ///
     /// A new process is necessary: the environment is global state, and `jiff` caches the zone.
@@ -178,7 +171,7 @@ mod tests {
         const NAME: &str = "Game 1 - 15-Jan-2026 12-00-00 PM";
 
         if let Ok(expected) = std::env::var(CHILD) {
-            ignore_time_zone_variables();
+            ignore_tz_variable();
             let parsed = filename_utils::parse_backup_folder_name(NAME).unwrap();
             assert_eq!(parsed.timestamp.timestamp().to_string(), expected);
             return;

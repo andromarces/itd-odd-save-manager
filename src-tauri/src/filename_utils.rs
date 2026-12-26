@@ -117,10 +117,14 @@ pub fn format_backup_folder_name(game_number: u32, timestamp: &ZonedDateTime) ->
 /// Resolves the instant of a backup.
 ///
 /// Returns `modified` (the modified time of the copied main save), with its fraction of a second,
-/// when it formats to `base_name`, the folder name without its suffix. The name has a resolution of
-/// one second, and so has the comparison. Otherwise returns `named`, the instant read from the name,
-/// because an archive or sync tool can change a file time. Only the file time tells the two passes
-/// of the hour that repeats when daylight saving time ends apart.
+/// when one of these is true:
+/// - It formats to `base_name`, the folder name without its suffix. The name has a resolution of
+///   one second, and so has the comparison.
+/// - It shows that the name was written under another offset; see `is_named_at_another_offset`.
+///
+/// Otherwise returns `named`, the instant read from the name, because an archive or sync tool can
+/// change a file time. Only the file time tells the two passes of the hour that repeats when
+/// daylight saving time ends apart.
 pub(crate) fn resolve_backup_instant(
     game_number: u32,
     base_name: &str,
@@ -130,8 +134,30 @@ pub(crate) fn resolve_backup_instant(
     modified
         .and_then(|time| Timestamp::try_from(time).ok())
         .map(|time| time.to_zoned_datetime(named.time_zone().clone()))
-        .filter(|time| format_backup_folder_name(game_number, time) == base_name)
+        .filter(|time| {
+            format_backup_folder_name(game_number, time) == base_name
+                || is_named_at_another_offset(base_name, time.timestamp())
+        })
         .unwrap_or(named)
+}
+
+/// Returns true when `modified` is an original file time and the local time of `base_name` is that
+/// instant at some zone offset: `modified` has a fraction of a second, and the name, read as UTC,
+/// is from -12 to +14 hours after its whole seconds, in whole multiples of 15 minutes. An archive or
+/// FAT copy stores whole seconds and can shift a file time by an hour, so such a time never counts.
+/// In the zone data after January 1972, the one other offset is -10:40 (`Pacific/Kiritimati` up to
+/// 1979), which counts too.
+fn is_named_at_another_offset(base_name: &str, modified: Timestamp) -> bool {
+    let Some((_, local)) = split_backup_name(base_name) else {
+        return false;
+    };
+    let Ok(local_as_utc) = TimeZone::UTC.to_timestamp(local) else {
+        return false;
+    };
+    let offset = local_as_utc.as_second() - modified.as_second();
+    modified.subsec_nanosecond() != 0
+        && (offset % (15 * 60) == 0 || offset == -(10 * 3600 + 40 * 60))
+        && (-12 * 3600..=14 * 3600).contains(&offset)
 }
 
 /// Formats an instant as RFC 3339 with a numeric offset and no time zone annotation, which
@@ -440,6 +466,78 @@ mod tests {
         assert_eq!(resolve("01-30-00 AM", None), "2026-11-01T01:30:00-04:00");
     }
 
+    /// Requirement: intact file times order backups whose names were written under other zone
+    /// rules than the ones in use.
+    /// Not redundant: in the other order tests the names and the reader share their rules.
+    #[test]
+    fn test_names_from_another_offset_sort_by_file_time() {
+        // Written at UTC+12, then at UTC an hour later, and both read at UTC.
+        let older = "Game 1 - 15-Jan-2026 12-00-00 PM";
+        let newer = "Game 1 - 15-Jan-2026 01-00-00 AM";
+        let mut backups = [
+            (older, "2026-01-15T00:00:00.250Z"),
+            (newer, "2026-01-15T01:00:00.750Z"),
+        ]
+        .map(|(name, modified)| {
+            let modified = modified.parse::<Timestamp>().unwrap();
+            listed_with(
+                Path::new(name),
+                TimeZone::UTC,
+                SystemTime::try_from(modified).unwrap(),
+            )
+        });
+
+        sort_newest_first(&mut backups);
+
+        assert_eq!(backups.map(|backup| backup.filename), [newer, older]);
+    }
+
+    /// Requirement: a file time that an archive or FAT copy shifted by an hour, in whole seconds,
+    /// is not trusted.
+    /// Not redundant: the other fallback cases are not a whole offset away from the name.
+    #[test]
+    fn test_whole_second_time_an_hour_off_falls_back_to_name() {
+        assert_eq!(
+            resolve("12-00-00 PM", Some("2026-11-01T18:00:00Z")),
+            "2026-11-01T12:00:00-05:00"
+        );
+    }
+
+    /// Requirement: a file time with a fraction is trusted only when the name is a whole multiple
+    /// of 15 minutes from -12 to +14 hours away from it in UTC.
+    /// Not redundant: the other tests do not reach the limits of this rule.
+    #[test]
+    fn test_offset_between_name_and_file_time_is_limited() {
+        let read = |modified| resolve("12-00-00 PM", Some(modified));
+        // +14 and -12 hours are the ends of the range.
+        assert_eq!(
+            read("2026-10-31T22:00:00.500Z"),
+            "2026-10-31T18:00:00.500-04:00"
+        );
+        assert_eq!(
+            read("2026-11-02T00:00:00.500Z"),
+            "2026-11-01T19:00:00.500-05:00"
+        );
+        // +14:15, -12:15, and a difference of 5 hours and 5 minutes.
+        for modified in [
+            "2026-10-31T21:45:00.500Z",
+            "2026-11-02T00:15:00.500Z",
+            "2026-11-01T17:05:00.500Z",
+        ] {
+            assert_eq!(read(modified), "2026-11-01T12:00:00-05:00", "{modified}");
+        }
+    }
+
+    /// Requirement: the offset -10:40 of `Pacific/Kiritimati` up to 1979 counts as a zone offset.
+    /// Not redundant: it is no multiple of 15 minutes.
+    #[test]
+    fn test_offset_of_kiritimati_before_1979_is_accepted() {
+        assert_eq!(
+            resolve("12-00-00 PM", Some("2026-11-01T22:40:00.500Z")),
+            "2026-11-01T17:40:00.500-05:00"
+        );
+    }
+
     /// Requirement: a file time out of the range of `jiff` falls back to the name without a panic.
     /// Not redundant: the other fallback cases use a file time that `jiff` can represent.
     #[test]
@@ -498,12 +596,18 @@ mod tests {
 
     /// Lists a folder as the listing does, in `zone`, with a file time that does not match its name.
     fn listed(path: &Path, zone: TimeZone) -> BackupInfo {
+        // No fraction of a second, so it is not taken for an original file time.
+        let unmatched = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        listed_with(path, zone, unmatched)
+    }
+
+    /// Lists a folder as the listing does, in `zone`, with the given file time.
+    fn listed_with(path: &Path, zone: TimeZone, modified: SystemTime) -> BackupInfo {
         let name = path.file_name().unwrap().to_str().unwrap();
         let info = parse_backup_folder_name_in(name, zone).unwrap();
         let (base, _) = split_backup_suffix(name).unwrap();
-        let unmatched = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         let instant =
-            resolve_backup_instant(info.game_number, base, info.timestamp, Some(unmatched));
+            resolve_backup_instant(info.game_number, base, info.timestamp, Some(modified));
         BackupInfo {
             path: path.to_string_lossy().to_string(),
             filename: name.to_string(),
