@@ -16,7 +16,7 @@ use config::{AppConfig, ConfigState};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use tauri::{async_runtime, Manager};
+use tauri::{async_runtime, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 use watcher::FileWatcher;
 use window::show_main_window;
@@ -56,7 +56,7 @@ fn bootstrap_config(config_path: &Path) -> AppConfig {
 pub fn run() {
     let config_path = config::get_config_path();
     let initial_config = bootstrap_config(&config_path);
-    let watcher = FileWatcher::new();
+    let watcher = FileWatcher::new(initial_config.max_backups_per_game);
 
     // Check for wrapper mode (Steam Launch Options: "Manager.exe" %command%)
     let launched_via_wrapper = wrapper_launch::maybe_launch_from_wrapper_args();
@@ -79,6 +79,14 @@ pub fn run() {
                         .build(),
                 )?;
             }
+
+            // Set before the frontend can start the watcher.
+            let app_handle = app.handle().clone();
+            app.state::<FileWatcher>().set_on_backup(move || {
+                if let Err(e) = app_handle.emit("backups-updated", ()) {
+                    log::error!("Failed to emit backups-updated event: {}", e);
+                }
+            });
 
             // Tray setup
             tray::create_tray(app.handle())?;
