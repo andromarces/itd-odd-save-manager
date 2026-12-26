@@ -19,5 +19,5 @@ pub use notes::{set_backup_lock, set_backup_note};
 pub use restore::restore_backup;
 
 // Internal exports needed for other modules
-pub(crate) use create::perform_backup_for_game_internal;
+pub(crate) use create::{perform_backup_for_game_internal, remove_stale_staging_dirs};
 pub(crate) use index::{ensure_backup_root, load_index, save_index};
