@@ -42,7 +42,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A backup limit in exponent notation, such as `1e3`, is saved as its full value.
 - A lock, note, delete, batch delete, or settings save that returns an error shows an alert and one log entry. After a failed settings save, the controls show the settings in use, and a limit that is being typed stays.
 - Backup rows show the current list after a lock, note, or delete, and repeated clicks on a backup send one request. A list that was requested before a batch delete is not shown after it.
-- Batch Delete does not offer a game whose backups a batch delete removed, also when the list cannot be reloaded.
 - The backup list updates while the path field is empty.
 - Keyboard focus stays on the row button when the backup list is rebuilt.
 

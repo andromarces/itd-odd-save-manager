@@ -46,10 +46,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   let capturedButtonText: string | null = null;
   let buttonShouldBeEnabled = !elements.refreshBackupsButton.disabled;
 
-  const masterDelete = new MasterDeleteController(elements, (isDeleted) => {
-    forgetBackups(isDeleted);
-    return loadBackups(true);
-  });
+  const masterDelete = new MasterDeleteController(elements, () => loadBackups(true));
 
   const unlistenPromise = listen("backups-updated", () => {
     void loadBackups();
@@ -214,15 +211,6 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   }
 
   /**
-   * Removes deleted backups from the cached list, which a failed reload keeps.
-   * The table rows are left to the reload.
-   */
-  function forgetBackups(isDeleted: (backup: BackupInfo) => boolean): void {
-    currentBackups = currentBackups.filter((backup) => !isDeleted(backup));
-    currentBackupsMap = new Map(currentBackups.map((backup) => [backup.path, backup]));
-  }
-
-  /**
    * Toggles the lock status of a backup.
    */
   async function toggleBackupLock(backup: BackupInfo): Promise<void> {
@@ -284,7 +272,9 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     );
 
     if (success !== undefined) {
-      forgetBackups((cached) => cached.path === backup.path);
+      // A failed reload keeps the cached list, which Batch Delete reads.
+      currentBackups = currentBackups.filter((cached) => cached.path !== backup.path);
+      currentBackupsMap.delete(backup.path);
       reloadAfterChange(backup.path);
     }
   }
