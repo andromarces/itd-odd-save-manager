@@ -12,7 +12,6 @@ import { MasterDeleteController } from "./backups/dialog";
 
 type BackupsElements = Pick<
   AppElements,
-  | "manualInput"
   | "refreshBackupsButton"
   | "backupsTable"
   | "backupsList"
@@ -38,32 +37,30 @@ export interface BackupsFeature {
 export function createBackupsFeature(elements: BackupsElements): BackupsFeature {
   let currentList: BackupList = { save_path: null, backups: [] };
   let currentBackupsMap = new Map<string, BackupInfo>();
-  let rowMap = new Map<string, HTMLTableRowElement>();
+  const busyPaths = new Set<string>(); // An action runs.
+  const awaitingReload = new Set<string>(); // Changed, and the table is older than the change.
   let loadInFlight: Promise<void> | null = null;
   let loadGeneration = 0;
   let pendingRefresh = false;
-  let activeLoadCount = 0;
-  let capturedButtonText: string | null = null;
+  let idleButtonText: string | null = null; // Set while the refresh button shows busy.
   let buttonShouldBeEnabled = !elements.refreshBackupsButton.disabled;
 
-  const masterDelete = new MasterDeleteController(elements, () => loadBackups());
+  const masterDelete = new MasterDeleteController(elements, () => loadBackups(true));
 
   const unlistenPromise = listen("backups-updated", () => {
     void loadBackups();
   });
 
   /**
-   * Returns the table row for a backup by its path, or undefined if not rendered.
-   */
-  function findRowByBackupId(id: string): HTMLTableRowElement | undefined {
-    return rowMap.get(id);
-  }
-
-  /**
-   * Renders the list of backups into the table body.
+   * Renders the list of backups into the table body. Focus on a row button moves
+   * to the button of the same action and backup, without scrolling.
    */
   function renderBackups(backups: BackupInfo[]): void {
-    rowMap = new Map();
+    const active = document.activeElement;
+    const focused =
+      active instanceof HTMLButtonElement && elements.backupsList.contains(active)
+        ? active.dataset
+        : null;
 
     if (backups.length === 0) {
       elements.backupsList.innerHTML =
@@ -73,42 +70,45 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
 
     const fragment = document.createDocumentFragment();
     backups.forEach((backup) => {
-      const row = createBackupRow(backup);
-      rowMap.set(backup.path, row);
-      fragment.appendChild(row);
+      fragment.appendChild(createBackupRow(backup));
       if (backup.note) {
         fragment.appendChild(createNoteRow(backup.note));
       }
     });
 
     elements.backupsList.replaceChildren(fragment);
+
+    if (focused) {
+      // Dataset comparison, because a Windows path in a selector needs escaping.
+      Array.from(elements.backupsList.querySelectorAll("button"))
+        .find(
+          (button) =>
+            button.dataset.backupId === focused.backupId &&
+            button.dataset.action === focused.action,
+        )
+        ?.focus({ preventScroll: true });
+    }
   }
 
   /**
-   * Disables the refresh button when the first concurrent load begins.
-   * Captures the pre-load text only once so overlapping loads share it.
-   * The disabled state is not snapshotted here; releaseRefreshButton uses
-   * buttonShouldBeEnabled, which setRefreshAvailability keeps current throughout.
+   * Shows the refresh button as busy. The idle text is captured only on the
+   * change from idle, so a load that replaces another one keeps it.
    */
-  function acquireRefreshButton(): void {
-    if (activeLoadCount === 0) {
-      capturedButtonText = elements.refreshBackupsButton.textContent;
-      elements.refreshBackupsButton.disabled = true;
-      elements.refreshBackupsButton.textContent = "Refreshing...";
-    }
-    activeLoadCount++;
+  function showRefreshBusy(): void {
+    if (idleButtonText !== null) return;
+    idleButtonText = elements.refreshBackupsButton.textContent;
+    elements.refreshBackupsButton.disabled = true;
+    elements.refreshBackupsButton.textContent = "Refreshing...";
   }
 
   /**
-   * Re-enables the refresh button only after all concurrent loads have finished,
-   * applying the current buttonShouldBeEnabled value rather than a pre-load snapshot.
+   * Restores the refresh button with the current availability, which
+   * setRefreshAvailability can change during a load.
    */
-  function releaseRefreshButton(): void {
-    activeLoadCount = Math.max(0, activeLoadCount - 1);
-    if (activeLoadCount === 0) {
-      elements.refreshBackupsButton.disabled = !buttonShouldBeEnabled;
-      elements.refreshBackupsButton.textContent = capturedButtonText;
-    }
+  function showRefreshIdle(): void {
+    elements.refreshBackupsButton.disabled = !buttonShouldBeEnabled;
+    elements.refreshBackupsButton.textContent = idleButtonText;
+    idleButtonText = null;
   }
 
   /**
@@ -121,16 +121,11 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
    * fetch is scheduled once the current load completes.
    *
    * The closed-over promise reference in .finally() ensures only the currently
-   * active load clears shared state, preventing an abandoned request's cleanup
-   * from clobbering a newer in-flight promise.
-   *
-   * The follow-up loadBackups() call in .finally() runs before releaseRefreshButton()
-   * so its acquireRefreshButton() increments the count before the release decrements
-   * it, keeping the button in the busy state for the full duration.
+   * active load changes shared state, so an abandoned request's cleanup changes
+   * nothing. The refresh button is busy while a load is current, a queued
+   * follow-up included.
    */
   function loadBackups(force = false): Promise<void> {
-    if (!elements.manualInput.value) return Promise.resolve();
-
     if (force) {
       loadGeneration++; // Invalidate any in-flight result
       loadInFlight = null; // Abandon deduplication so a fresh request starts
@@ -143,7 +138,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     }
 
     const generation = ++loadGeneration;
-    acquireRefreshButton();
+    showRefreshBusy();
 
     const promise: Promise<void> = (async () => {
       const list = await invokeAction<BackupList>(
@@ -153,29 +148,32 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         {
           onError: () => {
             if (generation !== loadGeneration) return;
-            rowMap = new Map();
             elements.backupsList.innerHTML =
               '<tr><td colspan="3" class="error">Failed to load backups</td></tr>';
           },
         },
       );
 
-      if (list && generation === loadGeneration) {
+      if (generation !== loadGeneration) return;
+
+      if (list) {
         const { backups } = list;
         currentList = list;
         currentBackupsMap = new Map(backups.map((b) => [b.path, b]));
         renderBackups(backups);
         logActivity(`Loaded ${backups.length} backups.`);
       }
+      // After the render, so that no click on a stale row passes.
+      awaitingReload.clear();
     })().finally(() => {
-      if (loadInFlight === promise) {
-        loadInFlight = null;
-        if (pendingRefresh) {
-          pendingRefresh = false;
-          void loadBackups(); // acquireRefreshButton() runs before releaseRefreshButton() below
-        }
+      if (loadInFlight !== promise) return;
+      loadInFlight = null;
+      if (pendingRefresh) {
+        pendingRefresh = false;
+        void loadBackups(); // The button stays busy for the follow-up.
+      } else {
+        showRefreshIdle();
       }
-      releaseRefreshButton();
     });
 
     loadInFlight = promise;
@@ -184,14 +182,23 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
 
   /**
    * Updates whether the refresh button is enabled for a valid save path.
-   * Defers the DOM update when a load is active so the busy state is not
-   * overridden; the value is applied by releaseRefreshButton on completion.
+   * Defers the DOM update when a load is current so the busy state is not
+   * overridden; the value is applied when the current load settles.
    */
   function setRefreshAvailability(isEnabled: boolean): void {
     buttonShouldBeEnabled = isEnabled;
-    if (activeLoadCount === 0) {
+    if (!loadInFlight) {
       elements.refreshBackupsButton.disabled = !isEnabled;
     }
+  }
+
+  /**
+   * Reloads after a change to a backup. The backup stays ignored until a load
+   * that started after the change succeeds or fails.
+   */
+  function reloadAfterChange(path: string): void {
+    awaitingReload.add(path);
+    void loadBackups(true);
   }
 
   /**
@@ -205,26 +212,10 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         locked: !backup.locked,
       },
       "toggle backup lock",
-      {
-        onError: () => logActivity(`Failed to toggle lock for ${backup.filename}`),
-      },
+      { alertOnError: true },
     );
 
-    if (success !== undefined) {
-      // Update local state
-      backup.locked = !backup.locked;
-
-      const row = findRowByBackupId(backup.path);
-
-      if (row) {
-        const newRow = createBackupRow(backup);
-        rowMap.set(backup.path, newRow);
-        elements.backupsList.replaceChild(newRow, row);
-      } else {
-        // Fallback if row not found (shouldn't happen usually)
-        renderBackups(currentList.backups);
-      }
-    }
+    if (success !== undefined) reloadAfterChange(backup.path);
   }
 
   /**
@@ -242,37 +233,10 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         note: newNote.trim() || null,
       },
       "set backup note",
-      {
-        onError: () => logActivity(`Failed to set note for ${backup.filename}`),
-      },
+      { alertOnError: true },
     );
 
-    if (success !== undefined) {
-      backup.note = newNote.trim() || null;
-      const row = findRowByBackupId(backup.path);
-
-      if (row) {
-        const newRow = createBackupRow(backup);
-        rowMap.set(backup.path, newRow);
-        elements.backupsList.replaceChild(newRow, row);
-
-        const nextSibling = newRow.nextElementSibling;
-        const hasNoteRow = nextSibling?.classList.contains("note-row");
-
-        if (backup.note) {
-          const newNoteRow = createNoteRow(backup.note);
-          if (hasNoteRow && nextSibling) {
-            elements.backupsList.replaceChild(newNoteRow, nextSibling);
-          } else {
-            newRow.insertAdjacentElement("afterend", newNoteRow);
-          }
-        } else if (hasNoteRow && nextSibling) {
-          elements.backupsList.removeChild(nextSibling);
-        }
-      } else {
-        renderBackups(currentList.backups);
-      }
-    }
+    if (success !== undefined) reloadAfterChange(backup.path);
   }
 
   /**
@@ -294,21 +258,15 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
       "delete backup",
       {
         successLog: `Deleted backup: ${backup.filename}`,
-        onError: () => logActivity(`Failed to delete ${backup.filename}`),
+        alertOnError: true,
       },
     );
 
     if (success !== undefined) {
-      // Find index by path, not object identity, to handle potential list refreshes
-      // Assumption: backup.path is unique and stable (canonicalized by backend)
-      // A missing entry means a concurrent refresh already replaced the list
-      // (and re-rendered the table) without the deleted backup, so nothing is left to do.
-      const index = currentList.backups.findIndex((b) => b.path === backup.path);
-      if (index > -1) {
-        currentList.backups.splice(index, 1);
-        currentBackupsMap.delete(backup.path);
-        renderBackups(currentList.backups);
-      }
+      // A failed reload keeps the cached list, which Batch Delete reads.
+      currentList.backups = currentList.backups.filter((cached) => cached.path !== backup.path);
+      currentBackupsMap.delete(backup.path);
+      reloadAfterChange(backup.path);
     }
   }
 
@@ -334,31 +292,27 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     );
   }
 
+  const rowActions = new Map([
+    ["restore", restoreBackup],
+    ["lock", toggleBackupLock],
+    ["note", editBackupNote],
+    ["delete", deleteBackup],
+  ]);
+
   /**
-   * Handles delegated clicks on the backups table.
+   * Handles delegated clicks on the backups table. A backup whose action still
+   * runs ignores clicks. Buttons stay enabled, because a disabled button loses focus.
    */
   function handleBackupsTableClick(event: Event): void {
-    const target = event.target as HTMLElement;
-    const button = target.closest("button");
+    const button = (event.target as HTMLElement).closest("button");
+    const id = button?.dataset.backupId;
+    const backup = id ? currentBackupsMap.get(id) : undefined;
+    const action = rowActions.get(button?.dataset.action ?? "");
+    if (!backup || !action) return;
+    if (busyPaths.has(backup.path) || awaitingReload.has(backup.path)) return;
 
-    if (button && button.dataset.backupId) {
-      const id = button.dataset.backupId;
-      const backup = currentBackupsMap.get(id);
-
-      if (backup) {
-        const action = button.dataset.action;
-        if (action === "restore") {
-          void restoreBackup(backup);
-        } else if (action === "lock") {
-          void toggleBackupLock(backup);
-        } else if (action === "note") {
-          void editBackupNote(backup);
-        } else if (action === "delete") {
-          void deleteBackup(backup);
-        }
-      }
-      return;
-    }
+    busyPaths.add(backup.path);
+    void action(backup).finally(() => busyPaths.delete(backup.path));
   }
 
   const onMasterDeleteClick = () => masterDelete.open(currentList);
