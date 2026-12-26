@@ -17,6 +17,7 @@ mod window;
 mod wrapper_launch;
 
 use config::{AppConfig, ConfigState};
+#[cfg(target_os = "windows")]
 use startup_log::startup_log;
 use std::path::Path;
 use std::sync::Arc;
