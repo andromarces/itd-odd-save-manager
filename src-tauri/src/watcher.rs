@@ -1,8 +1,8 @@
 // ITD ODD Save Manager by andromarces
 
 use crate::backup::{
-    ensure_backup_root, load_index, perform_backup_for_game_internal, remove_stale_staging_dirs,
-    save_index,
+    ensure_backup_root, load_index, lock_store, perform_backup_for_game_internal,
+    remove_stale_staging_dirs, save_index,
 };
 use crate::filename_utils;
 use log::{error, info, warn};
@@ -22,8 +22,10 @@ type BackupCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
 /// Watches for file system changes in the save directory.
 pub struct FileWatcher {
-    /// The running watcher and its debounce thread. The thread takes no lock, so a join cannot
-    /// deadlock.
+    /// The running watcher and its debounce thread. The only application lock that the thread
+    /// takes is the backup store lock (`lock_store`), which no holder keeps across a join, so a
+    /// join cannot deadlock. Lock order: `path_changes`, then the config mutex or `active`, and
+    /// the store lock last.
     active: Mutex<Option<(RecommendedWatcher, thread::JoinHandle<()>)>>,
     path_changes: Mutex<()>,
     limit: Arc<AtomicUsize>,
@@ -135,12 +137,14 @@ pub(crate) fn resolve_watch_target(path: &Path) -> Result<PathBuf, String> {
 
 /// Executes backups for a set of games with a shared index load and save.
 ///
-/// Returns `true` if at least one backup was successfully created.
+/// Returns `true` if at least one backup was successfully created. Holds the backup store lock
+/// until the index is saved.
 fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: usize) -> bool {
     if game_numbers.is_empty() {
         return false;
     }
 
+    let _store_lock = lock_store();
     let mut backups_created = false;
     let backup_root = ensure_backup_root(save_dir)
         .inspect_err(|e| error!("Failed to create the backup folder: {}", e));
@@ -430,6 +434,81 @@ mod tests {
         let backups = crate::backup::get_backups(save_dir, false, None).unwrap();
         assert_eq!(backups.len(), 1);
         assert!(!Path::new(&backups[0].path).join("stray").exists());
+    }
+
+    /// Requirement: a note edit that runs during a batch is not lost.
+    /// Not redundant: no other test runs two index writers at the same time.
+    #[test]
+    fn test_note_edits_during_batches_are_kept() {
+        const NOTES: usize = 20;
+
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let games = HashSet::from([0, 1, 2, 3]);
+        let write_saves = |round: usize| {
+            for game in &games {
+                let save = save_dir.join(format!("gamesave_{game}.sav"));
+                std::fs::write(save, format!("round {round} game {game}")).unwrap();
+            }
+        };
+        for n in 0..NOTES {
+            std::fs::create_dir_all(save_dir.join(".backups").join(format!("folder {n}"))).unwrap();
+        }
+        write_saves(0);
+        assert!(perform_batch_backups(save_dir, &games, 2));
+
+        let start = std::sync::Barrier::new(2);
+        thread::scope(|scope| {
+            let notes = scope.spawn(|| {
+                start.wait();
+                for n in 0..NOTES {
+                    crate::backup::set_backup_note(
+                        save_dir,
+                        &format!("folder {n}"),
+                        Some("kept".to_string()),
+                    )
+                    .unwrap();
+                }
+            });
+            start.wait();
+            // Each round has new saves, so each batch copies files and changes the index.
+            for round in 1.. {
+                write_saves(round);
+                perform_batch_backups(save_dir, &games, 2);
+                if notes.is_finished() {
+                    break;
+                }
+            }
+        });
+
+        let index = load_index(&ensure_backup_root(save_dir).unwrap());
+        assert_eq!(index.notes.len(), NOTES);
+    }
+
+    /// Requirement: a scan that finds only duplicates does not rewrite the index file.
+    /// Not redundant: no other test scans the same saves twice.
+    #[test]
+    fn test_duplicate_only_scan_does_not_rewrite_index() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        // Several games, so that an unstable key order changes the bytes.
+        for game in 0..8 {
+            std::fs::write(save_dir.join(format!("gamesave_{game}.sav")), "data").unwrap();
+        }
+        assert!(scan_and_backup_existing(save_dir, 100));
+        let index_path = save_dir.join(".backups").join("index.json");
+        let aged = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&index_path)
+            .unwrap()
+            .set_modified(aged)
+            .unwrap();
+
+        assert!(!scan_and_backup_existing(save_dir, 100));
+
+        let modified = std::fs::metadata(&index_path).unwrap().modified().unwrap();
+        assert_eq!(modified, aged);
     }
 
     /// Verifies that FileWatcher can start and stop without error, that a start without a callback

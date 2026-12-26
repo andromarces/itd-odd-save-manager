@@ -3,7 +3,7 @@ use super::common::{HASH_FILE_NAME, LOCKED_FILE_NAME};
 use super::data::{build_save_paths, read_source_metadata, BackupInfo, SavePaths, SourceMetadata};
 use super::hashing::calculate_hash;
 #[cfg(test)]
-use super::index::BackupStore;
+use super::index::{lock_store, BackupStore};
 use super::index::{BackupIndex, IndexEntry};
 #[cfg(test)]
 use super::listing::get_backups;
@@ -40,8 +40,8 @@ fn create_staging_dir(backup_root: &Path) -> Result<PathBuf, String> {
 }
 
 /// Removes the staging folders that a crash left in `backup_root`. A failure is logged only.
-/// A folder of the current process is kept, because an overlapping batch can still be copying into
-/// it. Its name carries another process id at a later app start.
+/// A folder of the current process is kept, so a folder that this process writes is never removed.
+/// Its name carries another process id at a later app start.
 pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
     let entries = match fs::read_dir(backup_root) {
         Ok(entries) => entries,
@@ -64,7 +64,7 @@ pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
 }
 
 /// Runs `operation` up to 10 times, 50 ms apart, while it fails in a way that another open handle
-/// (virus scanner, indexer, sync client) or an overlapping batch causes. Returns the last result.
+/// (virus scanner, indexer, sync client) causes. Returns the last result.
 /// Only for a step on files inside `.backups`, whose input cannot change between attempts.
 fn retry_transient<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..10 {
@@ -94,8 +94,7 @@ fn remove_staging_dir(path: &Path) {
 /// Renames the staging folder to `base_name`, or to `base_name (2)`, `(3)`, and so on, and returns
 /// the name used. The name is looked up before the rename, so a name that exists at that time is
 /// never picked, and a backup folder with content is never replaced. Each attempt of
-/// `retry_transient` looks the name up again, so a name that an overlapping batch took in between
-/// is skipped.
+/// `retry_transient` looks the name up again, so a name that was taken in between is skipped.
 fn publish_staging_dir(backup_root: &Path, staging: &Path, base_name: &str) -> io::Result<String> {
     retry_transient(|| {
         let mut name = base_name.to_string();
@@ -336,6 +335,7 @@ pub fn perform_backup_for_game(
         return Err(format!("Save directory does not exist: {:?}", save_dir));
     }
 
+    let _store_lock = lock_store();
     let mut store = BackupStore::new(save_dir)?;
     let backups = get_backups(save_dir, true, Some(game_number)).unwrap_or_default();
 
