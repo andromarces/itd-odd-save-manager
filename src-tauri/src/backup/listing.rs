@@ -76,8 +76,8 @@ fn list_backups(
     Ok(backups)
 }
 
-/// Lists the backup folders of `backup_root`, newest first and without notes. A missing root is an
-/// error.
+/// Lists the backup folders of `backup_root`, newest first and without notes. The backup limit and
+/// the batch delete depend on this order. A missing root is an error.
 pub(super) fn list_folders(
     backup_root: &Path,
     include_hash: bool,
