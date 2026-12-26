@@ -182,21 +182,28 @@ mod tests {
         const CHILD: &str = "ITD_EXPECTED_TIMESTAMP";
         const NAME: &str = "Game 1 - 15-Jan-2026 12-00-00 PM";
 
+        let noon_in = |zone| {
+            jiff::civil::date(2026, 1, 15)
+                .at(12, 0, 0, 0)
+                .to_zoned_datetime(zone)
+                .unwrap()
+                .timestamp()
+        };
+
         if let Ok(expected) = std::env::var(CHILD) {
             ignore_tz_variable();
+            // The system zone shows `TZ` also when folder names use a fixed offset.
+            let system = noon_in(jiff::tz::TimeZone::system());
+            assert_eq!(system.to_string(), expected);
             let parsed = filename_utils::parse_backup_folder_name(NAME).unwrap();
-            assert_eq!(parsed.timestamp.timestamp().to_string(), expected);
+            let zone = filename_utils::folder_name_zone();
+            assert_eq!(parsed.timestamp.timestamp(), noon_in(zone));
             return;
         }
 
         // The zone of Windows, read without any environment variable.
         let zone = jiff::tz::TimeZone::try_system_with_tz_env(None).unwrap();
-        let expected = jiff::civil::date(2026, 1, 15)
-            .at(12, 0, 0, 0)
-            .to_zoned_datetime(zone)
-            .unwrap()
-            .timestamp()
-            .to_string();
+        let expected = noon_in(zone).to_string();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

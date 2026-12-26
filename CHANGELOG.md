@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When "Adjust for daylight saving time automatically" is off in Windows, the names of new backup folders follow the Windows clock.
 - The backup list keeps refreshing after the save path or the backup limit changes.
 - A backup limit change or a failed path change while the save folder is missing no longer clears the save path.
 - Starting the app with a missing save folder reports a watcher error instead of success.
