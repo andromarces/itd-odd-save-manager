@@ -550,7 +550,7 @@ mod tests {
 
     /// Requirement: a file time rounded up to an even second selects the pass of a repeated hour,
     /// also when the rounding crosses the end of the first pass.
-    /// Not redundant: the other repeated hour test uses file times within the named second.
+    /// Not redundant: it checks the listed instant of a rounded file time in both passes.
     #[test]
     fn test_rounded_time_selects_the_pass_of_a_repeated_hour() {
         // The second pass. The name alone reads as the first.
@@ -620,7 +620,7 @@ mod tests {
 
     /// Requirement: a file time shifted by an hour, in whole seconds or in steps of 10 ms as FAT,
     /// exFAT, and ZIP DOS times store them, is not trusted.
-    /// Not redundant: the other fallback cases are not a whole offset away from the name.
+    /// Not redundant: it covers times in steps of 10 ms that are a whole offset away from the name.
     #[test]
     fn test_coarse_time_an_hour_off_falls_back_to_name() {
         for modified in [
@@ -648,7 +648,7 @@ mod tests {
 
     /// Requirement: a coarse time counts as rounded up only when it is an even whole second at most
     /// 2 s after the named second.
-    /// Not redundant: no other test is next to these limits.
+    /// Not redundant: it checks that a value just outside each of these limits is rejected.
     #[test]
     fn test_coarse_time_outside_the_rounding_limits_falls_back_to_name() {
         // Written in daylight saving time at 17:30:00 UTC. The name alone reads as 18:30:00 UTC.
@@ -841,7 +841,7 @@ mod tests {
 
     /// Requirement: with automatic daylight saving time off, folder names use the fixed offset
     /// that is the negative of `Bias`, west and east of UTC.
-    /// Not redundant: no other test checks the zone for a positive `Bias` or a part of an hour.
+    /// Not redundant: it checks the offset for each sign of `Bias` and for a part of an hour.
     #[test]
     fn test_folder_name_zone_with_setting_off_is_fixed() {
         // Minutes, as Windows states them: US Eastern, India, and Nepal.
@@ -890,8 +890,7 @@ mod tests {
     /// backups named after with the standard offset are listed newest first, with the time of the
     /// Windows clock, when the file time is the original one, fine or in whole seconds, or, for
     /// backups of different seconds, is rounded up to an even second.
-    /// Not redundant: the other order tests do not choose the zone from a given setting and do not
-    /// check the listed time.
+    /// Not redundant: it checks both the order and the listed time of names written at +11 and +10.
     #[test]
     fn test_names_from_before_the_setting_was_read_keep_their_order() {
         let zone = choose_folder_name_zone(Some((true, -600)), australian_eastern());
@@ -964,7 +963,7 @@ mod tests {
 
     /// Requirement: a backup with a rounded file time does not sort after a newer backup that is
     /// named 1 s later and has an intact file time.
-    /// Not redundant: the other order tests have names that are further apart than the rounding.
+    /// Not redundant: its names are 1 s apart, so an order by the rounded time is wrong here.
     #[test]
     fn test_rounded_time_sorts_before_a_name_one_second_later() {
         let zone = choose_folder_name_zone(Some((true, -600)), australian_eastern());
@@ -991,7 +990,7 @@ mod tests {
 
     /// Requirement: a rounded file time does not turn a right order by name, against an intact
     /// backup of the same second, into a wrong one.
-    /// Not redundant: the other rounded time tests compare backups of different seconds.
+    /// Not redundant: it orders two backups that are named with the same second.
     #[test]
     fn test_rounded_time_keeps_the_order_within_its_second() {
         for (zone, name, older_time, newer_time) in [
