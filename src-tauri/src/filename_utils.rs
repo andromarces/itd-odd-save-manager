@@ -1,5 +1,5 @@
 use jiff::{
-    Timestamp, ZonedDateTime, civil,
+    SignedDuration, Timestamp, ZonedDateTime, civil,
     tz::{AmbiguousOffset, Offset, TimeZone},
 };
 use std::path::{Path, PathBuf};
@@ -166,6 +166,13 @@ fn read_daylight_setting() -> Option<(bool, i32)> {
 /// - It is finer than 10 ms and the name states it at another zone offset; see
 ///   `is_named_at_another_offset`. Such a time is trusted even when a tool changed it.
 ///
+/// Else, when `modified` is an even whole second and the second 1 or 2 s before it formats to
+/// `base_name` in one of these zones, returns the instant of that second that is nearest to
+/// `named`: its start, or its last nanosecond. A copy through FAT32 or an Explorer ZIP file rounds
+/// a time up in this way and loses the original fraction. Each instant of the second sorts right
+/// against the true instant of a backup of another second, and the nearest one keeps each right
+/// order that `named` gives against an intact time of the same second.
+///
 /// Otherwise returns `named`, the instant read from the name, because a copy or a sync tool can
 /// change a file time. Only the file time tells the two passes of the hour that repeats when
 /// daylight saving time ends apart.
@@ -176,20 +183,48 @@ pub(crate) fn resolve_backup_instant(
     modified: Option<SystemTime>,
     system: &TimeZone,
 ) -> ZonedDateTime {
-    let names = |time: &ZonedDateTime| format_backup_folder_name(game_number, time) == base_name;
-    // known-limit: without a time zone change, a backup made in daylight saving time, or in the
-    // repeated time at its end, can be listed late or early by about the shift (1 h, 30 min on Lord
-    // Howe Island), so the backup limit and "Delete all except latest" can take the wrong newest one.
-    // This needs a file time outside the original second (FAT32 and Explorer ZIP round up to even
-    // seconds), or the setting on, a name written with it off, and a time of 10 ms or coarser.
-    // A finer time that a tool moved by whole quarter hours can be trusted and can err by more.
+    let names = |time: &ZonedDateTime| {
+        let formats = |time| format_backup_folder_name(game_number, time) == base_name;
+        formats(time) || formats(&time.with_time_zone(system.clone()))
+    };
+    let before_rounding = |time: &ZonedDateTime| {
+        if time.subsec_nanosecond() != 0 || time.timestamp().as_second() % 2 != 0 {
+            return None;
+        }
+        [1, 2]
+            .into_iter()
+            .filter_map(|seconds| time.checked_sub(SignedDuration::from_secs(seconds)).ok())
+            .find(|earlier| names(earlier))
+            .and_then(|second| {
+                let end = second.checked_add(SignedDuration::from_nanos(999_999_999));
+                Some(named.clone().clamp(second, end.ok()?))
+            })
+    };
+    // known-limit: the backup limit and "Delete all except latest" can take the wrong newest backup.
+    // Known cases without a time zone change:
+    // - A backup made in daylight saving time, or in the repeated time at its end, whose file time
+    //   no rule above accepts, can be listed late or early by about the shift (1 h, 30 min on Lord
+    //   Howe Island). Examples: a tool moved the time to an earlier second or more than 2 s later,
+    //   or the time is coarse and the name was written with the setting off and is read with it on.
+    //   It can then also sort wrong against a neighbor with an accepted file time, also when the two
+    //   names alone give the right order.
+    // - A coarse time that a tool moved by about the shift is accepted when it matches the name in
+    //   the other pass of the repeated hour or, with the setting off, in the other zone. The
+    //   rounding rule also accepts an even second that is 1 or 2 s after such a match.
+    // - A finer time that a tool moved by whole quarter hours can be trusted, and can err by more
+    //   than the shift.
+    // - Of two backups saved in one second, one with a rounded and one with an intact time can sort
+    //   wrong: when only the older one was copied and the name alone reads late, or only the newer
+    //   one and it reads early or right.
     modified
         .and_then(|time| Timestamp::try_from(time).ok())
         .map(|time| time.to_zoned_datetime(named.time_zone().clone()))
-        .filter(|time| {
-            names(time)
-                || names(&time.with_time_zone(system.clone()))
-                || is_named_at_another_offset(base_name, time.timestamp())
+        .and_then(|time| {
+            if names(&time) || is_named_at_another_offset(base_name, time.timestamp()) {
+                Some(time)
+            } else {
+                before_rounding(&time)
+            }
         })
         .unwrap_or(named)
 }
@@ -513,7 +548,39 @@ mod tests {
         );
     }
 
-    /// Requirement: a file time that does not match the folder name is not trusted.
+    /// Requirement: a file time rounded up to an even second selects the pass of a repeated hour,
+    /// also when the rounding crosses the end of the first pass.
+    /// Not redundant: only here does the rounding cross the end of the first pass.
+    #[test]
+    fn test_rounded_time_selects_the_pass_of_a_repeated_hour() {
+        // The second pass. The name alone reads as the first.
+        assert_eq!(
+            resolve("01-30-00 AM", Some("2026-11-01T06:30:02Z")),
+            "2026-11-01T01:30:00-05:00"
+        );
+        // The first pass, with the setting off. The name alone reads as the second.
+        for (name, modified, listed) in [
+            (
+                "01-Nov-2026 01-30-01 AM",
+                "2026-11-01T05:30:02Z",
+                "2026-11-01T00:30:01.999999999-05:00",
+            ),
+            // The file time is 01:00:00 of the second pass.
+            (
+                "01-Nov-2026 01-59-59 AM",
+                "2026-11-01T06:00:00Z",
+                "2026-11-01T00:59:59.999999999-05:00",
+            ),
+        ] {
+            assert_eq!(
+                resolve_with_setting_off(name, modified),
+                listed,
+                "{name} {modified}"
+            );
+        }
+    }
+
+    /// Requirement: a file time that no rule accepts is not trusted.
     /// Not redundant: covers the fallback that an archive or sync tool needs.
     #[test]
     fn test_unmatched_modified_time_falls_back_to_name() {
@@ -553,7 +620,7 @@ mod tests {
 
     /// Requirement: a file time shifted by an hour, in whole seconds or in steps of 10 ms as FAT,
     /// exFAT, and ZIP DOS times store them, is not trusted.
-    /// Not redundant: the other fallback cases are not a whole offset away from the name.
+    /// Not redundant: it covers times in steps of 10 ms that are a whole offset away from the name.
     #[test]
     fn test_coarse_time_an_hour_off_falls_back_to_name() {
         for modified in [
@@ -565,6 +632,98 @@ mod tests {
                 resolve("12-00-00 PM", Some(modified)),
                 "2026-11-01T12:00:00-05:00",
                 "{modified}"
+            );
+        }
+    }
+
+    /// Lists a `Game 1` folder in US Eastern with automatic daylight saving time off, and returns
+    /// the listed time. A name written in daylight saving time reads an hour late from the name
+    /// alone, so an accepted file time shows.
+    fn resolve_with_setting_off(name: &str, modified: &str) -> String {
+        let zone = choose_folder_name_zone(Some((true, 300)), us_eastern());
+        let modified = SystemTime::try_from(modified.parse::<Timestamp>().unwrap()).unwrap();
+        let path = PathBuf::from(format!("Game 1 - {name}"));
+        listed_with(&path, zone, &us_eastern(), modified).modified
+    }
+
+    /// Requirement: a coarse time counts as rounded up only when it is an even whole second at most
+    /// 2 s after the named second.
+    /// Not redundant: it checks that a value just outside each of these limits is rejected.
+    #[test]
+    fn test_coarse_time_outside_the_rounding_limits_falls_back_to_name() {
+        // Written in daylight saving time at 17:30:00 UTC. The name alone reads as 18:30:00 UTC.
+        for (modified, listed) in [
+            // Within the limits.
+            (
+                "2026-07-15T17:30:02Z",
+                "2026-07-15T12:30:00.999999999-05:00",
+            ),
+            // An odd second, more than 2 s later, an earlier second, and a fraction.
+            ("2026-07-15T17:30:01Z", "2026-07-15T13:30:00-05:00"),
+            ("2026-07-15T17:30:04Z", "2026-07-15T13:30:00-05:00"),
+            ("2026-07-15T17:29:58Z", "2026-07-15T13:30:00-05:00"),
+            ("2026-07-15T17:30:02.010Z", "2026-07-15T13:30:00-05:00"),
+        ] {
+            assert_eq!(
+                resolve_with_setting_off("15-Jul-2026 01-30-00 PM", modified),
+                listed,
+                "{modified}"
+            );
+        }
+    }
+
+    /// Requirement: a coarse time one hour off, also with 1 or 2 s more, is not taken for a rounded
+    /// time.
+    /// Not redundant: in the other hour test, a match a whole hour away gives the same time as the
+    /// name alone.
+    #[test]
+    fn test_rounded_time_an_hour_off_falls_back_to_name() {
+        // Early, with the setting off. The name alone reads as 18:30 UTC.
+        for (name, modified, listed) in [
+            (
+                "15-Jul-2026 01-30-00 PM",
+                "2026-07-15T16:30:00Z",
+                "2026-07-15T13:30:00-05:00",
+            ),
+            (
+                "15-Jul-2026 01-30-00 PM",
+                "2026-07-15T16:30:02Z",
+                "2026-07-15T13:30:00-05:00",
+            ),
+            (
+                "15-Jul-2026 01-30-01 PM",
+                "2026-07-15T16:30:02Z",
+                "2026-07-15T13:30:01-05:00",
+            ),
+        ] {
+            assert_eq!(
+                resolve_with_setting_off(name, modified),
+                listed,
+                "{name} {modified}"
+            );
+        }
+        // Late, an hour after the second pass of a repeated hour. The name alone reads as the first.
+        for (local_time, modified, listed) in [
+            (
+                "01-30-00 AM",
+                "2026-11-01T07:30:00Z",
+                "2026-11-01T01:30:00-04:00",
+            ),
+            (
+                "01-30-00 AM",
+                "2026-11-01T07:30:02Z",
+                "2026-11-01T01:30:00-04:00",
+            ),
+            (
+                "01-30-01 AM",
+                "2026-11-01T07:30:02Z",
+                "2026-11-01T01:30:01-04:00",
+            ),
+        ] {
+            assert_eq!(
+                resolve(local_time, Some(modified)),
+                listed,
+                "{local_time} {modified}"
             );
         }
     }
@@ -682,7 +841,7 @@ mod tests {
 
     /// Requirement: with automatic daylight saving time off, folder names use the fixed offset
     /// that is the negative of `Bias`, west and east of UTC.
-    /// Not redundant: no other test checks the zone for a positive `Bias` or a part of an hour.
+    /// Not redundant: it checks the offset for each sign of `Bias` and for a part of an hour.
     #[test]
     fn test_folder_name_zone_with_setting_off_is_fixed() {
         // Minutes, as Windows states them: US Eastern, India, and Nepal.
@@ -729,9 +888,9 @@ mod tests {
 
     /// Requirement: with the setting off, backups named with the daylight saving offset and
     /// backups named after with the standard offset are listed newest first, with the time of the
-    /// Windows clock, when the file time is the original one, fine or in whole seconds.
-    /// Not redundant: the other order tests do not choose the zone from a given setting and do not
-    /// check the listed time.
+    /// Windows clock, when the file time is the original one, fine or in whole seconds, or, for
+    /// backups of different seconds, is rounded up to an even second.
+    /// Not redundant: it checks both the order and the listed time of names written at +11 and +10.
     #[test]
     fn test_names_from_before_the_setting_was_read_keep_their_order() {
         let zone = choose_folder_name_zone(Some((true, -600)), australian_eastern());
@@ -768,6 +927,19 @@ mod tests {
                     "2026-04-05T02:10:00+10:00",
                 ),
             ],
+            // The same days, with file times rounded up by 1 s and by 2 s.
+            [
+                (
+                    "Game 1 - 05-Apr-2026 02-50-01 AM",
+                    "2026-04-04T15:50:02Z",
+                    "2026-04-05T01:50:01.999999999+10:00",
+                ),
+                (
+                    "Game 1 - 05-Apr-2026 02-10-00 AM",
+                    "2026-04-04T16:10:02Z",
+                    "2026-04-05T02:10:00+10:00",
+                ),
+            ],
         ] {
             let mut backups = [(older, older_time), (newer, newer_time)].map(|(name, time)| {
                 let time = time.parse::<Timestamp>().unwrap();
@@ -786,6 +958,72 @@ mod tests {
                 [(newer, newer_listed), (older, older_listed)]
                     .map(|(name, listed)| (name.to_string(), listed.to_string()))
             );
+        }
+    }
+
+    /// Requirement: a backup with a rounded file time does not sort after a newer backup that is
+    /// named 1 s later and has an intact file time.
+    /// Not redundant: its names are 1 s apart, so an order by the rounded time is wrong here.
+    #[test]
+    fn test_rounded_time_sorts_before_a_name_one_second_later() {
+        let zone = choose_folder_name_zone(Some((true, -600)), australian_eastern());
+        let older = "Game 1 - 15-Jan-2026 11-00-00 AM";
+        let newer = "Game 1 - 15-Jan-2026 11-00-01 AM";
+        let mut backups = [
+            (older, "2026-01-15T00:00:02Z"),
+            (newer, "2026-01-15T00:00:01.5001234Z"),
+        ]
+        .map(|(name, modified)| {
+            let modified = modified.parse::<Timestamp>().unwrap();
+            listed_with(
+                Path::new(name),
+                zone.clone(),
+                &australian_eastern(),
+                SystemTime::try_from(modified).unwrap(),
+            )
+        });
+
+        sort_newest_first(&mut backups);
+
+        assert_eq!(backups.map(|backup| backup.filename), [newer, older]);
+    }
+
+    /// Requirement: a rounded file time does not turn a right order by name, against an intact
+    /// backup of the same second, into a wrong one.
+    /// Not redundant: one file time is rounded and the other is intact, within one named second.
+    #[test]
+    fn test_rounded_time_keeps_the_order_within_its_second() {
+        for (zone, name, older_time, newer_time) in [
+            // The setting is off and the name alone reads late. The newer copy is rounded.
+            (
+                choose_folder_name_zone(Some((true, 300)), us_eastern()),
+                "Game 1 - 15-Jul-2026 01-30-00 PM",
+                "2026-07-15T17:30:00.100Z",
+                "2026-07-15T17:30:02Z",
+            ),
+            // The second pass of a repeated hour, so the name alone reads early. The older copy is
+            // rounded.
+            (
+                us_eastern(),
+                "Game 1 - 01-Nov-2026 01-30-00 AM",
+                "2026-11-01T06:30:02Z",
+                "2026-11-01T06:30:00.800Z",
+            ),
+        ] {
+            let [older, newer] = [name.to_string(), format!("{name} (2)")];
+            let mut backups = [(&older, older_time), (&newer, newer_time)].map(|(name, time)| {
+                let time = time.parse::<Timestamp>().unwrap();
+                listed_with(
+                    Path::new(name),
+                    zone.clone(),
+                    &us_eastern(),
+                    SystemTime::try_from(time).unwrap(),
+                )
+            });
+
+            sort_newest_first(&mut backups);
+
+            assert_eq!(backups.map(|backup| backup.filename), [newer, older]);
         }
     }
 
