@@ -136,26 +136,15 @@ pub(crate) fn update_config_with_path(
     Ok(())
 }
 
-/// Restores the previous watcher state after a failed path swap.
-///
-/// If the old path exists, restarts the watcher on it. If that also fails,
-/// stops the watcher and clears `save_path` in both memory and on disk.
-fn rollback_watcher(
-    config_state: &ConfigState,
-    watcher: &FileWatcher,
-    old_save_path: &Option<String>,
-    config_path: &Path,
-) {
+/// Restores the previous watcher after a failed path swap. If the previous path cannot be
+/// watched, no watcher runs. The configured path is never changed.
+fn rollback_watcher(watcher: &FileWatcher, old_save_path: Option<&str>) {
     match old_save_path {
+        // A failed start leaves no watcher running.
         Some(old_path) => {
-            if let Err(re) = watcher.start(PathBuf::from(old_path)) {
-                log::error!("Failed to restore previous watcher: {}", re);
-                watcher.stop();
-                let _ = update_config_with_path(config_state, config_path, |c| {
-                    c.save_path = None;
-                });
+            if let Err(e) = watcher.start(PathBuf::from(old_path)) {
+                log::error!("Failed to restore previous watcher: {}", e);
             }
-            // else: old watcher restored; disk and memory config already hold old path.
         }
         None => watcher.stop(),
     }
@@ -163,9 +152,9 @@ fn rollback_watcher(
 
 /// Atomically replaces the watched path and persists the new value to `config_path`.
 ///
-/// Step 1: starts the new watcher. Step 2: persists the config. If either step
-/// fails, `rollback_watcher` is called to restore the previous watcher state
-/// before returning the error.
+/// Step 1: starts the new watcher. Step 2: persists the config. If either step fails, the
+/// configured path keeps its previous value, the new path is not watched, and
+/// `rollback_watcher` restores the previous watcher when that path can be watched.
 pub(crate) fn replace_watcher_path(
     config_state: &ConfigState,
     watcher: &FileWatcher,
@@ -178,7 +167,7 @@ pub(crate) fn replace_watcher_path(
 
     if let Err(e) = watcher.start(new_path) {
         log::error!("Failed to start watcher for new path: {}", e);
-        rollback_watcher(config_state, watcher, &old_save_path, config_path);
+        rollback_watcher(watcher, old_save_path.as_deref());
         return Err(format!(
             "Configuration path accepted, but failed to start monitoring. Error: {}",
             e
@@ -189,7 +178,7 @@ pub(crate) fn replace_watcher_path(
         config.save_path = Some(new_path_str);
     }) {
         log::error!("Failed to persist new save path: {}", e);
-        rollback_watcher(config_state, watcher, &old_save_path, config_path);
+        rollback_watcher(watcher, old_save_path.as_deref());
         return Err(e);
     }
 
@@ -818,6 +807,62 @@ mod tests {
             assert!(!error.contains("window not yet visible"));
             assert_eq!(cs.0.lock().unwrap().save_path, Some(path));
         }
+    }
+
+    /// Requirement: a Set Path that fails on the new folder keeps the previous save path, also
+    /// when the previous folder is missing.
+    /// Not redundant: the other rollback test has a previous folder that exists.
+    #[test]
+    fn test_failed_set_path_keeps_missing_previous_path_when_new_folder_is_missing() {
+        for old_name in ["saves.v2", "saves"] {
+            let temp = tempdir().unwrap();
+            let config_path = temp.path().join("config.json");
+            let old = temp.path().join(old_name).to_string_lossy().to_string();
+            let cs = make_config_state(Some(&old));
+            save_config_to_path(&cs.0.lock().unwrap(), &config_path).unwrap();
+            let new_dir = temp.path().join("new_missing");
+
+            let result = replace_watcher_path(
+                &cs,
+                &FileWatcher::new(100),
+                new_dir,
+                "new_missing".to_string(),
+                &config_path,
+            );
+
+            assert!(result.is_err());
+            assert_eq!(cs.0.lock().unwrap().save_path.as_ref(), Some(&old));
+            assert_eq!(
+                load_config_from_path(&config_path).save_path.as_ref(),
+                Some(&old)
+            );
+        }
+    }
+
+    /// Requirement: a Set Path that fails on the config write keeps the previous save path, also
+    /// when the previous folder is missing.
+    /// Not redundant: no other test fails the config write of a path change.
+    #[test]
+    fn test_failed_set_path_keeps_missing_previous_path_when_config_write_fails() {
+        let temp = tempdir().unwrap();
+        let new_dir = temp.path().join("new_saves");
+        fs::create_dir_all(&new_dir).unwrap();
+        let old = temp.path().join("saves.v2").to_string_lossy().to_string();
+        let cs = make_config_state(Some(&old));
+        let watcher = FileWatcher::new(100);
+
+        let result = replace_watcher_path(
+            &cs,
+            &watcher,
+            new_dir.clone(),
+            new_dir.to_string_lossy().to_string(),
+            // The folder of the config file does not exist, so the write fails.
+            &temp.path().join("no_such_dir").join("config.json"),
+        );
+        watcher.stop();
+
+        assert!(result.is_err());
+        assert_eq!(cs.0.lock().unwrap().save_path, Some(old));
     }
 
     /// Verifies the invalidator is signaled when auto_close transitions true to false.

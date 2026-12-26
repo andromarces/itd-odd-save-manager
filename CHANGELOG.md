@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The backup list keeps refreshing after the save path or the backup limit changes.
-- Changing the backup limit while the save folder is missing no longer clears the save path.
+- A backup limit change or a failed path change while the save folder is missing no longer clears the save path.
 - Starting the app with a missing save folder reports a watcher error instead of success.
 - Row integrity regression after a failed backup list load.
 - False-positive suppression detection for regex literals and prose comments in the pre-push script.

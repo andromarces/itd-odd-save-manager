@@ -331,8 +331,8 @@ mod tests {
     }
 
     /// Requirement: a start on a missing path fails and never falls back to the parent folder.
-    /// Not redundant: the initialization test checks the path before any folder can vanish, not
-    /// what `start` does with a missing path.
+    /// Not redundant: `test_start_configured_watcher_rejects_missing_path` also gets this error,
+    /// but this is the only test that checks that the parent folder gets no backup.
     #[test]
     fn test_start_on_missing_path_does_not_fall_back_to_parent() {
         let dir = tempdir().unwrap();
