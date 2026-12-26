@@ -20,20 +20,23 @@ describe("getInvokeErrorMessage", () => {
 });
 
 describe("formatDate", () => {
-  // Requirement: the output is dd/MMM/yyyy hh:mm:ss AM/PM in local time, with ASCII spaces.
-  // Not redundant: the backup row tests do not compare exact strings at these edges.
+  // Requirement: the output is dd/MMM/yyyy hh:mm:ss AM/PM, with ASCII spaces, and shows the fields
+  // of the text in every zone. No one zone matches both offsets.
+  // Not redundant: the backup row tests do not compare exact strings at these edges or offsets.
   it.each([
-    ["midnight", new Date(2025, 0, 15, 0, 0, 0), "15/Jan/2025 12:00:00 AM"],
-    ["noon", new Date(2025, 11, 31, 12, 0, 0), "31/Dec/2025 12:00:00 PM"],
-    ["a one-digit day", new Date(2025, 8, 5, 13, 4, 9), "05/Sep/2025 01:04:09 PM"],
-  ])("formats %s", (_name, date, expected) => {
-    expect(formatDate(date.toISOString())).toBe(expected);
+    ["midnight", "2025-01-15T00:00:00", "15/Jan/2025 12:00:00 AM"],
+    ["noon", "2025-12-31T12:00:00", "31/Dec/2025 12:00:00 PM"],
+    ["a one-digit day", "2025-09-05T13:04:09", "05/Sep/2025 01:04:09 PM"],
+  ])("formats %s with the fields of the text", (_name, fields, expected) => {
+    for (const zone of ["+14:00", "-12:00", "Z", ""]) {
+      expect(formatDate(fields + zone)).toBe(expected);
+    }
   });
 
-  // Requirement: a value that is not a date is shown as it is.
+  // Requirement: a value that is not a date is shown as it is, a bad offset included.
   // Not redundant: the other cases use valid dates.
-  it("returns an invalid input unchanged", () => {
-    expect(formatDate("not a date")).toBe("not a date");
+  it.each(["not a date", "2025-01-15T00:00:00+99:00"])("returns %s unchanged", (input) => {
+    expect(formatDate(input)).toBe(input);
   });
 });
 
