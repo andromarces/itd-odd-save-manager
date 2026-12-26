@@ -1,7 +1,16 @@
 // @vitest-environment node
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -32,6 +41,7 @@ function startLocked(code) {
     process.exitCode = await runLocked(lockPath, process.execPath, ["-e", code]);
   `;
   return spawn(process.execPath, ["--input-type=module", "-e", runner, lockPath, code], {
+    env: cleanEnv(),
     stdio: ["pipe", "inherit", "inherit"],
   });
 }
@@ -47,10 +57,14 @@ async function startHolder() {
   return holder;
 }
 
-/** The environment without the variables that point Git at the repository of an outer commit. */
-function envWithoutGit() {
+/**
+ * The environment of a child that starts Git or the script. It drops the variables that point Git at
+ * the repository of an outer commit, and `NODE_PATH`, which adds package folders. Windows ignores the
+ * case of a name.
+ */
+function cleanEnv() {
   return Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+    Object.entries(process.env).filter(([name]) => !/^(GIT_|NODE_PATH$)/i.test(name)),
   );
 }
 
@@ -104,7 +118,7 @@ describe("runLocked", () => {
     const marker = path.join(dir, "ran");
     const error = vi.fn();
     // The first reading sets the deadline, and each later one is past it.
-    const now = vi.spyOn(Date, "now").mockReturnValue(1e9).mockReturnValueOnce(0);
+    const now = vi.spyOn(performance, "now").mockReturnValue(1e9).mockReturnValueOnce(0);
     let code;
     try {
       code = await runLocked(
@@ -185,7 +199,7 @@ describe("runLocked", () => {
 describe("findLockPath", () => {
   // Requirement: linked work trees share one lock, so that their hooks exclude each other.
   it("gives the same path in a repository and its linked work tree", () => {
-    const env = envWithoutGit();
+    const env = cleanEnv();
     const main = path.join(dir, "main");
     const linked = path.join(dir, "linked");
     const git = (...args) => execFileSync("git", args, { cwd: dir, env, stdio: "ignore" });
@@ -210,21 +224,33 @@ describe("findLockPath", () => {
 });
 
 describe("run-staged-locked.mjs", () => {
-  // Requirement: a direct run through a link to its folder runs the hook, and never exits 0 without
-  // a run. The tests above import the module, so none of them starts it as a script.
-  it("runs the hook when it is started through a link to its folder", () => {
-    const link = path.join(dir, "linked scripts");
+  // Requirement: a direct run through a link to a folder outside the checkout runs `vp staged` of the
+  // checkout, and never exits 0 without a run. The tests above import the module only.
+  it("runs the vite-plus of the checkout through a link to a folder outside it", () => {
+    const outside = path.join(dir, "outside");
+    const checkout = path.join(dir, "checkout");
+    const vitePlus = path.join(checkout, "node_modules", "vite-plus");
+    const link = path.join(checkout, "scripts");
+    mkdirSync(outside);
+    mkdirSync(path.join(vitePlus, "bin"), { recursive: true });
+    copyFileSync(fileURLToPath(SCRIPT_URL), path.join(outside, "run-staged-locked.mjs"));
+    writeFileSync(path.join(vitePlus, "package.json"), "{}");
+    // A stand-in for `vp`, whose exit code shows that it ran with `staged`.
+    writeFileSync(
+      path.join(vitePlus, "bin", "vp"),
+      `process.exit(process.argv[2] === "staged" ? 7 : 1);`,
+    );
+    const env = cleanEnv();
+    execFileSync("git", ["init", "-q"], { cwd: checkout, env });
     // A junction on Windows, which needs no special right, and a symbolic link elsewhere.
-    symlinkSync(path.dirname(fileURLToPath(SCRIPT_URL)), link, "junction");
+    symlinkSync(outside, link, "junction");
     try {
-      // Outside any repository the hook stops at the Git call, before `vp staged`.
-      const run = spawnSync(process.execPath, [path.join(link, "run-staged-locked.mjs")], {
-        cwd: dir,
-        env: { ...envWithoutGit(), GIT_CEILING_DIRECTORIES: path.dirname(dir) },
+      const run = spawnSync(process.execPath, ["scripts/run-staged-locked.mjs"], {
+        cwd: checkout,
+        env,
         encoding: "utf8",
       });
-      expect(run.status).not.toBe(0);
-      expect(run.stderr).toContain("not a git repository");
+      expect(run.status).toBe(7);
     } finally {
       unlinkSync(link);
     }
