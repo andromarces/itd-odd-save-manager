@@ -298,9 +298,7 @@ fn parse_backup_folder_name_in(folder_name: &str, zone: TimeZone) -> Option<Back
 mod tests {
     use super::*;
     use crate::backup::BackupInfo;
-    use crate::backup::cleanup::enforce_backup_limit;
-    use crate::backup::index::BackupIndex;
-    use crate::backup::listing::sort_newest_first;
+    use crate::backup::{BackupIndex, enforce_backup_limit, sort_newest_first};
     use std::fs::File;
     use tempfile::tempdir;
 

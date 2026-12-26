@@ -1,8 +1,7 @@
 // ITD ODD Save Manager by andromarces
 
-use crate::MonitorInvalidator;
 use crate::atomic_file::{Loaded, load_json, write_atomic};
-use crate::commands::run_blocking;
+use crate::game_manager::MonitorInvalidator;
 use crate::startup_log::startup_log;
 use crate::watcher::FileWatcher;
 use serde::{Deserialize, Serialize};
@@ -12,7 +11,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State};
 
 /// Configuration structure for the application.
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -141,18 +139,6 @@ pub fn load_config_from_path(path: &Path) -> AppConfig {
             }
         }
     }
-}
-
-/// Retrieves the current application configuration. An error if the settings file was not read
-/// at startup.
-///
-/// # Returns
-///
-/// * `Result<AppConfig, String>` - The current configuration or an error message.
-#[tauri::command(rename_all = "snake_case")]
-pub async fn get_config(state: State<'_, ConfigState>) -> Result<AppConfig, String> {
-    log::info!("Retrieving configuration");
-    read_config(&state)
 }
 
 /// Returns a copy of the configuration that the running app uses.
@@ -285,35 +271,8 @@ pub(crate) fn apply_game_settings(
     Ok(auto_close_was_enabled)
 }
 
-/// Sets the save path in the configuration, persists it, and updates the watcher.
-///
-/// Normalizes the input path to a directory. If a file path is provided,
-/// its parent directory is used.
-///
-/// # Arguments
-///
-/// * `path` - The user-provided path string.
-///
-/// # Returns
-///
-/// * `Result<String, String>` - The normalized path string on success, or an error message.
-#[tauri::command(rename_all = "snake_case")]
-pub async fn set_save_path(app: AppHandle, path: String) -> Result<String, String> {
-    log::info!("Attempting to set save path to: {}", path);
-
-    run_blocking(move || {
-        apply_save_path(
-            &app.state::<ConfigState>(),
-            &app.state::<FileWatcher>(),
-            &get_config_path(),
-            &path,
-        )
-    })
-    .await
-}
-
 /// Validates `path`, then watches and persists its folder. Returns the normalized folder.
-fn apply_save_path(
+pub(crate) fn apply_save_path(
     config_state: &ConfigState,
     watcher: &FileWatcher,
     config_path: &Path,
@@ -364,49 +323,6 @@ pub(crate) fn signal_monitor(
     } else if !was_enabled && now_enabled {
         invalidator.wake();
     }
-}
-
-/// Sets the game launch and auto-close settings.
-///
-/// A change of `auto_close` signals the process monitor via `MonitorInvalidator`: a change to
-/// disabled clears any stale game-running state, and a change to enabled wakes the monitor.
-///
-/// # Arguments
-///
-/// * `auto_launch_game` - Enable/disable auto-launch.
-/// * `auto_close` - Enable/disable auto-close.
-/// * `max_backups_per_game` - The limit for backups per game.
-#[tauri::command(rename_all = "snake_case")]
-pub async fn set_game_settings(
-    app: AppHandle,
-    auto_launch_game: bool,
-    auto_close: bool,
-    max_backups_per_game: usize,
-) -> Result<(), String> {
-    log::info!(
-        "Setting game settings: auto_launch={}, auto_close={}, max_backups={}",
-        auto_launch_game,
-        auto_close,
-        max_backups_per_game
-    );
-
-    run_blocking(move || {
-        let auto_close_was_enabled = apply_game_settings(
-            &app.state::<ConfigState>(),
-            &app.state::<FileWatcher>(),
-            &get_config_path(),
-            auto_launch_game,
-            auto_close,
-            max_backups_per_game,
-        )?;
-        signal_monitor(
-            auto_close_was_enabled,
-            auto_close,
-            &app.state::<MonitorInvalidator>(),
-        );
-        Ok(())
-    })
-    .await
 }
 
 /// Serializes and writes the configuration to a specific path. A file that already holds the
@@ -953,7 +869,7 @@ mod tests {
     /// Verifies the invalidator is signaled when auto_close transitions true to false.
     #[test]
     fn test_signal_invalidator_set_on_disable() {
-        use crate::MonitorInvalidator;
+        use crate::game_manager::MonitorInvalidator;
         use std::sync::atomic::Ordering;
 
         let inv = MonitorInvalidator::default();
@@ -964,7 +880,7 @@ mod tests {
     /// Verifies the invalidator is not signaled when auto_close was already disabled.
     #[test]
     fn test_signal_invalidator_no_op_false_to_false() {
-        use crate::MonitorInvalidator;
+        use crate::game_manager::MonitorInvalidator;
         use std::sync::atomic::Ordering;
 
         let inv = MonitorInvalidator::default();
@@ -975,7 +891,7 @@ mod tests {
     /// Verifies the invalidator is not signaled when auto_close is being enabled.
     #[test]
     fn test_signal_invalidator_no_op_false_to_true() {
-        use crate::MonitorInvalidator;
+        use crate::game_manager::MonitorInvalidator;
         use std::sync::atomic::Ordering;
 
         let inv = MonitorInvalidator::default();
@@ -986,7 +902,7 @@ mod tests {
     /// Verifies the invalidator is not signaled when auto_close remains enabled.
     #[test]
     fn test_signal_invalidator_no_op_true_to_true() {
-        use crate::MonitorInvalidator;
+        use crate::game_manager::MonitorInvalidator;
         use std::sync::atomic::Ordering;
 
         let inv = MonitorInvalidator::default();

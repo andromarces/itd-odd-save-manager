@@ -4,7 +4,7 @@ mod atomic_file;
 mod backup;
 mod commands;
 mod config;
-pub mod filename_utils;
+mod filename_utils;
 mod game_manager;
 mod logger;
 mod save_paths;
@@ -17,44 +17,15 @@ mod window;
 mod wrapper_launch;
 
 use config::{AppConfig, ConfigState};
+use game_manager::MonitorInvalidator;
 #[cfg(target_os = "windows")]
 use startup_log::startup_log;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 use tauri::{Emitter, Manager, async_runtime};
 use tauri_plugin_notification::NotificationExt;
 use watcher::FileWatcher;
 use window::show_main_window;
-
-/// Signals the process monitor to invalidate its game-running state, and wakes it.
-///
-/// The flag is written to `true` by `set_game_settings` when `auto_close` transitions from
-/// enabled to disabled. Read and cleared atomically by the monitor loop before
-/// each scan, ensuring `game_was_running` is never stale across a disable event.
-/// The other fields hold a wake that no wait has used yet.
-#[derive(Default)]
-pub struct MonitorInvalidator(pub Arc<AtomicBool>, Mutex<bool>, Condvar);
-
-impl MonitorInvalidator {
-    /// Ends the current `wait`, or the next one if none runs.
-    pub(crate) fn wake(&self) {
-        let Self(_, woken, signal) = self;
-        *woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        signal.notify_one();
-    }
-
-    /// Blocks until a `wake`, at most for `timeout`, and uses up that wake.
-    pub(crate) fn wait(&self, timeout: Duration) {
-        let Self(_, woken, signal) = self;
-        let guard = woken.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut guard, _) = signal
-            .wait_timeout_while(guard, timeout, |woken| !*woken)
-            .unwrap_or_else(PoisonError::into_inner);
-        *guard = false;
-    }
-}
 
 /// Initializes the configuration, performing auto-detection if necessary.
 ///
@@ -170,11 +141,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            save_paths::detect_steam_save_paths,
-            save_paths::is_auto_detection_supported,
-            config::get_config,
-            config::set_save_path,
-            config::set_game_settings,
+            commands::detect_steam_save_paths,
+            commands::is_auto_detection_supported,
+            commands::get_config,
+            commands::set_save_path,
+            commands::set_game_settings,
             commands::get_backups_command,
             commands::restore_backup_command,
             commands::toggle_backup_lock_command,
@@ -182,7 +153,7 @@ pub fn run() {
             commands::delete_backup_command,
             commands::batch_delete_backups_command,
             commands::init_watcher,
-            game_manager::launch_game
+            commands::launch_game
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");

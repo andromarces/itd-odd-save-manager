@@ -2,6 +2,7 @@ use super::create::{rename_to_staging_dir, retry_transient};
 use super::data::BackupInfo;
 use super::index::{BackupIndex, BackupStore, lock_store};
 use super::listing::list_folders;
+use super::path_check::verify_backup_path;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -58,6 +59,12 @@ pub fn delete_backup(save_dir: &Path, backup_folder_path: &Path) -> Result<(), S
     };
     update()
         .map_err(|e| format!("The backup was deleted, but the backup index was not updated: {e}"))
+}
+
+/// Deletes the backup at `backup_path` of `save_dir`, which `verify_backup_path` must accept.
+pub fn delete_verified_backup(save_dir: &Path, backup_path: &Path) -> Result<(), String> {
+    let verified_path = verify_backup_path(save_dir, backup_path)?;
+    delete_backup(save_dir, &verified_path)
 }
 
 /// Batch deletes backups based on criteria and returns the number deleted.

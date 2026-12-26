@@ -1,11 +1,10 @@
 // ITD ODD Save Manager by andromarces
 
-use crate::MonitorInvalidator;
 use crate::config::ConfigState;
 use crate::watcher::{FileWatcher, resolve_watch_target, scan_and_backup_existing};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
@@ -18,6 +17,34 @@ const GAME_APP_ID: &str = "2239710";
 // or differs significantly, detection will fail.
 const PROCESS_NAME_PART: &str = "intothedead"; // Lowercase match
 
+/// Signals the process monitor to invalidate its game-running state, and wakes it.
+///
+/// The flag is written to `true` by `set_game_settings` when `auto_close` transitions from
+/// enabled to disabled. Read and cleared atomically by the monitor loop before
+/// each scan, ensuring `game_was_running` is never stale across a disable event.
+/// The other fields hold a wake that no wait has used yet.
+#[derive(Default)]
+pub struct MonitorInvalidator(pub Arc<AtomicBool>, Mutex<bool>, Condvar);
+
+impl MonitorInvalidator {
+    /// Ends the current `wait`, or the next one if none runs.
+    pub(crate) fn wake(&self) {
+        let Self(_, woken, signal) = self;
+        *woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        signal.notify_one();
+    }
+
+    /// Blocks until a `wake`, at most for `timeout`, and uses up that wake.
+    pub(crate) fn wait(&self, timeout: Duration) {
+        let Self(_, woken, signal) = self;
+        let guard = woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut guard, _) = signal
+            .wait_timeout_while(guard, timeout, |woken| !*woken)
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = false;
+    }
+}
+
 /// Checks if the process name matches the game we are looking for.
 ///
 /// This is a heuristic that checks if the process name contains the target string (case-insensitive).
@@ -28,7 +55,6 @@ fn is_game_process(name: &str) -> bool {
 }
 
 /// Initiates game launch via Steam protocol.
-#[tauri::command(rename_all = "snake_case")]
 pub async fn launch_game<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     log::info!("Launching game via Steam...");
     match app
@@ -193,8 +219,9 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MonitorAction, apply_monitor_tick, back_up_before_exit, is_game_process};
-    use crate::MonitorInvalidator;
+    use super::{
+        MonitorAction, MonitorInvalidator, apply_monitor_tick, back_up_before_exit, is_game_process,
+    };
     use crate::config::{AppConfig, ConfigState, signal_monitor};
     use crate::watcher::FileWatcher;
     use std::path::Path;
