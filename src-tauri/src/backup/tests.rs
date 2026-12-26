@@ -1437,8 +1437,8 @@ fn test_restore_failed_copy_changes_nothing() {
     assert_eq!(live_files(save_dir), files(&live));
 }
 
-/// Requirement: a failed rename of the main save returns an error and leaves no temporary file.
-/// The `.bak` is renamed first, so it already holds the backup content.
+/// Requirement: a failed rename of the main save is tried again, then returns an error and leaves no
+/// temporary file. The `.bak` is renamed first, so it already holds the backup content.
 /// Not redundant: the failed copy test stops before any rename.
 #[test]
 fn test_restore_failed_main_rename_leaves_no_temp_file() {
@@ -1448,16 +1448,37 @@ fn test_restore_failed_main_rename_leaves_no_temp_file() {
     ]);
     let save_dir = dir.path();
     fs::write(save_dir.join("gamesave_0.sav.bak"), "live bak").unwrap();
-    // A directory at the main path cannot be replaced by a file.
-    fs::create_dir(save_dir.join("gamesave_0.sav")).unwrap();
+    let main = save_dir.join("gamesave_0.sav");
+    // Windows: a file that is held without delete sharing cannot be replaced.
+    #[cfg(windows)]
+    let _held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
+        fs::write(&main, "live").unwrap();
+        File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ_AND_WRITE)
+            .open(&main)
+            .unwrap()
+    };
+    // Elsewhere: a directory at the main path cannot be replaced by a file.
+    #[cfg(not(windows))]
+    fs::create_dir(&main).unwrap();
 
+    #[cfg(windows)]
+    let start = std::time::Instant::now();
     assert!(restore_backup(&folder, save_dir).is_err());
 
-    assert!(save_dir.join("gamesave_0.sav").is_dir());
-    assert_eq!(
-        live_files(save_dir),
-        files(&[("gamesave_0.sav.bak", "backup bak")])
-    );
+    let mut expected = files(&[("gamesave_0.sav.bak", "backup bak")]);
+    #[cfg(windows)]
+    {
+        // The rename is tried 10 times, 50 ms apart. A slow runner only adds time.
+        assert!(start.elapsed() >= Duration::from_millis(400));
+        expected.insert("gamesave_0.sav".to_string(), "live".to_string());
+    }
+    #[cfg(not(windows))]
+    assert!(main.is_dir());
+    assert_eq!(live_files(save_dir), expected);
 }
 
 /// Requirement: a restored save keeps the modified time of the backup file and is writable, also
@@ -1521,8 +1542,8 @@ fn try_link_file(original: &Path, link: &Path) -> bool {
     created
 }
 
-/// Requirement: a live save that is a link stays a link, and the restore writes its target, also
-/// when the target does not exist yet.
+/// Requirement: a live save that links to an existing file stays a link, through a chain too, and
+/// the target file gets the restored content. A dangling link reads as the restored content.
 /// Not redundant: the other restore tests replace regular files.
 #[test]
 fn test_restore_writes_through_linked_live_saves() {
@@ -1533,21 +1554,31 @@ fn test_restore_writes_through_linked_live_saves() {
     let save_dir = dir.path();
     let elsewhere = tempdir().unwrap();
     let main_target = elsewhere.path().join("main");
-    let bak_target = elsewhere.path().join("missing");
+    let bak_target = elsewhere.path().join("bak");
+    let middle = elsewhere.path().join("middle");
     fs::write(&main_target, "live").unwrap();
+    fs::write(&bak_target, "live bak").unwrap();
     let main_link = save_dir.join("gamesave_0.sav");
     let bak_link = save_dir.join("gamesave_0.sav.bak");
-    if !try_link_file(&main_target, &main_link) || !try_link_file(&bak_target, &bak_link) {
+    if !try_link_file(&main_target, &main_link)
+        || !try_link_file(&bak_target, &middle)
+        || !try_link_file(&middle, &bak_link)
+    {
         return;
     }
 
     restore_backup(&folder, save_dir).unwrap();
 
-    assert!(fs::symlink_metadata(&main_link).unwrap().is_symlink());
-    assert!(fs::symlink_metadata(&bak_link).unwrap().is_symlink());
+    for link in [&main_link, &bak_link, &middle] {
+        assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+    }
     assert_eq!(fs::read_to_string(&main_target).unwrap(), "backup");
     assert_eq!(fs::read_to_string(&bak_target).unwrap(), "backup bak");
-    assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 3);
+
+    fs::remove_file(&bak_target).unwrap();
+    restore_backup(&folder, save_dir).unwrap();
+    assert_eq!(fs::read_to_string(&bak_link).unwrap(), "backup bak");
 }
 
 /// Requirement: a restore into a save folder that cannot be resolved fails as an invalid path.
@@ -1559,53 +1590,4 @@ fn test_restore_rejects_a_missing_save_folder() {
     let result = restore_backup(&folder, &dir.path().join("missing"));
 
     assert_eq!(result, Err("Invalid save path".to_string()));
-}
-
-/// Requirement: a program that holds a live save for a moment does not fail the restore.
-/// Not redundant: the `retry_transient` tests do not show that a restore rename is retried.
-#[cfg(windows)]
-#[test]
-fn test_restore_waits_for_a_briefly_held_live_save() {
-    use std::os::windows::fs::OpenOptionsExt;
-
-    const FILE_SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
-
-    let (dir, folder) = save_dir_with_slot_backup(&[
-        ("gamesave_0.sav", "backup"),
-        ("gamesave_0.sav.bak", "backup bak"),
-    ]);
-    let save_dir = dir.path();
-    fs::write(save_dir.join("gamesave_0.sav"), "live").unwrap();
-    // Without delete sharing, so the file cannot be replaced while the handle is open.
-    let held = File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ_AND_WRITE)
-        .open(save_dir.join("gamesave_0.sav"))
-        .unwrap();
-
-    let result = std::thread::scope(|scope| {
-        scope.spawn(move || {
-            // The `.bak` is renamed just before the main save, so the hold starts to count here
-            // and not at a fixed time after the start, which a slow runner can miss.
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            let bak = save_dir.join("gamesave_0.sav.bak");
-            while fs::read_to_string(&bak).ok().as_deref() != Some("backup bak")
-                && std::time::Instant::now() < deadline
-            {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            std::thread::sleep(Duration::from_millis(60));
-            drop(held);
-        });
-        restore_backup(&folder, save_dir)
-    });
-
-    result.unwrap();
-    assert_eq!(
-        live_files(save_dir),
-        files(&[
-            ("gamesave_0.sav", "backup"),
-            ("gamesave_0.sav.bak", "backup bak"),
-        ])
-    );
 }

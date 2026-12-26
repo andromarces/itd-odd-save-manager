@@ -380,6 +380,40 @@ mod tests {
         }
     }
 
+    /// Requirement: the Windows error of a rename over a held file counts as transient.
+    /// Not redundant: the other retry tests build their errors and do not take one from Windows.
+    #[cfg(windows)]
+    #[test]
+    fn test_retry_transient_retries_a_rename_over_a_held_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
+
+        let dir = tempdir().unwrap();
+        let (source, target) = (dir.path().join("new"), dir.path().join("live"));
+        fs::write(&source, "new").unwrap();
+        fs::write(&target, "old").unwrap();
+        let mut held = Some(
+            fs::File::options()
+                .read(true)
+                .share_mode(FILE_SHARE_READ_AND_WRITE)
+                .open(&target)
+                .unwrap(),
+        );
+        let mut attempts = 0;
+
+        retry_transient(|| {
+            attempts += 1;
+            let result = fs::rename(&source, &target);
+            drop(held.take());
+            result
+        })
+        .unwrap();
+
+        assert_eq!(attempts, 2);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+    }
+
     /// Requirement: the retry is bounded and other errors are returned at once.
     /// Not redundant: guards the limits that the success case does not reach.
     #[test]
