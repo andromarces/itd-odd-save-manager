@@ -72,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The batch delete dialog always opens with "Delete all except latest" and "Exclude locked backups" selected.
 - A batch delete that cannot delete every backup shows an error with the number deleted and the number failed, and reloads the list.
 - Launch Game, Set Path, and Auto Detect Save Path keep the keyboard focus after their action, unless the focus moved to another control during the action. Launch Game shows "Launching..." and is disabled while the launch request runs.
+- Refresh Backups keeps the keyboard focus after a refresh, one started by a backup update included, unless the focus moved to another control during the refresh.
 - The Log tab opens at the newest entry.
 - A failure to watch for backup updates is written to the activity log.
 - An error in the configuration status keeps the normal status layout and changes only its color.

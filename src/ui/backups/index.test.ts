@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { listen } from "@tauri-apps/api/event";
 import { createBackupsFeature } from ".";
 import { MasterDeleteController } from "./dialog";
 import { renderAppShell, type AppElements } from "../dom";
@@ -11,6 +12,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("../utils", async (importOriginal) => ({
   getElement: (await importOriginal<typeof import("../utils")>()).getElement,
+  holdFocus: (await importOriginal<typeof import("../utils")>()).holdFocus,
   safeInvoke: vi.fn(),
   logActivity: vi.fn(),
   formatDate: vi.fn((d: string) => d),
@@ -464,6 +466,129 @@ describe("createBackupsFeature - refresh button state", () => {
     expect(elements.refreshBackupsButton.disabled).toBe(true);
 
     feature.destroy();
+  });
+});
+
+describe("createBackupsFeature - refresh button focus", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(safeInvoke).mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  /**
+   * Creates the feature with a focused refresh button, over loads that the test settles in order.
+   */
+  function setupFocusedRefresh() {
+    const elements = setupDom();
+    const button = elements.refreshBackupsButton;
+    button.disabled = false;
+    button.focus();
+
+    const settlers: (() => void)[] = [];
+    vi.mocked(safeInvoke).mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          settlers.push(() => (resolve as (value: unknown) => void)(listOf())),
+        ),
+    );
+
+    const feature = createBackupsFeature(elements);
+    const emitUpdate = () => void vi.mocked(listen).mock.calls[0][1](undefined as never);
+
+    /** Ends one load, by request order, and flushes its continuations. */
+    async function settle(index: number): Promise<void> {
+      settlers[index]();
+      await new Promise((resolve) => setTimeout(resolve));
+    }
+
+    /**
+     * Moves the focus to the page body without a focus on another element, as Chromium does when
+     * the focused button is disabled.
+     */
+    function dropFocus(): void {
+      const { parentNode, nextSibling } = button;
+      button.remove();
+      parentNode!.insertBefore(button, nextSibling);
+      expect(document.activeElement).toBe(document.body);
+    }
+
+    return { elements, button, feature, emitUpdate, settle, dropFocus };
+  }
+
+  // Requirement: Refresh keeps the focus after a load, one from an event included.
+  // Not redundant: the busy state tests do not check the focus.
+  it.each(["a click", "a backups-updated event"])(
+    "gives the focus back after a refresh from %s",
+    async (source) => {
+      const { button, emitUpdate, settle, dropFocus } = setupFocusedRefresh();
+
+      if (source === "a click") button.click();
+      else emitUpdate();
+      dropFocus();
+      await settle(0);
+
+      expect(document.activeElement).toBe(button);
+    },
+  );
+
+  // Requirement: a focus that moved during a load stays where it was put.
+  // Not redundant: the restore test has no element that takes the focus.
+  it.each([
+    ["keeps it", false],
+    ["loses it to the body", true],
+  ])("does not take the focus back when another element %s", async (_name, leaves) => {
+    const { elements, feature, settle, dropFocus } = setupFocusedRefresh();
+    const other = elements.masterDeleteButton;
+
+    void feature.loadBackups();
+    dropFocus();
+    other.focus();
+    if (leaves) other.blur();
+    await settle(0);
+
+    expect(document.activeElement).toBe(leaves ? document.body : other);
+  });
+
+  // Requirement: with overlapping loads, the focus returns only after the last one.
+  // Not redundant: only this test checks the focus across a queued and a forced load.
+  it.each([
+    ["an event queues a follow-up", false],
+    ["a forced load abandons the first", true],
+  ])("gives the focus back after the last load when %s", async (_name, force) => {
+    const { button, feature, emitUpdate, settle, dropFocus } = setupFocusedRefresh();
+
+    button.click();
+    dropFocus();
+    if (force) void feature.loadBackups(true);
+    else emitUpdate();
+    await settle(0);
+
+    expect(button.disabled).toBe(true);
+    expect(document.activeElement).toBe(document.body);
+
+    await settle(1);
+
+    expect(document.activeElement).toBe(button);
+  });
+
+  // Requirement: a button that became unavailable during a load stays disabled and gets no focus.
+  // Not redundant: the availability test starts without the focus on the button.
+  it("does not restore the focus to a button that became unavailable during the load", async () => {
+    const { button, feature, settle, dropFocus } = setupFocusedRefresh();
+
+    button.click();
+    dropFocus();
+    feature.setRefreshAvailability(false);
+    const focus = vi.spyOn(button, "focus");
+    await settle(0);
+
+    expect(button.disabled).toBe(true);
+    expect(focus).not.toHaveBeenCalled();
   });
 });
 
