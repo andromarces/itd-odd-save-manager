@@ -1,1 +1,1 @@
-vp staged
+node scripts/run-staged-locked.mjs
