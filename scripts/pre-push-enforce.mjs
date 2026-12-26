@@ -35,11 +35,11 @@ const EXPORTED_ARROW_RE = /^\s*export\s+const\s+(\w+)\s*=\s*(async\s+)?\(/;
 const RUST_PUB_FN_RE = /^\s*pub\s+(async\s+)?fn\s+(\w+)\s*[<(]/;
 
 const SECRET_PATTERNS = [
-  /\b(password|passwd|pwd)\s*[=:]\s*\S+/i,
-  /\b(api[_-]?key|apikey)\s*[=:]\s*\S+/i,
-  /\b(secret|token)\s*[=:]\s*(?!\w+\s*\()(?!\w+\.\w)\S+/i,
-  /\b(private[_-]?key)\s*[=:]\s*\S+/i,
-  /-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----/,
+  /(password|passwd|pwd)["']?\s*[=:]\s*\S+/i,
+  /(api[_-]?key|apikey)["']?\s*[=:]\s*\S+/i,
+  /(secret|token)(_\w+)?["']?\s*[=:]\s*(?!\w+\s*\()(?!\w+\.\w)\S+/i,
+  /(private[_-]?key)["']?\s*[=:]\s*\S+/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ];
 
 const NOSCAN_RE = /\bnoscan\b/i;
