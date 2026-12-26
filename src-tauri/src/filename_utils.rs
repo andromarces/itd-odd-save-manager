@@ -172,8 +172,8 @@ pub struct BackupFolderInfo {
 ///
 /// Accepts the optional suffix of `split_backup_suffix`. If parsing fails, returns None. The
 /// timestamp of a repeated local hour is its first pass; see `resolve_backup_instant`. A local
-/// time that a clock change skips reads as the first instant after the gap, which keeps the order
-/// of the names.
+/// time that a clock change skips reads as the first instant after the gap, so it never reads later
+/// than a later local time.
 pub fn parse_backup_folder_name(folder_name: &str) -> Option<BackupFolderInfo> {
     parse_backup_folder_name_in(folder_name, TimeZone::system())
 }
@@ -366,7 +366,8 @@ mod tests {
         );
     }
 
-    /// Requirement: the folder names of existing backups parse and format back to the same text.
+    /// Requirement: the folder names of existing backups, at local times that exist, parse and
+    /// format back to the same text.
     /// Not redundant: the other tests do not compare the text, and none reads 12 AM or 12 PM.
     #[test]
     fn test_existing_folder_names_round_trip() {

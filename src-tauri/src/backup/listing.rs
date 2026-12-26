@@ -78,6 +78,8 @@ fn list_backups(
 pub(crate) fn sort_newest_first(backups: &mut [BackupInfo]) {
     backups.sort_by_cached_key(|backup| {
         Reverse((
+            // known-limit: the offset in `modified` has whole minutes, so the order is exact only for
+            // dates after January 1972.
             backup.modified.parse::<Timestamp>().ok(),
             filename_utils::split_backup_name(&backup.filename).map(|(_, local)| local),
             filename_utils::split_backup_suffix(&backup.filename).map(|(_, suffix)| suffix),
