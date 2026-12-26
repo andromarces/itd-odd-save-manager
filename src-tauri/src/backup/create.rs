@@ -3,7 +3,7 @@ use super::common::{HASH_FILE_NAME, LOCKED_FILE_NAME};
 use super::data::{build_save_paths, read_source_metadata, BackupInfo, SavePaths, SourceMetadata};
 use super::hashing::calculate_hash;
 #[cfg(test)]
-use super::index::BackupStore;
+use super::index::{lock_store, BackupStore};
 use super::index::{BackupIndex, IndexEntry};
 #[cfg(test)]
 use super::listing::get_backups;
@@ -40,8 +40,8 @@ fn create_staging_dir(backup_root: &Path) -> Result<PathBuf, String> {
 }
 
 /// Removes the staging folders that a crash left in `backup_root`. A failure is logged only.
-/// A folder of the current process is kept, because an overlapping batch can still be copying into
-/// it. Its name carries another process id at a later app start.
+/// A folder of the current process is kept, so a folder that this process writes is never removed.
+/// Its name carries another process id at a later app start.
 pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
     let entries = match fs::read_dir(backup_root) {
         Ok(entries) => entries,
@@ -64,7 +64,7 @@ pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
 }
 
 /// Runs `operation` up to 10 times, 50 ms apart, while it fails in a way that another open handle
-/// (virus scanner, indexer, sync client) or an overlapping batch causes. Returns the last result.
+/// (virus scanner, indexer, sync client) causes. Returns the last result.
 /// Only for a step on files inside `.backups`, whose input cannot change between attempts.
 fn retry_transient<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..10 {
@@ -94,8 +94,7 @@ fn remove_staging_dir(path: &Path) {
 /// Renames the staging folder to `base_name`, or to `base_name (2)`, `(3)`, and so on, and returns
 /// the name used. The name is looked up before the rename, so a name that exists at that time is
 /// never picked, and a backup folder with content is never replaced. Each attempt of
-/// `retry_transient` looks the name up again, so a name that an overlapping batch took in between
-/// is skipped.
+/// `retry_transient` looks the name up again, so a name that was taken in between is skipped.
 fn publish_staging_dir(backup_root: &Path, staging: &Path, base_name: &str) -> io::Result<String> {
     retry_transient(|| {
         let mut name = base_name.to_string();
@@ -139,7 +138,7 @@ fn create_backup_folder(
 /// later attempt can read a newer save than the hash, the metadata, or the other file.
 fn copy_save_files(paths: &SavePaths, target_dir: &Path) -> Result<(), String> {
     fs::copy(&paths.main_path, target_dir.join(&paths.main_filename)).map_err(|e| e.to_string())?;
-    if paths.bak_path.exists() {
+    if paths.bak_path.try_exists().map_err(|e| e.to_string())? {
         fs::copy(&paths.bak_path, target_dir.join(&paths.bak_filename))
             .map_err(|e| e.to_string())?;
     }
@@ -268,7 +267,7 @@ pub(crate) fn perform_backup_for_game_internal(
     backups: &[BackupInfo],
 ) -> Result<Option<PathBuf>, String> {
     let paths = build_save_paths(save_dir, game_number);
-    if !paths.main_path.exists() {
+    if !paths.main_path.try_exists().map_err(|e| e.to_string())? {
         if paths.bak_path.exists() {
             log::info!(
                 "Only .bak exists for game {}, skipping backup.",
@@ -300,6 +299,7 @@ pub(crate) fn perform_backup_for_game_internal(
     let base_name = filename_utils::format_backup_folder_name(game_number, &source.modified_dt);
     let folder_name = create_backup_folder(&paths, backup_root, &base_name, &hash)?;
     let target_dir = backup_root.join(&folder_name);
+    log::info!("Created backup for game {}: {:?}", game_number, target_dir);
 
     // 4. Enforce the limit, only now that the new backup is complete. `backups` was listed before
     // the copy: it can name the new folder when that folder was removed after the listing, and a
@@ -336,6 +336,7 @@ pub fn perform_backup_for_game(
         return Err(format!("Save directory does not exist: {:?}", save_dir));
     }
 
+    let _store_lock = lock_store();
     let mut store = BackupStore::new(save_dir)?;
     let backups = get_backups(save_dir, true, Some(game_number)).unwrap_or_default();
 
@@ -392,6 +393,28 @@ mod tests {
             assert_eq!(result.unwrap_err().kind(), kind);
             assert_eq!(calls, attempts, "{kind:?}");
         }
+    }
+
+    /// Requirement: a failed check of a save or its `.bak` file is an error, not a missing file.
+    /// Not redundant: the other tests use paths that can be checked.
+    #[test]
+    fn test_failed_existence_check_is_an_error() {
+        let dir = tempdir().unwrap();
+        let backup_root = dir.path().join("backups");
+        fs::create_dir(&backup_root).unwrap();
+        fs::write(dir.path().join("gamesave_0.sav"), "data").unwrap();
+        // A NUL byte makes the check fail on every platform.
+        let unreadable = dir.path().join("bad\0name");
+
+        let mut index = BackupIndex::default();
+        let main =
+            perform_backup_for_game_internal(&unreadable, &backup_root, 0, &mut index, 100, &[]);
+        let mut paths = build_save_paths(dir.path(), 0);
+        paths.bak_path = unreadable.clone();
+        let bak = create_backup_folder(&paths, &backup_root, "name", "hash");
+
+        assert_eq!((main.is_err(), bak.is_err()), (true, true));
+        assert_eq!(fs::read_dir(&backup_root).unwrap().count(), 0);
     }
 
     /// Requirement: a failed publish returns the error and removes the staging folder.

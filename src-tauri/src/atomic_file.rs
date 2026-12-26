@@ -1,5 +1,6 @@
 // ITD ODD Save Manager by andromarces
 
+use crate::startup_log::startup_log;
 use serde::de::DeserializeOwned;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -74,6 +75,7 @@ fn preserve_copy(path: &Path, bytes: &[u8], stamp: &str) -> io::Result<PathBuf> 
 }
 
 /// Writes `contents` to `path` so that readers see either the old or the new file, never a partial one.
+/// A file that already holds `contents` is not written again.
 ///
 /// If `path` already holds a file that does not parse as `T`, the bytes are first copied to
 /// `<name>.corrupt-<timestamp>[-n]`. If that copy fails, or the file cannot be read, the save
@@ -93,17 +95,23 @@ fn write_atomic_with_stamp<T: DeserializeOwned>(
     stamp: &str,
 ) -> io::Result<()> {
     match fs::read(path) {
+        Ok(existing) if existing == contents => return Ok(()),
         Ok(existing) => {
             if serde_json::from_slice::<T>(&existing).is_err() {
                 let preserved = preserve_copy(path, &existing, stamp).inspect_err(|e| {
-                    log::error!("Failed to preserve damaged file {:?}: {}", path, e)
+                    startup_log!(Error, "Failed to preserve damaged file {:?}: {}", path, e)
                 })?;
-                log::error!("Damaged file {:?} preserved at {:?}", path, preserved);
+                startup_log!(
+                    Error,
+                    "Damaged file {:?} preserved at {:?}",
+                    path,
+                    preserved
+                );
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => {
-            log::error!("Failed to read {:?} before overwrite: {}", path, e);
+            startup_log!(Error, "Failed to read {:?} before overwrite: {}", path, e);
             return Err(e);
         }
     }
@@ -130,18 +138,30 @@ pub(crate) fn load_json<T: DeserializeOwned>(path: &Path, label: &str) -> Option
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            log::info!("{} file not found at {:?}", label, path);
+            startup_log!(Info, "{} file not found at {:?}", label, path);
             return None;
         }
         Err(e) => {
-            log::error!("Failed to read {} file {:?}: {}", label, path, e);
+            startup_log!(Error, "Failed to read {} file {:?}: {}", label, path, e);
             return None;
         }
     };
     match serde_json::from_slice(&bytes) {
         Ok(value) => Some(value),
         Err(e) => {
-            log::error!("Failed to parse {} file {:?}: {}", label, path, e);
+            // A data error quotes the unexpected value, which can be note text.
+            let detail = if e.is_data() {
+                format!("unexpected data at line {} column {}", e.line(), e.column())
+            } else {
+                e.to_string()
+            };
+            startup_log!(
+                Error,
+                "Failed to parse {} file {:?}: {}",
+                label,
+                path,
+                detail
+            );
             None
         }
     }
@@ -297,5 +317,26 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read(&path).unwrap(), b"{trunc");
         assert_eq!(dir_entries(dir.path()), vec![path]);
+    }
+
+    /// Requirement: the error entry for a wrongly typed file holds no file content, such as note text.
+    /// Not redundant: the other damaged-file tests use syntax errors and do not observe the log.
+    #[test]
+    fn test_load_json_data_error_does_not_log_file_content() {
+        use std::collections::HashMap;
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("data.json");
+        fs::write(&path, br#"{"notes":"private note"}"#).unwrap();
+
+        let (loaded, entries) = crate::test_log::capture(|| {
+            load_json::<HashMap<String, HashMap<String, String>>>(&path, "test")
+        });
+
+        assert!(loaded.is_none());
+        assert!(
+            matches!(&entries[..], [(log::Level::Error, m)] if !m.contains("private note")),
+            "unexpected entries: {entries:#?}"
+        );
     }
 }

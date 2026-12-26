@@ -38,6 +38,7 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     let tray = TrayIconBuilder::new()
         .menu(&menu)
+        .show_menu_on_left_click(false)
         .on_menu_event(|app: &AppHandle<R>, event: tauri::menu::MenuEvent| {
             match event.id().as_ref() {
                 "quit" => {
@@ -49,7 +50,9 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 "launch" => {
                     let app_handle = app.clone();
                     async_runtime::spawn(async move {
-                        let _ = game_manager::launch_game(app_handle).await;
+                        if let Err(e) = game_manager::launch_game(app_handle).await {
+                            log::warn!("Failed to launch the game from the tray menu: {}", e);
+                        }
                     });
                 }
                 _ => {}
