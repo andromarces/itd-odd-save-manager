@@ -54,12 +54,22 @@ Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) ho
 
 ### pre-commit
 
-Runs `vp staged` (the `staged` block in `vite.config.ts`) on the staged files:
+Runs `scripts/run-staged-locked.mjs`, which runs `vp staged` (the `staged` block in `vite.config.ts`) on the staged files:
 
 - **All files** (`*`): formatted with `oxfmt --no-error-on-unmatched-pattern`. `oxfmt` selects the file types that it supports and skips the other files.
 - **Rust files** (`**/*.rs`): formatted with `rustfmt --edition 2024`. `rustfmt` also formats the modules that those files declare.
 
 The hook does not lint.
+
+`vp staged` keeps a backup in the Git stash, which linked work trees share. So the script takes a lock on `staged-hook.lock.db` in the shared Git directory before it runs `vp staged`. Keep that file.
+
+A commit waits about 120 s for the lock and then fails. Wait for the other commits to end, or end a stuck `vp staged` process, then commit again.
+
+In a repository with a commit, the hook formats and commits the staged part of a partly staged file, and the unstaged changes stay in the work tree. A failed task, or an unstaged edit that conflicts with the formatter changes, stops the commit. The index and work tree then return to their state before the hook.
+
+Before the first commit, `vp staged` takes no backup. A failed task or a conflict can then leave changes in the index, and the unstaged edit in a patch file under `lint-staged/` in the Git directory.
+
+A killed hook can leave a `lint-staged automatic backup` entry in `git stash list`. Inspect it before you drop it, because it can hold changes that the work tree lacks.
 
 ### pre-push
 
