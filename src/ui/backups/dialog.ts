@@ -1,4 +1,4 @@
-import { invokeAction, logActivity, withBusyButton } from "../../ui_utils";
+import { invokeAction, logActivity, withBusyButton } from "../utils";
 import type { AppElements } from "../dom";
 import type { BackupList } from "../types";
 

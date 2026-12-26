@@ -1,14 +1,14 @@
-import { formatDate, invokeAction, logActivity } from "../ui_utils";
+import { formatDate, invokeAction, logActivity } from "../utils";
 import { listen } from "@tauri-apps/api/event";
-import type { AppElements } from "./dom";
-import type { BackupInfo, BackupList } from "./types";
+import type { AppElements } from "../dom";
+import type { BackupInfo, BackupList } from "../types";
 import {
   createBackupRow,
   createNoteRow,
   getBackupDisplayName,
   buildRestoreConfirmationMessage,
-} from "./backups/render";
-import { MasterDeleteController } from "./backups/dialog";
+} from "./render";
+import { MasterDeleteController } from "./dialog";
 
 type BackupsElements = Pick<
   AppElements,

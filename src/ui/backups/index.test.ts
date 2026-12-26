@@ -1,22 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { createBackupsFeature } from "./backups";
-import { MasterDeleteController } from "./backups/dialog";
-import { renderAppShell, type AppElements } from "./dom";
-import type { BackupInfo, BackupList } from "./types";
-import { invokeAction } from "../ui_utils";
+import { createBackupsFeature } from ".";
+import { MasterDeleteController } from "./dialog";
+import { renderAppShell, type AppElements } from "../dom";
+import type { BackupInfo, BackupList } from "../types";
+import { invokeAction } from "../utils";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
 }));
 
-vi.mock("../ui_utils", async (importOriginal) => ({
-  getElement: (await importOriginal<typeof import("../ui_utils")>()).getElement,
+vi.mock("../utils", async (importOriginal) => ({
+  getElement: (await importOriginal<typeof import("../utils")>()).getElement,
   invokeAction: vi.fn(),
   logActivity: vi.fn(),
   formatDate: vi.fn((d: string) => d),
 }));
 
-vi.mock("./backups/dialog", () => ({
+vi.mock("./dialog", () => ({
   MasterDeleteController: vi.fn().mockImplementation(function () {
     return { open: vi.fn(), destroy: vi.fn() };
   }),

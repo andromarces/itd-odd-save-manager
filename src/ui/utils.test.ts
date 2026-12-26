@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { getInvokeErrorMessage } from "./ui_utils";
+import { getInvokeErrorMessage } from "./utils";
 
 describe("getInvokeErrorMessage", () => {
   it("returns the message for Error instances", () => {

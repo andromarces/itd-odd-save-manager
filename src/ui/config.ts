@@ -4,7 +4,7 @@ import {
   safeInvoke,
   updateStatus,
   withBusyButton,
-} from "../ui_utils";
+} from "./utils";
 import type { AppElements } from "./dom";
 import type { AppConfig, StatusType } from "./types";
 

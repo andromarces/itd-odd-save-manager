@@ -3,14 +3,14 @@ import { renderAppShell, type AppElements } from "../dom";
 import { createBackupsFeature } from "../backups";
 import type { BackupList } from "../types";
 import { MasterDeleteController } from "./dialog";
-import * as uiUtils from "../../ui_utils";
+import * as uiUtils from "../utils";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
 }));
 
-vi.mock("../../ui_utils", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../ui_utils")>();
+vi.mock("../utils", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../utils")>();
   return {
     ...actual,
     invokeAction: vi.fn(),

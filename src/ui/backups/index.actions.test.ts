@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { createBackupsFeature } from "./backups";
-import { renderAppShell } from "./dom";
-import { setupSettingsFeature } from "./settings";
+import { createBackupsFeature } from ".";
+import { renderAppShell } from "../dom";
+import { setupSettingsFeature } from "../settings";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { BackupInfo } from "../types";
 import { createBackupRow, createNoteRow, getBackupDisplayName } from "./render";
-import { formatDate } from "../../ui_utils";
+import { formatDate } from "../utils";
 
 /**
  * Creates a backup info object for render tests.

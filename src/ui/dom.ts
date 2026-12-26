@@ -1,4 +1,4 @@
-import { getElement } from "../ui_utils";
+import { getElement } from "./utils";
 
 export interface AppElements {
   detectButton: HTMLButtonElement;

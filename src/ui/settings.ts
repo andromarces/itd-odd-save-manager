@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { invokeAction, logActivity } from "../ui_utils";
+import { invokeAction, logActivity } from "./utils";
 import type { AppElements } from "./dom";
 import type { AppConfig } from "./types";
 

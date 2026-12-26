@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isInitWatcherDeferredError } from "../watcher_init";
-import { getInvokeErrorMessage, logActivity } from "../ui_utils";
+import { getInvokeErrorMessage, logActivity } from "./utils";
 
 /**
  * Initializes the watcher after the UI is painted, retrying until visible.
