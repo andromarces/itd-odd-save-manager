@@ -478,14 +478,19 @@ mod tests {
     fn test_load_config_from_path_existing() {
         let temp_dir = tempdir().expect("failed to create temp dir");
         let config_path = temp_dir.path().join("config.json");
-        // Literal text pins the JSON key names. Each value differs from the field default.
-        let json = r#"{"save_path":"TestPath","auto_launch_game":true,"auto_close":true,"max_backups_per_game":200}"#;
+        let config = AppConfig {
+            save_path: Some("TestPath".to_string()),
+            auto_launch_game: true,
+            auto_close: false,
+            max_backups_per_game: 200,
+        };
+        let json = serde_json::to_string(&config).unwrap();
         fs::write(&config_path, json).expect("failed to write config");
 
         let loaded = load_config_from_path(&config_path);
         assert_eq!(loaded.save_path, Some("TestPath".to_string()));
         assert!(loaded.auto_launch_game);
-        assert!(loaded.auto_close);
+        assert!(!loaded.auto_close);
         assert_eq!(loaded.max_backups_per_game, 200);
     }
 
@@ -535,28 +540,31 @@ mod tests {
     fn test_save_config_round_trip() {
         let temp_dir = tempdir().expect("failed to create temp dir");
         let config_path = temp_dir.path().join("config.json");
-        let config = AppConfig {
-            save_path: Some("RoundTrip".to_string()),
-            auto_launch_game: true,
-            auto_close: true,
-            max_backups_per_game: 50,
-        };
-        save_config_to_path(&config, &config_path).unwrap();
-        let written: serde_json::Value =
-            serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
-        assert_eq!(
-            written,
-            serde_json::json!({
-                "save_path": "RoundTrip",
-                "auto_launch_game": true,
-                "auto_close": true,
-                "max_backups_per_game": 50
-            })
-        );
-        assert_eq!(
-            load_config_from_path(&config_path).save_path,
-            Some("RoundTrip".to_string())
-        );
+        for save_path in ["RoundTrip", r"C:\Test"] {
+            let config = AppConfig {
+                save_path: Some(save_path.to_string()),
+                auto_launch_game: true,
+                auto_close: true,
+                max_backups_per_game: 50,
+            };
+            save_config_to_path(&config, &config_path).unwrap();
+            let written: serde_json::Value =
+                serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+            assert_eq!(
+                written,
+                serde_json::json!({
+                    "save_path": save_path,
+                    "auto_launch_game": true,
+                    "auto_close": true,
+                    "max_backups_per_game": 50
+                })
+            );
+            let loaded = load_config_from_path(&config_path);
+            assert_eq!(loaded.save_path, Some(save_path.to_string()));
+            assert!(loaded.auto_launch_game);
+            assert!(loaded.auto_close);
+            assert_eq!(loaded.max_backups_per_game, 50);
+        }
         assert!(!fs::read_dir(temp_dir.path()).unwrap().any(|entry| entry
             .unwrap()
             .file_name()

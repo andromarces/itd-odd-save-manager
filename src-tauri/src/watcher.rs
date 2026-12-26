@@ -337,13 +337,19 @@ mod tests {
         assert_eq!(game_0.len(), 2, "limit must still prune the healthy game");
     }
 
-    /// Verifies that FileWatcher can start and stop without error.
+    /// Verifies that FileWatcher can start and stop without error, and that a start without a
+    /// callback backs up an existing save.
     #[test]
     fn test_file_watcher_lifecycle() {
         let watcher = FileWatcher::new();
         let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("gamesave_1.sav"), "data1").unwrap();
         assert!(watcher.start(dir.path().to_path_buf(), 100, None).is_ok());
+        // Joins the debounce thread, which runs the initial scan before it checks for shutdown.
         watcher.stop();
+
+        let backups = crate::backup::get_backups(dir.path(), true, None).unwrap();
+        assert_eq!(backups.len(), 1, "Initial scan should not need a callback");
     }
 
     /// Ensures that a previous shutdown token remains signaled after restarting the watcher.

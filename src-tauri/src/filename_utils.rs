@@ -223,6 +223,20 @@ mod tests {
             })
         );
 
+        assert_eq!(
+            parse_path(Path::new("gamesave_1.sav")),
+            Some(SaveFileInfo {
+                game_number: 1,
+                is_bak: false
+            })
+        );
+        assert_eq!(
+            parse_path(Path::new("gamesave_1.sav.bak")),
+            Some(SaveFileInfo {
+                game_number: 1,
+                is_bak: true
+            })
+        );
         assert_eq!(parse_path(Path::new("other.txt")), None);
         assert_eq!(parse_path(Path::new("gamesave_abc.sav")), None);
     }
