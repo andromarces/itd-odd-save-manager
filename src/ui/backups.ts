@@ -12,7 +12,6 @@ import { MasterDeleteController } from "./backups/dialog";
 
 type BackupsElements = Pick<
   AppElements,
-  | "manualInput"
   | "refreshBackupsButton"
   | "backupsTable"
   | "backupsList"
@@ -38,9 +37,10 @@ export interface BackupsFeature {
 export function createBackupsFeature(elements: BackupsElements): BackupsFeature {
   let currentBackups: BackupInfo[] = [];
   let currentBackupsMap = new Map<string, BackupInfo>();
-  let rowMap = new Map<string, HTMLTableRowElement>();
+  const busyPaths = new Set<string>();
   let loadInFlight: Promise<void> | null = null;
   let loadGeneration = 0;
+  let settledGeneration = 0;
   let pendingRefresh = false;
   let activeLoadCount = 0;
   let capturedButtonText: string | null = null;
@@ -53,17 +53,15 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   });
 
   /**
-   * Returns the table row for a backup by its path, or undefined if not rendered.
-   */
-  function findRowByBackupId(id: string): HTMLTableRowElement | undefined {
-    return rowMap.get(id);
-  }
-
-  /**
-   * Renders the list of backups into the table body.
+   * Renders the list of backups into the table body. Focus on a row button moves
+   * to the button of the same action and backup, without scrolling.
    */
   function renderBackups(backups: BackupInfo[]): void {
-    rowMap = new Map();
+    const active = document.activeElement;
+    const focused =
+      active instanceof HTMLButtonElement && elements.backupsList.contains(active)
+        ? active.dataset
+        : null;
 
     if (backups.length === 0) {
       elements.backupsList.innerHTML =
@@ -73,15 +71,24 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
 
     const fragment = document.createDocumentFragment();
     backups.forEach((backup) => {
-      const row = createBackupRow(backup);
-      rowMap.set(backup.path, row);
-      fragment.appendChild(row);
+      fragment.appendChild(createBackupRow(backup));
       if (backup.note) {
         fragment.appendChild(createNoteRow(backup.note));
       }
     });
 
     elements.backupsList.replaceChildren(fragment);
+
+    if (focused) {
+      // Dataset comparison, because a Windows path in a selector needs escaping.
+      Array.from(elements.backupsList.querySelectorAll("button"))
+        .find(
+          (button) =>
+            button.dataset.backupId === focused.backupId &&
+            button.dataset.action === focused.action,
+        )
+        ?.focus({ preventScroll: true });
+    }
   }
 
   /**
@@ -129,8 +136,6 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
    * it, keeping the button in the busy state for the full duration.
    */
   function loadBackups(force = false): Promise<void> {
-    if (!elements.manualInput.value) return Promise.resolve();
-
     if (force) {
       loadGeneration++; // Invalidate any in-flight result
       loadInFlight = null; // Abandon deduplication so a fresh request starts
@@ -153,7 +158,6 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         {
           onError: () => {
             if (generation !== loadGeneration) return;
-            rowMap = new Map();
             elements.backupsList.innerHTML =
               '<tr><td colspan="3" class="error">Failed to load backups</td></tr>';
           },
@@ -166,6 +170,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         renderBackups(backups);
         logActivity(`Loaded ${backups.length} backups.`);
       }
+      if (generation === loadGeneration) settledGeneration = generation;
     })().finally(() => {
       if (loadInFlight === promise) {
         loadInFlight = null;
@@ -194,6 +199,17 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   }
 
   /**
+   * Reloads after a change. Resolves when this load, or a later one that
+   * superseded it, has updated the table.
+   */
+  async function reloadBackups(): Promise<void> {
+    const load = loadBackups(true);
+    const generation = loadGeneration;
+    await load;
+    while (settledGeneration < generation && loadInFlight) await loadInFlight;
+  }
+
+  /**
    * Toggles the lock status of a backup.
    */
   async function toggleBackupLock(backup: BackupInfo): Promise<void> {
@@ -204,26 +220,10 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         locked: !backup.locked,
       },
       "toggle backup lock",
-      {
-        onError: () => logActivity(`Failed to toggle lock for ${backup.filename}`),
-      },
+      { alertOnError: true },
     );
 
-    if (success !== undefined) {
-      // Update local state
-      backup.locked = !backup.locked;
-
-      const row = findRowByBackupId(backup.path);
-
-      if (row) {
-        const newRow = createBackupRow(backup);
-        rowMap.set(backup.path, newRow);
-        elements.backupsList.replaceChild(newRow, row);
-      } else {
-        // Fallback if row not found (shouldn't happen usually)
-        renderBackups(currentBackups);
-      }
-    }
+    if (success !== undefined) await reloadBackups();
   }
 
   /**
@@ -241,37 +241,10 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         note: newNote.trim() || null,
       },
       "set backup note",
-      {
-        onError: () => logActivity(`Failed to set note for ${backup.filename}`),
-      },
+      { alertOnError: true },
     );
 
-    if (success !== undefined) {
-      backup.note = newNote.trim() || null;
-      const row = findRowByBackupId(backup.path);
-
-      if (row) {
-        const newRow = createBackupRow(backup);
-        rowMap.set(backup.path, newRow);
-        elements.backupsList.replaceChild(newRow, row);
-
-        const nextSibling = newRow.nextElementSibling;
-        const hasNoteRow = nextSibling?.classList.contains("note-row");
-
-        if (backup.note) {
-          const newNoteRow = createNoteRow(backup.note);
-          if (hasNoteRow && nextSibling) {
-            elements.backupsList.replaceChild(newNoteRow, nextSibling);
-          } else {
-            newRow.insertAdjacentElement("afterend", newNoteRow);
-          }
-        } else if (hasNoteRow && nextSibling) {
-          elements.backupsList.removeChild(nextSibling);
-        }
-      } else {
-        renderBackups(currentBackups);
-      }
-    }
+    if (success !== undefined) await reloadBackups();
   }
 
   /**
@@ -293,22 +266,11 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
       "delete backup",
       {
         successLog: `Deleted backup: ${backup.filename}`,
-        onError: () => logActivity(`Failed to delete ${backup.filename}`),
+        alertOnError: true,
       },
     );
 
-    if (success !== undefined) {
-      // Find index by path, not object identity, to handle potential list refreshes
-      // Assumption: backup.path is unique and stable (canonicalized by backend)
-      // A missing entry means a concurrent refresh already replaced the list
-      // (and re-rendered the table) without the deleted backup, so nothing is left to do.
-      const index = currentBackups.findIndex((b) => b.path === backup.path);
-      if (index > -1) {
-        currentBackups.splice(index, 1);
-        currentBackupsMap.delete(backup.path);
-        renderBackups(currentBackups);
-      }
-    }
+    if (success !== undefined) await reloadBackups();
   }
 
   /**
@@ -333,31 +295,26 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     );
   }
 
+  const rowActions = new Map([
+    ["restore", restoreBackup],
+    ["lock", toggleBackupLock],
+    ["note", editBackupNote],
+    ["delete", deleteBackup],
+  ]);
+
   /**
-   * Handles delegated clicks on the backups table.
+   * Handles delegated clicks on the backups table. A backup whose action still
+   * runs ignores clicks. Buttons stay enabled, because a disabled button loses focus.
    */
   function handleBackupsTableClick(event: Event): void {
-    const target = event.target as HTMLElement;
-    const button = target.closest("button");
+    const button = (event.target as HTMLElement).closest("button");
+    const id = button?.dataset.backupId;
+    const backup = id ? currentBackupsMap.get(id) : undefined;
+    const action = rowActions.get(button?.dataset.action ?? "");
+    if (!backup || !action || busyPaths.has(backup.path)) return;
 
-    if (button && button.dataset.backupId) {
-      const id = button.dataset.backupId;
-      const backup = currentBackupsMap.get(id);
-
-      if (backup) {
-        const action = button.dataset.action;
-        if (action === "restore") {
-          void restoreBackup(backup);
-        } else if (action === "lock") {
-          void toggleBackupLock(backup);
-        } else if (action === "note") {
-          void editBackupNote(backup);
-        } else if (action === "delete") {
-          void deleteBackup(backup);
-        }
-      }
-      return;
-    }
+    busyPaths.add(backup.path);
+    void action(backup).finally(() => busyPaths.delete(backup.path));
   }
 
   const onMasterDeleteClick = () => masterDelete.open(currentBackups);

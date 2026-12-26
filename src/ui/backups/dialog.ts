@@ -137,9 +137,7 @@ export class MasterDeleteController {
             delete_locked: deleteLocked,
           },
           "batch delete",
-          {
-            onError: () => logActivity("Failed to perform batch delete."),
-          },
+          { alertOnError: true },
         );
       });
 

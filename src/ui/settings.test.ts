@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -98,5 +98,142 @@ describe("setupSettingsFeature max-backups normalization", () => {
     await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
     const args = vi.mocked(invoke).mock.calls[0][1] as Record<string, unknown>;
     expect(args["max_backups_per_game"]).toBe(3);
+  });
+});
+
+describe("setupSettingsFeature saving", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    vi.stubGlobal("alert", vi.fn());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  type Settings = {
+    auto_launch_game: boolean;
+    auto_close: boolean;
+    max_backups_per_game: number;
+  };
+
+  const initial: Settings = {
+    auto_launch_game: false,
+    auto_close: false,
+    max_backups_per_game: 100,
+  };
+
+  /**
+   * Creates the feature over a backend that stores settings. Each save stays
+   * pending until the test settles it.
+   */
+  async function setupFeature() {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { setupSettingsFeature } = await import("./settings");
+    const elements = createElements();
+    elements.maxBackupsInput.value = String(initial.max_backups_per_game);
+
+    let stored: Settings = { ...initial };
+    const saves: ((outcome: "stored" | "rejected" | "stored-then-failed") => void)[] = [];
+    vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
+      if (command === "get_config") return Promise.resolve({ save_path: null, ...stored });
+      return new Promise((resolve, reject) => {
+        saves.push((outcome) => {
+          if (outcome !== "rejected") stored = { ...(args as Settings) };
+          if (outcome === "stored") resolve(null);
+          else reject("write failed");
+        });
+      });
+    });
+    setupSettingsFeature(elements);
+
+    /** Changes one control as a user does. */
+    function change(input: HTMLInputElement, value: string | boolean): void {
+      if (typeof value === "boolean") input.checked = value;
+      else input.value = value;
+      input.dispatchEvent(new Event("change"));
+    }
+
+    /** Settles the oldest pending save and flushes its continuations. */
+    async function settle(outcome: "stored" | "rejected" | "stored-then-failed") {
+      await vi.waitFor(() => expect(saves.length).toBeGreaterThan(0));
+      saves.shift()?.(outcome);
+      await new Promise((resolve) => setTimeout(resolve));
+    }
+
+    /** Reads the three controls in the backend shape. */
+    function shown(): Settings {
+      return {
+        auto_launch_game: elements.autoLaunchCheck.checked,
+        auto_close: elements.autoCloseCheck.checked,
+        max_backups_per_game: Number(elements.maxBackupsInput.value),
+      };
+    }
+
+    return { elements, change, settle, shown, stored: () => stored };
+  }
+
+  // Requirement: exponent notation saves its full value; the other limit tests use plain digits.
+  it("saves 1000 for 1e3", async () => {
+    const { elements, change, settle, stored } = await setupFeature();
+
+    change(elements.maxBackupsInput, "1e3");
+    await settle("stored");
+
+    expect(stored().max_backups_per_game).toBe(1000);
+    expect(elements.maxBackupsInput.value).toBe("1000");
+  });
+
+  // Requirement: a failed save puts the saved values back in all three controls.
+  it.each(["autoLaunchCheck", "autoCloseCheck", "maxBackupsInput"] as const)(
+    "restores the controls after a failed %s save",
+    async (key) => {
+      const { elements, change, settle, shown } = await setupFeature();
+
+      change(elements[key], key === "maxBackupsInput" ? "5" : true);
+      await settle("rejected");
+
+      expect(shown()).toEqual(initial);
+    },
+  );
+
+  // Requirement: an older failure does not overwrite a newer edit that is saved; only overlap test of this order.
+  it("keeps a newer saved edit when an older pending save fails", async () => {
+    const { elements, change, settle, shown, stored } = await setupFeature();
+
+    change(elements.autoLaunchCheck, true);
+    change(elements.maxBackupsInput, "7");
+    await settle("rejected");
+    expect(elements.maxBackupsInput.value).toBe("7");
+    await settle("stored");
+
+    expect(shown()).toEqual(stored());
+    expect(stored().max_backups_per_game).toBe(7);
+  });
+
+  // Requirement: after a newer failure the controls show the older stored edit, not the loaded values.
+  it("restores the latest stored values when a newer pending save fails", async () => {
+    const { elements, change, settle, shown } = await setupFeature();
+
+    change(elements.autoLaunchCheck, true);
+    change(elements.maxBackupsInput, "7");
+    await settle("stored");
+    await settle("rejected");
+
+    expect(shown()).toEqual({ ...initial, auto_launch_game: true });
+  });
+
+  // Requirement: controls agree with the backend when it stores part of a save and then reports a failure.
+  it("shows what the backend stored when a save fails after the write", async () => {
+    const { elements, change, settle, shown, stored } = await setupFeature();
+
+    change(elements.autoCloseCheck, true);
+    await settle("stored-then-failed");
+
+    expect(shown()).toEqual(stored());
+    expect(elements.autoCloseCheck.checked).toBe(true);
   });
 });

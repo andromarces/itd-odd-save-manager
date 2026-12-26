@@ -1,8 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
   transformCallback: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
 }));
 
 /**
@@ -91,5 +95,85 @@ describe("restore confirmation message", () => {
     const emptyMessage = document.querySelector("#paths li.empty");
     expect(emptyMessage).not.toBeNull();
     expect(emptyMessage?.textContent).toBeTruthy();
+  });
+});
+
+describe("failed actions", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    setupDom();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("alert", vi.fn());
+    vi.stubGlobal("prompt", vi.fn().mockReturnValue("note text"));
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  // Requirement: each failed action gives one alert and one log entry; no other test uses the real alert and log path.
+  it.each([
+    ["lock", "toggle_backup_lock_command", '[data-action="lock"]'],
+    ["note", "set_backup_note_command", '[data-action="note"]'],
+    ["delete", "delete_backup_command", '[data-action="delete"]'],
+    ["batch delete", "batch_delete_backups_command", "#master-delete-confirm"],
+    ["settings", "set_game_settings", "#auto-close-check"],
+  ])("gives one alert and one log entry when %s fails", async (_name, failing, selector) => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === failing) return Promise.reject("disk full");
+      if (command === "get_backups_command") {
+        return Promise.resolve([
+          {
+            path: "C:\\Backups\\save_1.sav",
+            filename: "save_1.sav",
+            original_filename: "save_1.sav",
+            original_path: "C:\\Saves\\save_1.sav",
+            size: 1,
+            modified: "2025-01-01T12:00:00Z",
+            game_number: 0,
+            locked: false,
+            hash: "hash",
+          },
+        ]);
+      }
+      if (command === "get_config") {
+        return Promise.resolve({
+          save_path: null,
+          auto_launch_game: false,
+          auto_close: false,
+          max_backups_per_game: 100,
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const { renderAppShell } = await import("../ui/dom");
+    const { createBackupsFeature } = await import("../ui/backups");
+    const { setupSettingsFeature } = await import("../ui/settings");
+
+    const elements = renderAppShell();
+    elements.masterDeleteDialog.showModal = vi.fn();
+    elements.masterDeleteDialog.close = vi.fn();
+    const backups = createBackupsFeature(elements);
+    const settings = setupSettingsFeature(elements);
+    elements.manualInput.value = "C:\\Saves";
+    await backups.loadBackups();
+    elements.masterDeleteButton.click();
+    const log = document.querySelector("#activity-log") as HTMLElement;
+    log.innerHTML = "";
+
+    (document.querySelector(selector) as HTMLElement).click();
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(log.childElementCount).toBe(1);
+    expect(log.textContent).toContain("disk full");
+
+    backups.destroy();
+    settings.destroy();
   });
 });

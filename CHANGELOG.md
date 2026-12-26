@@ -27,7 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backup index persistence prunes entries for deleted backups.
 - Batch backup logic in the watcher fetches backups per game number.
 - Backup list loading deduplicates requests and limits concurrency.
-- Backup row lookup uses a row map.
 - Watcher reliability and state consistency are improved.
 - Backup file hashing is improved.
 - `main.test.ts` is refactored to import domain-specific UI modules.
@@ -40,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - False-positive suppression detection for regex literals and prose comments in the pre-push script.
 - `oxfmt` wrapper script tolerates paths that cannot be formatted.
 - `rand` is updated to 0.9.3 and 0.8.6 in `Cargo.lock`.
+- A backup limit in exponent notation, such as `1e3`, is saved as its full value.
+- A failed lock, note, delete, batch delete, or settings save shows an alert and one log entry. After a failed settings save, the controls show the stored settings.
+- Backup rows show the current list after a lock, note, or delete, and repeated clicks on a backup send one request.
+- The backup list updates while the path field is empty.
+- Keyboard focus stays on the row button when the backup list is rebuilt.
 
 ### Removed
 
