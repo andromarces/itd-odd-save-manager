@@ -178,7 +178,7 @@ pub(crate) fn resolve_backup_instant(
 ) -> ZonedDateTime {
     let names = |time: &ZonedDateTime| format_backup_folder_name(game_number, time) == base_name;
     // known-limit: without a time zone change, a backup made in daylight saving time, or in the
-    // repeated time at its end, can be listed late or early by up to the shift (1 h, 30 min on Lord
+    // repeated time at its end, can be listed late or early by about the shift (1 h, 30 min on Lord
     // Howe Island), so the backup limit and "Delete all except latest" can take the wrong newest one.
     // This needs a file time outside the original second (FAT32 and Explorer ZIP round up to even
     // seconds), or the setting on, a name written with it off, and a time of 10 ms or coarser.
