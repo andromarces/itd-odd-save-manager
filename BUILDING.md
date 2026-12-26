@@ -14,7 +14,8 @@ This document outlines how to build the ITD ODD Save Manager from source.
 
 ### Windows
 
-- **Microsoft Visual Studio C++ Build Tools**: Required for compiling Rust artifacts on Windows.
+- **Microsoft Visual Studio C++ Build Tools** or Visual Studio, with the "Desktop development with C++" workload: Required for compiling Rust artifacts on Windows.
+- **Microsoft Edge WebView2 Runtime**: Required.
 
 ## Build Steps
 
@@ -32,6 +33,16 @@ This document outlines how to build the ITD ODD Save Manager from source.
    ```
 
    _Note: `--frozen-lockfile` gives reproducible environments because it fails if `pnpm-lock.yaml` does not match `package.json`. The install also runs the `prepare` lifecycle script, which runs `vp config --no-agent` to install the Vite+ git hooks (see [Git Hooks](#git-hooks) to check the result). `pnpm-workspace.yaml` sets `virtualStoreType: global`, so `node_modules` entries link into the shared pnpm store (run `pnpm store path` to locate it)._
+
+3. **Build Application**
+   To build the release artifacts (installers and executable):
+
+   ```bash
+   pnpm run tauri build
+   ```
+
+   - The installers are in `src-tauri/target/release/bundle/`.
+   - The raw executable is at `src-tauri/target/release/ITD ODD Save Manager.exe`.
 
 ## Git Hooks
 
@@ -99,28 +110,6 @@ Accepted limits:
 - The hook also runs on a branch deletion.
 - An error that exists only on a branch that is not checked out passes the hook.
 
-3. **Build Frontend**
-
-   ```bash
-   pnpm run build
-   ```
-
-   To format the non-Rust files that `oxfmt` supports, run:
-
-   ```bash
-   pnpm run format:oxfmt
-   ```
-
-4. **Build Application**
-   To build the release artifacts (installer and executable):
-
-   ```bash
-   pnpm run tauri build
-   ```
-
-   - The artifacts will be located in `src-tauri/target/release/bundle/`.
-   - The raw executable is at `src-tauri/target/release/ITD ODD Save Manager.exe`.
-
 ## Frontend Scripts
 
 The frontend toolchain runs through [Vite+](https://viteplus.dev/guide/) (`vp`), installed as the `vite-plus` devDependency. No global `vp` install is needed.
@@ -135,6 +124,15 @@ The frontend toolchain runs through [Vite+](https://viteplus.dev/guide/) (`vp`),
 | `pnpm run test:coverage` | `vp test run --coverage`, writes `coverage/`                                                       |
 | `pnpm run lint`          | `oxlint --config .oxlintrc.json --report-unused-disable-directives-severity=error --deny-warnings` |
 | `pnpm run format:oxfmt`  | `oxfmt`                                                                                            |
+
+## Rust Checks
+
+Run these commands in `src-tauri`:
+
+```bash
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
 
 ## Updating Vite+
 
@@ -162,6 +160,21 @@ cargo --config "resolver.incompatible-rust-versions='fallback'" update -p tauri 
 ```
 
 The `fallback` setting makes Cargo prefer crate versions that support the version of the active toolchain, which `rust-toolchain.toml` selects. Cargo uses that version because `src-tauri/Cargo.toml` sets no `rust-version`. Without it, the update can lock a crate that needs a newer Rust. Cargo still picks a newer one when no other version matches. In its output, `(requires Rust ...)` without `available` marks a selected version that needs a newer Rust: look for this case. `(available: ..., requires Rust ...)` names a newer version that Cargo did not select, which is a safe result.
+
+## Releasing
+
+1. Set the version in `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`.
+2. Update `src-tauri/Cargo.lock`. Run this in `src-tauri`:
+
+   ```bash
+   cargo update --workspace
+   ```
+
+3. Update `CHANGELOG.md`. The release notes are the whole file.
+4. Merge these changes through a pull request.
+5. Create the tag `v<version>` on the merged commit and push it. The pushed tag starts the [Release workflow](.github/workflows/release.yml).
+6. The workflow creates a draft release with the installers, the portable ZIP, and `SHA256SUMS.txt`.
+7. After the workflow succeeds, publish the draft release for that tag.
 
 ## Verifying Reproducibility
 
