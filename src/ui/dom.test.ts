@@ -66,3 +66,112 @@ describe("tab navigation", () => {
     }
   });
 });
+
+describe("tab keyboard support", () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="app"></div>';
+  });
+
+  /**
+   * Renders the shell with tab navigation attached.
+   */
+  function renderTabs() {
+    const elements = renderAppShell();
+    setupTabNavigation(elements);
+    return { elements, tabs: Array.from(elements.tabButtons) };
+  }
+
+  /**
+   * Dispatches a key press and reports whether its default action was prevented.
+   */
+  function press(target: HTMLElement, key: string, modifiers: KeyboardEventInit = {}): boolean {
+    const event = new KeyboardEvent("keydown", {
+      ...modifiers,
+      key,
+      bubbles: true,
+      cancelable: true,
+    });
+    return !target.dispatchEvent(event);
+  }
+
+  /**
+   * Asserts that one tab is selected, is the only tab stop, and shows its panel.
+   */
+  function expectActive(
+    tabs: HTMLButtonElement[],
+    panels: NodeListOf<HTMLElement>,
+    index: number,
+  ): void {
+    expect(tabs.map((tab) => tab.getAttribute("aria-selected"))).toEqual(
+      tabs.map((_, i) => String(i === index)),
+    );
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual(tabs.map((_, i) => (i === index ? 0 : -1)));
+    expect(Array.from(panels).filter((panel) => !panel.hidden)).toEqual([
+      document.getElementById(tabs[index].getAttribute("aria-controls") ?? ""),
+    ]);
+  }
+
+  // Justification: the tab role promises arrow, Home, and End keys with a single tab stop.
+  it("moves focus and activates the tab with arrow, Home, and End keys", () => {
+    const { elements, tabs } = renderTabs();
+    expectActive(tabs, elements.tabPanels, 0);
+    tabs[0].focus();
+
+    const steps: [string, number][] = [
+      ["ArrowRight", 1],
+      ["ArrowRight", 2],
+      ["ArrowRight", 0],
+      ["ArrowLeft", 2],
+      ["ArrowLeft", 1],
+      ["Home", 0],
+      ["End", 2],
+    ];
+    let current = 0;
+    for (const [key, next] of steps) {
+      expect(press(tabs[current], key)).toBe(true);
+      expect(document.activeElement).toBe(tabs[next]);
+      expectActive(tabs, elements.tabPanels, next);
+      current = next;
+    }
+  });
+
+  // Justification: a click must move the single tab stop, which the key test does not cover.
+  it("keeps only the clicked tab in the tab order", () => {
+    const { elements, tabs } = renderTabs();
+
+    tabs[2].click();
+
+    expectActive(tabs, elements.tabPanels, 2);
+  });
+
+  // Justification: shortcuts such as Alt+Left and keys such as Tab must keep their effect.
+  it("leaves modified and unrelated keys alone", () => {
+    const { elements, tabs } = renderTabs();
+    tabs[0].focus();
+
+    for (const modifier of ["ctrlKey", "altKey", "shiftKey", "metaKey"]) {
+      expect(press(tabs[0], "ArrowRight", { [modifier]: true })).toBe(false);
+    }
+    expect(press(tabs[0], "Tab")).toBe(false);
+    expect(press(tabs[0], "ArrowDown")).toBe(false);
+
+    expect(document.activeElement).toBe(tabs[0]);
+    expectActive(tabs, elements.tabPanels, 0);
+  });
+});
+
+describe("accessible names and roles", () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="app"></div>';
+  });
+
+  // Justification: screen readers need a name for the input and dialog, and status updates.
+  it("names the path input and delete dialog and announces the config status", () => {
+    const elements = renderAppShell();
+
+    expect(elements.manualInput.getAttribute("aria-label")).toBe("Save folder path");
+    const titleId = elements.masterDeleteDialog.getAttribute("aria-labelledby") ?? "";
+    expect(document.getElementById(titleId)?.textContent).toBe("Delete Backups");
+    expect(elements.configStatus.getAttribute("role")).toBe("status");
+  });
+});
