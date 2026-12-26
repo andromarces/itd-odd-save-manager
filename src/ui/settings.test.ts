@@ -35,6 +35,8 @@ describe("setupSettingsFeature max-backups normalization", () => {
 
   it("falls back to 100 when the input is empty", async () => {
     const elements = createElements();
+    // Without the template default, 100 can only come from the fallback
+    elements.maxBackupsInput.defaultValue = "";
     elements.maxBackupsInput.value = "";
 
     setupSettingsFeature(elements);
