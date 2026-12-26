@@ -373,6 +373,26 @@ describe("hasSecretPattern", () => {
     expect(hasSecretPattern("+  const secret = computeSecret(x)")).toBe(false);
     expect(hasSecretPattern("+  const token = response.token")).toBe(false);
   });
+
+  // Built at run time, so that no source line of this file holds a credential form.
+  const word = (...parts) => parts.join("");
+  const keyHeader = (type) => `-----BEGIN ${type} PRIVATE ${"KEY"}-----`;
+
+  // Req: quoted keys, prefixed or camelCase names, and typed key headers are flagged before push;
+  // the other cases cover only bare names and the plain or RSA header.
+  it.each([
+    ["quoted password JSON key", `"${word("pass", "word")}": "${VALUE}"`],
+    ["quoted API key JSON key", `"${word("api", "_key")}": "${VALUE}"`],
+    ["prefixed password environment name", `${word("DB_PASS", "WORD")}=${VALUE}`],
+    ["prefixed token environment name", `${word("GITHUB_TOK", "EN")}=${VALUE}`],
+    ["suffixed secret environment name", `${word("AWS_SEC", "RET_ACCESS_KEY")}=${VALUE}`],
+    ["camelCase token name", `${word("authTok", "en")} = "${VALUE}"`],
+    ["OpenSSH private key header", keyHeader("OPENSSH")],
+    ["EC private key header", keyHeader("EC")],
+    ["encrypted private key header", keyHeader("ENCRYPTED")],
+  ])("detects the %s", (_form, line) => {
+    expect(hasSecretPattern(line)).toBe(true);
+  });
 });
 
 describe("isSuppressed", () => {
