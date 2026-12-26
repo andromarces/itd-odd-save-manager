@@ -1,4 +1,8 @@
-use jiff::{civil, tz::TimeZone, Timestamp, ZonedDateTime};
+use jiff::{
+    civil,
+    tz::{AmbiguousOffset, TimeZone},
+    Timestamp, ZonedDateTime,
+};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -168,12 +172,15 @@ pub struct BackupFolderInfo {
 ///
 /// Accepts the optional suffix of `split_backup_suffix`. If parsing fails, returns None. The
 /// timestamp of a repeated local hour is its first pass; see `resolve_backup_instant`. A local
-/// time that a clock change skips reads as a later time.
+/// time that a clock change skips reads as the first instant after the gap, which keeps the order
+/// of the names.
 pub fn parse_backup_folder_name(folder_name: &str) -> Option<BackupFolderInfo> {
     parse_backup_folder_name_in(folder_name, TimeZone::system())
 }
 
-fn parse_backup_folder_name_in(folder_name: &str, zone: TimeZone) -> Option<BackupFolderInfo> {
+/// Splits a backup folder name into its game number and the local date and time that it states.
+/// Accepts the optional suffix of `split_backup_suffix`.
+pub(crate) fn split_backup_name(folder_name: &str) -> Option<(u32, civil::DateTime)> {
     let (base_name, _) = split_backup_suffix(folder_name)?;
     let (prefix, date_part) = base_name.split_once(BACKUP_FOLDER_SEPARATOR)?;
 
@@ -185,15 +192,31 @@ fn parse_backup_folder_name_in(folder_name: &str, zone: TimeZone) -> Option<Back
     // `strptime` reads only ASCII white space, and a renamed folder can hold another kind.
     let date_part = date_part.replace(char::is_whitespace, " ");
     let local = civil::DateTime::strptime(BACKUP_TIMESTAMP_FORMAT, &date_part).ok()?;
+    Some((game_number, local))
+}
+
+fn parse_backup_folder_name_in(folder_name: &str, zone: TimeZone) -> Option<BackupFolderInfo> {
+    let (game_number, local) = split_backup_name(folder_name)?;
+    let resolved = zone.to_ambiguous_zoned_datetime(local);
+    let timestamp = if let AmbiguousOffset::Gap { .. } = resolved.offset() {
+        // The earlier reading is before the gap, so the next transition ends the gap.
+        let before_gap = resolved.earlier().ok()?.timestamp();
+        let gap_end = zone.following(before_gap).next()?.timestamp();
+        gap_end.to_zoned_datetime(zone)
+    } else {
+        resolved.compatible().ok()?
+    };
     Some(BackupFolderInfo {
         game_number,
-        timestamp: local.to_zoned_datetime(zone).ok()?,
+        timestamp,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backup::cleanup::enforce_backup_limit;
+    use crate::backup::index::BackupIndex;
     use crate::backup::listing::sort_newest_first;
     use crate::backup::BackupInfo;
     use std::fs::File;
@@ -347,7 +370,6 @@ mod tests {
     /// Not redundant: the other tests do not compare the text, and none reads 12 AM or 12 PM.
     #[test]
     fn test_existing_folder_names_round_trip() {
-        // No time zone changes its clock on these dates, so the test passes in every system zone.
         for name in [
             "Game 1 - 15-Jan-2026 12-00-00 AM",
             "Game 1 - 15-Jan-2026 12-00-00 PM",
@@ -355,7 +377,7 @@ mod tests {
             "Game 2 - 15-Jul-2025 11-59-59 PM",
             "Game 10 - 15-Sep-2025 12-59-59 AM",
         ] {
-            let parsed = parse_backup_folder_name(name).expect(name);
+            let parsed = parse_backup_folder_name_in(name, us_eastern()).expect(name);
             assert_eq!(
                 format_backup_folder_name(parsed.game_number, &parsed.timestamp),
                 name
@@ -363,8 +385,8 @@ mod tests {
         }
     }
 
-    /// Requirement: a local time that a clock change skips resolves to a later time (ADR 0003), so
-    /// the backup is listed.
+    /// Requirement: a local time that a clock change skips resolves to the first instant after the
+    /// gap, a later time as ADR 0003 states, so the backup is listed.
     /// Not redundant: the other tests read local times that exist once or twice.
     #[test]
     fn test_skipped_local_time_resolves_later() {
@@ -372,7 +394,7 @@ mod tests {
             parse_backup_folder_name_in("Game 1 - 08-Mar-2026 02-30-00 AM", us_eastern()).unwrap();
         assert_eq!(
             format_modified(&parsed.timestamp),
-            "2026-03-08T03:30:00-04:00"
+            "2026-03-08T03:00:00-04:00"
         );
     }
 
@@ -471,6 +493,90 @@ mod tests {
 
         assert_eq!(backups[0].filename, newer.filename);
         assert_eq!(backups[1].filename, older.filename);
+    }
+
+    /// Lists a folder as the listing does, in `zone`, with a file time that does not match its name.
+    fn listed(path: &Path, zone: TimeZone) -> BackupInfo {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let info = parse_backup_folder_name_in(name, zone).unwrap();
+        let (base, _) = split_backup_suffix(name).unwrap();
+        let unmatched = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let instant =
+            resolve_backup_instant(info.game_number, base, info.timestamp, Some(unmatched));
+        BackupInfo {
+            path: path.to_string_lossy().to_string(),
+            filename: name.to_string(),
+            original_filename: String::new(),
+            original_path: String::new(),
+            size: 0,
+            modified: format_modified(&instant),
+            game_number: info.game_number,
+            locked: false,
+            hash: String::new(),
+            note: None,
+        }
+    }
+
+    /// Returns the names, newest first, of folders listed in `zone`.
+    fn newest_first(names: &[&str], zone: TimeZone) -> Vec<String> {
+        let mut backups: Vec<_> = names
+            .iter()
+            .map(|name| listed(Path::new(name), zone.clone()))
+            .collect();
+        sort_newest_first(&mut backups);
+        backups.into_iter().map(|backup| backup.filename).collect()
+    }
+
+    /// Requirement: a skipped local time does not sort after a later local time.
+    /// Not redundant: the other order tests use local times that exist.
+    #[test]
+    fn test_skipped_local_time_sorts_before_later_name() {
+        let older = "Game 1 - 08-Mar-2026 02-55-00 AM";
+        let newer = "Game 1 - 08-Mar-2026 03-05-00 AM";
+        assert_eq!(newest_first(&[older, newer], us_eastern()), [newer, older]);
+    }
+
+    /// Requirement: names in one gap share one instant and are ordered by local time.
+    /// Not redundant: the suffix of the older name is higher, so the suffix order is wrong here.
+    #[test]
+    fn test_names_in_one_gap_sort_by_local_time() {
+        let older = "Game 1 - 08-Mar-2026 02-10-00 AM (2)";
+        let newer = "Game 1 - 08-Mar-2026 02-50-00 AM";
+        assert_eq!(newest_first(&[older, newer], us_eastern()), [newer, older]);
+    }
+
+    /// Requirement: equal instants are ordered by the local date and time as values.
+    /// Not redundant: `12-30-00 AM` sorts after `01-00-00 AM` as text.
+    #[test]
+    fn test_equal_instants_sort_by_local_time_value() {
+        // Daylight saving time starts at midnight here, so 00:00 to 01:00 is skipped.
+        let zone = TimeZone::posix("EST5EDT,M3.2.0/0,M11.1.0/0").unwrap();
+        let older = "Game 1 - 08-Mar-2026 12-30-00 AM";
+        let newer = "Game 1 - 08-Mar-2026 01-00-00 AM";
+        assert_eq!(newest_first(&[older, newer], zone), [newer, older]);
+    }
+
+    /// Requirement: the backup limit keeps the newer of a skipped and a later local time.
+    /// Not redundant: covers the deletion that depends on the order.
+    #[test]
+    fn test_backup_limit_keeps_name_after_skipped_time() {
+        let dir = tempdir().unwrap();
+        let folders = ["02-55-00 AM", "03-05-00 AM"]
+            .map(|time| dir.path().join(format!("Game 1 - 08-Mar-2026 {time}")));
+        for folder in &folders {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let mut backups = [
+            listed(&folders[0], us_eastern()),
+            listed(&folders[1], us_eastern()),
+        ];
+        sort_newest_first(&mut backups);
+
+        // A limit of 2 keeps one old backup, to make room for the next one.
+        enforce_backup_limit(0, 2, &backups, &mut BackupIndex::default()).unwrap();
+
+        assert!(!folders[0].exists(), "the older folder is deleted");
+        assert!(folders[1].exists(), "the newer folder survives");
     }
 
     /// Requirement: the parser accepts the suffix that the app writes.

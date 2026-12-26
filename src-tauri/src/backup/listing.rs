@@ -72,12 +72,14 @@ fn list_backups(
     Ok(backups)
 }
 
-/// Orders backups newest first, by instant and not by the text of `modified`. Equal instants are
-/// ordered by folder suffix as a number, then by folder name.
+/// Orders backups newest first, by instant and not by the text of `modified`. Equal instants, such
+/// as names in one skipped hour, are ordered by the local date and time of the folder name, then by
+/// folder suffix as a number, then by folder name.
 pub(crate) fn sort_newest_first(backups: &mut [BackupInfo]) {
     backups.sort_by_cached_key(|backup| {
         Reverse((
             backup.modified.parse::<Timestamp>().ok(),
+            filename_utils::split_backup_name(&backup.filename).map(|(_, local)| local),
             filename_utils::split_backup_suffix(&backup.filename).map(|(_, suffix)| suffix),
             backup.filename.clone(),
         ))
