@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { renderAppShell, setupTabNavigation } from "./dom";
+import { logActivity } from "./utils";
 
 describe("tab navigation", () => {
   beforeEach(() => {
@@ -173,5 +174,65 @@ describe("accessible names and roles", () => {
     const titleId = elements.masterDeleteDialog.getAttribute("aria-labelledby") ?? "";
     expect(document.getElementById(titleId)?.textContent).toBe("Delete Backups");
     expect(elements.configStatus.getAttribute("role")).toBe("status");
+  });
+});
+
+describe("activity log scroll", () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="app"></div>';
+  });
+
+  /**
+   * Renders the tabs with a log that has a height only while its panel is visible, as in a browser.
+   */
+  function renderLog() {
+    const elements = renderAppShell();
+    setupTabNavigation(elements);
+    const log = document.querySelector<HTMLElement>("#activity-log")!;
+    const panel = document.querySelector<HTMLElement>("#panel-log")!;
+    Object.defineProperty(log, "scrollHeight", { get: () => (panel.hidden ? 0 : 500) });
+    Object.defineProperty(log, "scrollTop", { value: 0, writable: true });
+    return { log, tabs: Array.from(elements.tabButtons) };
+  }
+
+  // Requirement: an entry that arrives while the log panel is hidden does not scroll the log.
+  // Not redundant: the other scroll tests have a visible panel.
+  it("does not scroll while the log panel is hidden", () => {
+    const { log } = renderLog();
+    log.scrollTop = 123;
+
+    logActivity("hidden entry");
+
+    expect(log.scrollTop).toBe(123);
+  });
+
+  // Requirement: opening the Log tab scrolls the log to its end.
+  // Not redundant: covers the two ways to open the tab, which the tab tests do not check for scroll.
+  it.each([
+    ["click", (tabs: HTMLButtonElement[]) => tabs[2].click()],
+    [
+      "keyboard",
+      (tabs: HTMLButtonElement[]) =>
+        tabs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })),
+    ],
+  ])("scrolls to the end when the Log tab opens by %s", (_name, open) => {
+    const { log, tabs } = renderLog();
+    logActivity("hidden entry");
+
+    open(tabs);
+
+    expect(log.scrollTop).toBe(500);
+  });
+
+  // Requirement: an entry that arrives while the log panel is visible scrolls the log to its end.
+  // Not redundant: guards against a skip that never scrolls.
+  it("scrolls while the log panel is visible", () => {
+    const { log, tabs } = renderLog();
+    tabs[2].click();
+    log.scrollTop = 0;
+
+    logActivity("visible entry");
+
+    expect(log.scrollTop).toBe(500);
   });
 });

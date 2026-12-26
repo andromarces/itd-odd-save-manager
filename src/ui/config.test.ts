@@ -215,12 +215,14 @@ describe("detected path buttons", () => {
     vi.mocked(invoke).mockImplementation(detect);
 
     const elements = createElements();
-    const feature = createConfigFeature(elements, {
+    createConfigFeature(elements, {
       loadBackups: vi.fn().mockResolvedValue(undefined),
       setRefreshAvailability: vi.fn(),
     });
 
-    await feature.detectSteamSavePaths();
+    elements.detectButton.click();
+    // The button is enabled again when the detection ends.
+    await vi.waitFor(() => expect(elements.detectButton.disabled).toBe(false));
     return elements;
   }
 

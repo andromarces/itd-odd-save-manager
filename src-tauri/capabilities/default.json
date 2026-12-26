@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "enables the default permissions",
   "windows": ["main"],
-  "permissions": ["core:default", "opener:allow-open-url", "notification:default"]
+  "permissions": ["core:default"]
 }

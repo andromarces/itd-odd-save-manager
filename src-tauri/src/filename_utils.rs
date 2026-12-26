@@ -1,4 +1,7 @@
-use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
+use jiff::{
+    Timestamp, ZonedDateTime, civil,
+    tz::{AmbiguousOffset, TimeZone},
+};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -101,12 +104,9 @@ const BACKUP_TIMESTAMP_FORMAT: &str = "%d-%b-%Y %I-%M-%S %p";
 ///
 /// Format: "Game {N} - {Timestamp}"
 /// where Timestamp is "dd-MMM-yyyy hh-mm-ss AM"
-pub fn format_backup_folder_name<Tz: TimeZone>(game_number: u32, timestamp: DateTime<Tz>) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn format_backup_folder_name(game_number: u32, timestamp: &ZonedDateTime) -> String {
     let display_number = game_number + 1;
-    let timestamp_str = timestamp.format(BACKUP_TIMESTAMP_FORMAT).to_string();
+    let timestamp_str = timestamp.strftime(BACKUP_TIMESTAMP_FORMAT).to_string();
     format!(
         "{}{}{}{}",
         BACKUP_FOLDER_PREFIX, display_number, BACKUP_FOLDER_SEPARATOR, timestamp_str
@@ -116,23 +116,68 @@ where
 /// Resolves the instant of a backup.
 ///
 /// Returns `modified` (the modified time of the copied main save), with its fraction of a second,
-/// when it formats to `base_name`, the folder name without its suffix. The name has a resolution of
-/// one second, and so has the comparison. Otherwise returns `named`, the instant read from the name,
-/// because an archive or sync tool can change a file time. Only the file time tells the two passes
-/// of the hour that repeats when daylight saving time ends apart.
-pub(crate) fn resolve_backup_instant<Tz: TimeZone>(
+/// when one of these is true:
+/// - It formats to `base_name`, the folder name without its suffix. The name has a resolution of
+///   one second, and so has the comparison.
+/// - It is finer than 10 ms and the name states it at another zone offset; see
+///   `is_named_at_another_offset`. Such a time is trusted even when a tool changed it.
+///
+/// Otherwise returns `named`, the instant read from the name, because a copy or a sync tool can
+/// change a file time. Only the file time tells the two passes of the hour that repeats when
+/// daylight saving time ends apart.
+pub(crate) fn resolve_backup_instant(
     game_number: u32,
     base_name: &str,
-    named: DateTime<Tz>,
+    named: ZonedDateTime,
     modified: Option<SystemTime>,
-) -> DateTime<Tz>
-where
-    Tz::Offset: std::fmt::Display,
-{
+) -> ZonedDateTime {
     modified
-        .map(|time| DateTime::<Utc>::from(time).with_timezone(&named.timezone()))
-        .filter(|time| format_backup_folder_name(game_number, time.clone()) == base_name)
+        .and_then(|time| Timestamp::try_from(time).ok())
+        .map(|time| time.to_zoned_datetime(named.time_zone().clone()))
+        .filter(|time| {
+            format_backup_folder_name(game_number, time) == base_name
+                || is_named_at_another_offset(base_name, time.timestamp())
+        })
         .unwrap_or(named)
+}
+
+/// Returns true when `modified` is finer than 10 ms and the local time of `base_name` is that
+/// instant at some zone offset: the fraction of `modified` is no whole multiple of 10 ms, and the
+/// name, read as UTC, is from -12 to +14 hours after its whole seconds, in whole multiples of 15
+/// minutes. NTFS stores steps of 100 ns. FAT, exFAT, and the DOS time of a ZIP file store steps of
+/// 10 ms or coarser and can return a time shifted by an offset, so such a time never counts.
+/// In the zone data after January 1972, the one other offset is -10:40 (`Pacific/Kiritimati` up to
+/// 1979), which counts too.
+fn is_named_at_another_offset(base_name: &str, modified: Timestamp) -> bool {
+    let Some((_, local)) = split_backup_name(base_name) else {
+        return false;
+    };
+    let Ok(local_as_utc) = TimeZone::UTC.to_timestamp(local) else {
+        return false;
+    };
+    let offset = local_as_utc.as_second() - modified.as_second();
+    // known-limit: in an hour in which the Windows rules and the IANA rules differ, a name written
+    // under the Windows rules does not show its file time. A coarse original file time then falls
+    // back to the name, so two backups of that hour can sort in the wrong order.
+    modified.subsec_nanosecond() % 10_000_000 != 0
+        && (offset % (15 * 60) == 0 || offset == -(10 * 3600 + 40 * 60))
+        && (-12 * 3600..=14 * 3600).contains(&offset)
+}
+
+/// Formats an instant as RFC 3339 with a numeric offset and no time zone annotation, which
+/// `new Date()` in the UI can parse. A fraction of a second has 3, 6, or 9 digits, and is left out
+/// when it is zero.
+pub(crate) fn format_modified(instant: &ZonedDateTime) -> String {
+    let precision = match instant.subsec_nanosecond() {
+        0 => 0,
+        nanos if nanos % 1_000_000 == 0 => 3,
+        nanos if nanos % 1_000 == 0 => 6,
+        _ => 9,
+    };
+    format!(
+        "{:.precision$}",
+        instant.timestamp().display_with_offset(instant.offset())
+    )
 }
 
 /// Splits the optional ` (N)` suffix off a backup folder name. A name without a suffix has
@@ -150,14 +195,22 @@ pub(crate) fn split_backup_suffix(folder_name: &str) -> Option<(&str, u32)> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct BackupFolderInfo {
     pub game_number: u32,
-    pub timestamp: DateTime<Local>,
+    pub timestamp: ZonedDateTime,
 }
 
 /// Parses a backup folder name to extract game number and timestamp.
 ///
 /// Accepts the optional suffix of `split_backup_suffix`. If parsing fails, returns None. The
-/// timestamp of a repeated local hour is its first pass; see `resolve_backup_instant`.
+/// timestamp of a repeated local hour is its first pass; see `resolve_backup_instant`. A local
+/// time that a clock change skips reads as the first instant after the gap, so it never reads later
+/// than a later local time.
 pub fn parse_backup_folder_name(folder_name: &str) -> Option<BackupFolderInfo> {
+    parse_backup_folder_name_in(folder_name, TimeZone::system())
+}
+
+/// Splits a backup folder name into its game number and the local date and time that it states.
+/// Accepts the optional suffix of `split_backup_suffix`.
+pub(crate) fn split_backup_name(folder_name: &str) -> Option<(u32, civil::DateTime)> {
     let (base_name, _) = split_backup_suffix(folder_name)?;
     let (prefix, date_part) = base_name.split_once(BACKUP_FOLDER_SEPARATOR)?;
 
@@ -166,29 +219,36 @@ pub fn parse_backup_folder_name(folder_name: &str) -> Option<BackupFolderInfo> {
     // Internal game number is 0-based
     let game_number = display_number.saturating_sub(1);
 
-    if let Ok(naive_dt) = NaiveDateTime::parse_from_str(date_part, BACKUP_TIMESTAMP_FORMAT) {
-        match Local.from_local_datetime(&naive_dt) {
-            chrono::LocalResult::Single(dt) => Some(BackupFolderInfo {
-                game_number,
-                timestamp: dt,
-            }),
-            chrono::LocalResult::Ambiguous(dt1, _) => Some(BackupFolderInfo {
-                game_number,
-                timestamp: dt1,
-            }),
-            chrono::LocalResult::None => None,
-        }
+    // `strptime` reads only ASCII white space, and a renamed folder can hold another kind.
+    let date_part = date_part.replace(char::is_whitespace, " ");
+    let local = civil::DateTime::strptime(BACKUP_TIMESTAMP_FORMAT, &date_part).ok()?;
+    Some((game_number, local))
+}
+
+fn parse_backup_folder_name_in(folder_name: &str, zone: TimeZone) -> Option<BackupFolderInfo> {
+    let (game_number, local) = split_backup_name(folder_name)?;
+    let resolved = zone.to_ambiguous_zoned_datetime(local);
+    let timestamp = if let AmbiguousOffset::Gap { .. } = resolved.offset() {
+        // The earlier reading is before the gap, so the next transition ends the gap.
+        let before_gap = resolved.earlier().ok()?.timestamp();
+        let gap_end = zone.following(before_gap).next()?.timestamp();
+        gap_end.to_zoned_datetime(zone)
     } else {
-        None
-    }
+        resolved.compatible().ok()?
+    };
+    Some(BackupFolderInfo {
+        game_number,
+        timestamp,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::backup::BackupInfo;
+    use crate::backup::cleanup::enforce_backup_limit;
+    use crate::backup::index::BackupIndex;
     use crate::backup::listing::sort_newest_first;
-    use chrono::LocalResult;
     use std::fs::File;
     use tempfile::tempdir;
 
@@ -317,75 +377,72 @@ mod tests {
     #[test]
     fn test_backup_folder_formatting_and_parsing() {
         // Use a fixed time for testing
-        let dt = Local.timestamp_opt(1706173200, 0).unwrap(); // Jan 25 2024 12:00:00 PM roughly
+        let dt = Timestamp::from_second(1706173200)
+            .unwrap()
+            .to_zoned_datetime(TimeZone::system()); // Jan 25 2024 12:00:00 PM roughly
         let game_number = 1; // Game 2
 
-        let folder_name = format_backup_folder_name(game_number, dt);
-        // Check format roughly (depends on locale, but chrono format is explicit)
+        let folder_name = format_backup_folder_name(game_number, &dt);
+        // Check format roughly (depends on locale, but the format is explicit)
         // "%d-%b-%Y %I-%M-%S %p"
         assert!(folder_name.starts_with("Game 2 - "));
 
         let parsed = parse_backup_folder_name(&folder_name).expect("Failed to parse");
         assert_eq!(parsed.game_number, game_number);
         // Allow for some second precision loss if any, but string format is second precise
-        assert_eq!(parsed.timestamp.timestamp(), dt.timestamp());
+        assert_eq!(
+            parsed.timestamp.timestamp().as_second(),
+            dt.timestamp().as_second()
+        );
     }
 
-    /// US Eastern around the end of daylight saving time in 2026: 01:00 to 02:00 happens twice.
-    #[derive(Clone, Copy)]
-    struct FallBackZone;
-
-    fn at(hour: u32) -> chrono::NaiveDateTime {
-        chrono::NaiveDate::from_ymd_opt(2026, 11, 1)
-            .unwrap()
-            .and_hms_opt(hour, 0, 0)
-            .unwrap()
+    /// Requirement: the folder names of existing backups, at local times that exist, parse and
+    /// format back to the same text.
+    /// Not redundant: the other tests do not compare the text, and none reads 12 AM or 12 PM.
+    #[test]
+    fn test_existing_folder_names_round_trip() {
+        for name in [
+            "Game 1 - 15-Jan-2026 12-00-00 AM",
+            "Game 1 - 15-Jan-2026 12-00-00 PM",
+            "Game 2 - 25-Jan-2024 09-05-07 AM",
+            "Game 2 - 15-Jul-2025 11-59-59 PM",
+            "Game 10 - 15-Sep-2025 12-59-59 AM",
+        ] {
+            let parsed = parse_backup_folder_name_in(name, us_eastern()).expect(name);
+            assert_eq!(
+                format_backup_folder_name(parsed.game_number, &parsed.timestamp),
+                name
+            );
+        }
     }
 
-    fn hours_west(hours: i32) -> chrono::FixedOffset {
-        chrono::FixedOffset::west_opt(hours * 3600).unwrap()
+    /// Requirement: a local time that a clock change skips resolves to the first instant after the
+    /// gap, a later time as ADR 0003 states, so the backup is listed.
+    /// Not redundant: the other tests read local times that exist once or twice.
+    #[test]
+    fn test_skipped_local_time_resolves_later() {
+        let parsed =
+            parse_backup_folder_name_in("Game 1 - 08-Mar-2026 02-30-00 AM", us_eastern()).unwrap();
+        assert_eq!(
+            format_modified(&parsed.timestamp),
+            "2026-03-08T03:00:00-04:00"
+        );
     }
 
-    impl TimeZone for FallBackZone {
-        type Offset = chrono::FixedOffset;
-
-        fn from_offset(_: &Self::Offset) -> Self {
-            Self
-        }
-
-        fn offset_from_local_date(&self, _: &chrono::NaiveDate) -> LocalResult<Self::Offset> {
-            unimplemented!("dates are not used")
-        }
-
-        fn offset_from_local_datetime(
-            &self,
-            local: &chrono::NaiveDateTime,
-        ) -> LocalResult<Self::Offset> {
-            if *local < at(1) {
-                LocalResult::Single(hours_west(4))
-            } else if *local < at(2) {
-                LocalResult::Ambiguous(hours_west(4), hours_west(5))
-            } else {
-                LocalResult::Single(hours_west(5))
-            }
-        }
-
-        fn offset_from_utc_date(&self, _: &chrono::NaiveDate) -> Self::Offset {
-            unimplemented!("dates are not used")
-        }
-
-        fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> Self::Offset {
-            hours_west(if *utc < at(6) { 4 } else { 5 })
-        }
+    /// US Eastern: daylight saving time starts on 8 March and ends on 1 November 2026.
+    fn us_eastern() -> TimeZone {
+        TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap()
     }
 
     /// Resolves a `Game 1` folder in the test zone, from its local time and a file time.
     fn resolve(local_time: &str, modified: Option<&str>) -> String {
         let base = format!("Game 1 - 01-Nov-2026 {local_time}");
-        let naive = NaiveDateTime::parse_from_str(&base[9..], BACKUP_TIMESTAMP_FORMAT).unwrap();
-        let named = FallBackZone.from_local_datetime(&naive).earliest().unwrap();
-        let modified = modified.map(|m| SystemTime::from(DateTime::parse_from_rfc3339(m).unwrap()));
-        resolve_backup_instant(0, &base, named, modified).to_rfc3339()
+        let named = parse_backup_folder_name_in(&base, us_eastern())
+            .unwrap()
+            .timestamp;
+        let modified =
+            modified.map(|m| SystemTime::try_from(m.parse::<Timestamp>().unwrap()).unwrap());
+        format_modified(&resolve_backup_instant(0, &base, named, modified))
     }
 
     /// Requirement: the modified time tells the two passes of a repeated hour apart.
@@ -413,6 +470,115 @@ mod tests {
         assert_eq!(resolve("01-30-00 AM", None), "2026-11-01T01:30:00-04:00");
     }
 
+    /// Requirement: intact file times order backups whose names were written under other zone
+    /// rules than the ones in use.
+    /// Not redundant: in the other order tests the names and the reader share their rules.
+    #[test]
+    fn test_names_from_another_offset_sort_by_file_time() {
+        // Written at UTC+12, then at UTC an hour later, and both read at UTC.
+        let older = "Game 1 - 15-Jan-2026 12-00-00 PM";
+        let newer = "Game 1 - 15-Jan-2026 01-00-00 AM";
+        let mut backups = [
+            (older, "2026-01-15T00:00:00.2501234Z"),
+            (newer, "2026-01-15T01:00:00.7501234Z"),
+        ]
+        .map(|(name, modified)| {
+            let modified = modified.parse::<Timestamp>().unwrap();
+            listed_with(
+                Path::new(name),
+                TimeZone::UTC,
+                SystemTime::try_from(modified).unwrap(),
+            )
+        });
+
+        sort_newest_first(&mut backups);
+
+        assert_eq!(backups.map(|backup| backup.filename), [newer, older]);
+    }
+
+    /// Requirement: a file time shifted by an hour, in whole seconds or in steps of 10 ms as FAT,
+    /// exFAT, and ZIP DOS times store them, is not trusted.
+    /// Not redundant: the other fallback cases are not a whole offset away from the name.
+    #[test]
+    fn test_coarse_time_an_hour_off_falls_back_to_name() {
+        for modified in [
+            "2026-11-01T18:00:00Z",
+            "2026-11-01T18:00:00.010Z",
+            "2026-11-01T18:00:00.250Z",
+        ] {
+            assert_eq!(
+                resolve("12-00-00 PM", Some(modified)),
+                "2026-11-01T12:00:00-05:00",
+                "{modified}"
+            );
+        }
+    }
+
+    /// Requirement: a file time finer than 10 ms is trusted only when the name is a whole multiple
+    /// of 15 minutes from -12 to +14 hours away from it in UTC.
+    /// Not redundant: the other tests do not reach the limits of this rule.
+    #[test]
+    fn test_offset_between_name_and_file_time_is_limited() {
+        let read = |modified| resolve("12-00-00 PM", Some(modified));
+        // +14 and -12 hours are the ends of the range.
+        assert_eq!(
+            read("2026-10-31T22:00:00.5001234Z"),
+            "2026-10-31T18:00:00.500123400-04:00"
+        );
+        assert_eq!(
+            read("2026-11-02T00:00:00.5001234Z"),
+            "2026-11-01T19:00:00.500123400-05:00"
+        );
+        // +14:15, -12:15, and a difference of 5 hours and 5 minutes.
+        for modified in [
+            "2026-10-31T21:45:00.5001234Z",
+            "2026-11-02T00:15:00.5001234Z",
+            "2026-11-01T17:05:00.5001234Z",
+        ] {
+            assert_eq!(read(modified), "2026-11-01T12:00:00-05:00", "{modified}");
+        }
+    }
+
+    /// Requirement: the offset -10:40 of `Pacific/Kiritimati` up to 1979 counts as a zone offset.
+    /// Not redundant: it is no multiple of 15 minutes.
+    #[test]
+    fn test_offset_of_kiritimati_before_1979_is_accepted() {
+        assert_eq!(
+            resolve("12-00-00 PM", Some("2026-11-01T22:40:00.5001234Z")),
+            "2026-11-01T17:40:00.500123400-05:00"
+        );
+    }
+
+    /// Requirement: a file time out of the range of `jiff` falls back to the name without a panic.
+    /// Not redundant: the other fallback cases use a file time that `jiff` can represent.
+    #[test]
+    fn test_out_of_range_modified_time_falls_back_to_name() {
+        let named = parse_backup_folder_name_in("Game 1 - 01-Nov-2026 01-30-00 AM", us_eastern())
+            .unwrap()
+            .timestamp;
+        // The year is after 9999, the last year of `jiff`.
+        let far = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(300_000_000_000);
+        let resolved = resolve_backup_instant(
+            0,
+            "Game 1 - 01-Nov-2026 01-30-00 AM",
+            named.clone(),
+            Some(far),
+        );
+        assert_eq!(resolved, named);
+    }
+
+    /// Requirement: a renamed folder with a no-break space in place of a space still parses.
+    /// Not redundant: `strptime` reads only ASCII white space.
+    #[test]
+    fn test_parse_backup_folder_name_accepts_other_white_space() {
+        let name = "Game 1 - 25-Jan-2024\u{a0}09-05-07\u{a0}PM";
+        assert_eq!(
+            parse_backup_folder_name(name),
+            parse_backup_folder_name("Game 1 - 25-Jan-2024 09-05-07 PM")
+        );
+        assert!(parse_backup_folder_name(name).is_some());
+    }
+
     /// Requirement: backups across the end of daylight saving time are listed newest first.
     /// Not redundant: the local text of these two instants sorts the wrong way.
     #[test]
@@ -437,6 +603,96 @@ mod tests {
 
         assert_eq!(backups[0].filename, newer.filename);
         assert_eq!(backups[1].filename, older.filename);
+    }
+
+    /// Lists a folder as the listing does, in `zone`, with a file time that does not match its name.
+    fn listed(path: &Path, zone: TimeZone) -> BackupInfo {
+        // Whole seconds, so it is not taken for a file time written under another offset.
+        let unmatched = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        listed_with(path, zone, unmatched)
+    }
+
+    /// Lists a folder as the listing does, in `zone`, with the given file time.
+    fn listed_with(path: &Path, zone: TimeZone, modified: SystemTime) -> BackupInfo {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let info = parse_backup_folder_name_in(name, zone).unwrap();
+        let (base, _) = split_backup_suffix(name).unwrap();
+        let instant =
+            resolve_backup_instant(info.game_number, base, info.timestamp, Some(modified));
+        BackupInfo {
+            path: path.to_string_lossy().to_string(),
+            filename: name.to_string(),
+            original_filename: String::new(),
+            original_path: String::new(),
+            size: 0,
+            modified: format_modified(&instant),
+            game_number: info.game_number,
+            locked: false,
+            hash: String::new(),
+            note: None,
+        }
+    }
+
+    /// Returns the names, newest first, of folders listed in `zone`.
+    fn newest_first(names: &[&str], zone: TimeZone) -> Vec<String> {
+        let mut backups: Vec<_> = names
+            .iter()
+            .map(|name| listed(Path::new(name), zone.clone()))
+            .collect();
+        sort_newest_first(&mut backups);
+        backups.into_iter().map(|backup| backup.filename).collect()
+    }
+
+    /// Requirement: a skipped local time does not sort after a later local time.
+    /// Not redundant: the other order tests use local times that exist.
+    #[test]
+    fn test_skipped_local_time_sorts_before_later_name() {
+        let older = "Game 1 - 08-Mar-2026 02-55-00 AM";
+        let newer = "Game 1 - 08-Mar-2026 03-05-00 AM";
+        assert_eq!(newest_first(&[older, newer], us_eastern()), [newer, older]);
+    }
+
+    /// Requirement: names in one gap share one instant and are ordered by local time.
+    /// Not redundant: the suffix of the older name is higher, so the suffix order is wrong here.
+    #[test]
+    fn test_names_in_one_gap_sort_by_local_time() {
+        let older = "Game 1 - 08-Mar-2026 02-10-00 AM (2)";
+        let newer = "Game 1 - 08-Mar-2026 02-50-00 AM";
+        assert_eq!(newest_first(&[older, newer], us_eastern()), [newer, older]);
+    }
+
+    /// Requirement: equal instants are ordered by the local date and time as values.
+    /// Not redundant: `12-30-00 AM` sorts after `01-00-00 AM` as text.
+    #[test]
+    fn test_equal_instants_sort_by_local_time_value() {
+        // Daylight saving time starts at midnight here, so 00:00 to 01:00 is skipped.
+        let zone = TimeZone::posix("EST5EDT,M3.2.0/0,M11.1.0/0").unwrap();
+        let older = "Game 1 - 08-Mar-2026 12-30-00 AM";
+        let newer = "Game 1 - 08-Mar-2026 01-00-00 AM";
+        assert_eq!(newest_first(&[older, newer], zone), [newer, older]);
+    }
+
+    /// Requirement: the backup limit keeps the newer of a skipped and a later local time.
+    /// Not redundant: covers the deletion that depends on the order.
+    #[test]
+    fn test_backup_limit_keeps_name_after_skipped_time() {
+        let dir = tempdir().unwrap();
+        let folders = ["02-55-00 AM", "03-05-00 AM"]
+            .map(|time| dir.path().join(format!("Game 1 - 08-Mar-2026 {time}")));
+        for folder in &folders {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let mut backups = [
+            listed(&folders[0], us_eastern()),
+            listed(&folders[1], us_eastern()),
+        ];
+        sort_newest_first(&mut backups);
+
+        // A limit of 2 keeps one old backup, to make room for the next one.
+        enforce_backup_limit(0, 2, &backups, &mut BackupIndex::default()).unwrap();
+
+        assert!(!folders[0].exists(), "the older folder is deleted");
+        assert!(folders[1].exists(), "the newer folder survives");
     }
 
     /// Requirement: the parser accepts the suffix that the app writes.

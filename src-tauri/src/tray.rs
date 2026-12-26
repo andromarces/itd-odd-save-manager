@@ -38,18 +38,21 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     let tray = TrayIconBuilder::new()
         .menu(&menu)
+        .show_menu_on_left_click(false)
         .on_menu_event(|app: &AppHandle<R>, event: tauri::menu::MenuEvent| {
             match event.id().as_ref() {
                 "quit" => {
                     app.exit(0);
                 }
                 "open" => {
-                    show_main_window(app, false);
+                    show_main_window(app);
                 }
                 "launch" => {
                     let app_handle = app.clone();
                     async_runtime::spawn(async move {
-                        let _ = game_manager::launch_game(app_handle).await;
+                        if let Err(e) = game_manager::launch_game(app_handle).await {
+                            log::warn!("Failed to launch the game from the tray menu: {}", e);
+                        }
                     });
                 }
                 _ => {}
@@ -57,7 +60,7 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         })
         .on_tray_icon_event(|tray, event: TrayIconEvent| {
             if should_show_main_window_from_tray_event(&event) {
-                show_main_window(tray.app_handle(), false);
+                show_main_window(tray.app_handle());
             }
         })
         .icon(tauri::include_image!("icons/32x32.png"))

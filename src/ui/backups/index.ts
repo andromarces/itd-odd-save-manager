@@ -1,14 +1,14 @@
-import { formatDate, invokeAction, logActivity } from "../ui_utils";
+import { formatDate, getInvokeErrorMessage, logActivity, safeInvoke } from "../utils";
 import { listen } from "@tauri-apps/api/event";
-import type { AppElements } from "./dom";
-import type { BackupInfo, BackupList } from "./types";
+import type { AppElements } from "../dom";
+import type { BackupInfo, BackupList } from "../types";
 import {
   createBackupRow,
   createNoteRow,
   getBackupDisplayName,
   buildRestoreConfirmationMessage,
-} from "./backups/render";
-import { MasterDeleteController } from "./backups/dialog";
+} from "./render";
+import { MasterDeleteController } from "./dialog";
 
 type BackupsElements = Pick<
   AppElements,
@@ -19,8 +19,6 @@ type BackupsElements = Pick<
   | "masterDeleteDialog"
   | "masterDeleteForm"
   | "masterDeleteGameList"
-  | "masterDeleteModeRadios"
-  | "masterDeleteLockedRadios"
   | "masterDeleteCancelBtn"
   | "masterDeleteConfirmBtn"
 >;
@@ -40,15 +38,22 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   const busyPaths = new Set<string>(); // An action runs.
   const awaitingReload = new Set<string>(); // Changed, and the table is older than the change.
   let loadInFlight: Promise<void> | null = null;
+  let loadInFlightLogs = false; // Whether the load in flight logs when it succeeds.
   let loadGeneration = 0;
   let pendingRefresh = false;
   let idleButtonText: string | null = null; // Set while the refresh button shows busy.
   let buttonShouldBeEnabled = !elements.refreshBackupsButton.disabled;
 
-  const masterDelete = new MasterDeleteController(elements, () => loadBackups(true));
+  const masterDelete = new MasterDeleteController(elements, (logLoaded) =>
+    loadBackups(true, logLoaded),
+  );
 
   const unlistenPromise = listen("backups-updated", () => {
     void loadBackups();
+  }).catch((error: unknown) => {
+    console.error("Failed to watch for backup updates:", error);
+    logActivity(`Failed to watch for backup updates: ${getInvokeErrorMessage(error)}`);
+    return () => {};
   });
 
   /**
@@ -124,9 +129,15 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
    * active load changes shared state, so an abandoned request's cleanup changes
    * nothing. The refresh button is busy while a load is current, a queued
    * follow-up included.
+   *
+   * When logLoaded is false, a successful load of this request adds no log
+   * entry, unless the request is forced and supersedes a load that would add
+   * one, in flight or queued.
    */
-  function loadBackups(force = false): Promise<void> {
+  function loadBackups(force = false, logLoaded = true): Promise<void> {
     if (force) {
+      // A queued follow-up exists only while a load is in flight, and it logs.
+      if (loadInFlight && (loadInFlightLogs || pendingRefresh)) logLoaded = true;
       loadGeneration++; // Invalidate any in-flight result
       loadInFlight = null; // Abandon deduplication so a fresh request starts
       pendingRefresh = false; // Force supersedes any queued follow-up
@@ -138,21 +149,18 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     }
 
     const generation = ++loadGeneration;
+    loadInFlightLogs = logLoaded;
     showRefreshBusy();
 
     const promise: Promise<void> = (async () => {
-      const list = await invokeAction<BackupList>(
-        "get_backups_command",
-        undefined,
-        "load backups",
-        {
-          onError: () => {
-            if (generation !== loadGeneration) return;
-            elements.backupsList.innerHTML =
-              '<tr><td colspan="3" class="error">Failed to load backups</td></tr>';
-          },
+      const list = await safeInvoke<BackupList>("get_backups_command", undefined, {
+        actionName: "load backups",
+        onError: () => {
+          if (generation !== loadGeneration) return;
+          elements.backupsList.innerHTML =
+            '<tr><td colspan="3" class="error">Failed to load backups</td></tr>';
         },
-      );
+      });
 
       if (generation !== loadGeneration) return;
 
@@ -161,7 +169,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         currentList = list;
         currentBackupsMap = new Map(backups.map((b) => [b.path, b]));
         renderBackups(backups);
-        logActivity(`Loaded ${backups.length} backups.`);
+        if (logLoaded) logActivity(`Loaded ${backups.length} backups.`);
       }
       // After the render, so that no click on a stale row passes.
       awaitingReload.clear();
@@ -205,14 +213,13 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
    * Toggles the lock status of a backup.
    */
   async function toggleBackupLock(backup: BackupInfo): Promise<void> {
-    const success = await invokeAction(
+    const success = await safeInvoke(
       "toggle_backup_lock_command",
       {
         backup_path: backup.path,
         locked: !backup.locked,
       },
-      "toggle backup lock",
-      { alertOnError: true },
+      { actionName: "toggle backup lock", alertOnError: true },
     );
 
     if (success !== undefined) reloadAfterChange(backup.path);
@@ -226,14 +233,13 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     const newNote = window.prompt("Enter note for this backup:", currentNote);
     if (newNote === null) return;
 
-    const success = await invokeAction(
+    const success = await safeInvoke(
       "set_backup_note_command",
       {
         backup_path: backup.path,
         note: newNote.trim() || null,
       },
-      "set backup note",
-      { alertOnError: true },
+      { actionName: "set backup note", alertOnError: true },
     );
 
     if (success !== undefined) reloadAfterChange(backup.path);
@@ -250,13 +256,13 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     );
     if (!confirmed) return;
 
-    const success = await invokeAction(
+    const success = await safeInvoke(
       "delete_backup_command",
       {
         backup_path: backup.path,
       },
-      "delete backup",
       {
+        actionName: "delete backup",
         successLog: `Deleted backup: ${backup.filename}`,
         alertOnError: true,
       },
@@ -278,13 +284,13 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     const confirmed = window.confirm(message);
     if (!confirmed) return;
 
-    await invokeAction(
+    await safeInvoke(
       "restore_backup_command",
       {
         backup_path: backup.path,
       },
-      "restore backup",
       {
+        actionName: "restore backup",
         successLog: `Restored backup: ${backup.filename}`,
         successAlert: "Restore successful!",
         alertOnError: true,

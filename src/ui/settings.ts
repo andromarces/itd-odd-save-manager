@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { invokeAction, logActivity } from "../ui_utils";
+import { logActivity, safeInvoke, withBusyButton } from "./utils";
 import type { AppElements } from "./dom";
 import type { AppConfig } from "./types";
 
@@ -61,15 +61,15 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
 
     pendingSaves++;
     saveQueue = saveQueue.then(async () => {
-      const success = await invokeAction(
+      const success = await safeInvoke(
         "set_game_settings",
         {
           auto_launch_game: autoLaunch,
           auto_close: autoClose,
           max_backups_per_game: maxBackups,
         },
-        "save game settings",
         {
+          actionName: "save game settings",
           successLog: `Updated game settings: Auto-Launch=${autoLaunch}, Auto-Close=${autoClose}, Max-Backups=${maxBackups}`,
           alertOnError: true,
         },
@@ -102,10 +102,13 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
   async function launchGame(): Promise<void> {
     logActivity("Launching game...");
 
-    await invokeAction("launch_game", undefined, "launch game", {
-      successLog: "Game launch command sent.",
-      alertOnError: true,
-    });
+    await withBusyButton(elements.launchGameButton, "Launching...", () =>
+      safeInvoke("launch_game", undefined, {
+        actionName: "launch game",
+        successLog: "Game launch command sent.",
+        alertOnError: true,
+      }),
+    );
   }
 
   /**

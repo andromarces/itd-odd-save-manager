@@ -6,13 +6,18 @@ mod commands;
 mod config;
 pub mod filename_utils;
 mod game_manager;
+mod logger;
 mod save_paths;
+mod startup_log;
+#[cfg(test)]
+mod test_log;
 mod tray;
 mod watcher;
 mod window;
 mod wrapper_launch;
 
 use config::{AppConfig, ConfigState};
+use startup_log::startup_log;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -29,56 +34,69 @@ use window::show_main_window;
 pub struct MonitorInvalidator(pub Arc<AtomicBool>);
 
 /// Initializes the configuration, performing auto-detection if necessary.
-fn bootstrap_config(config_path: &Path) -> AppConfig {
-    #[cfg(target_os = "windows")]
-    let mut config = config::load_config_from_path(config_path);
-    #[cfg(not(target_os = "windows"))]
-    let config = config::load_config_from_path(config_path);
+///
+/// Runs before the logger exists, so it returns its log messages for `startup_log::replay`.
+fn bootstrap_config(config_path: &Path) -> (AppConfig, Vec<startup_log::Message>) {
+    startup_log::capture(|| {
+        #[cfg(target_os = "windows")]
+        let mut config = config::load_config_from_path(config_path);
+        #[cfg(not(target_os = "windows"))]
+        let config = config::load_config_from_path(config_path);
 
-    // Auto-detect save path if not set (Windows only)
-    #[cfg(target_os = "windows")]
-    if config.save_path.is_none()
-        && let Some(path) = save_paths::detect_windows_local_save_path()
-    {
-        let path_str = path.to_string_lossy().to_string();
-        log::info!("Auto-detected save path: {}", path_str);
-        config.save_path = Some(path_str);
-        if let Err(e) = config::save_config_to_path(&config, config_path) {
-            log::error!("Failed to save auto-detected config: {}", e);
+        // Auto-detect save path if not set (Windows only)
+        #[cfg(target_os = "windows")]
+        if config.save_path.is_none()
+            && let Some(path) = save_paths::detect_windows_local_save_path()
+        {
+            let path_str = path.to_string_lossy().to_string();
+            startup_log!(Info, "Auto-detected save path: {}", path_str);
+            config.save_path = Some(path_str);
+            if let Err(e) = config::save_config_to_path(&config, config_path) {
+                startup_log!(Error, "Failed to save auto-detected config: {}", e);
+            }
         }
-    }
 
-    config
+        config
+    })
+}
+
+/// Keeps folder names on the Windows clock: `jiff` reads `TZ` before the zone of Windows. A process
+/// that the app starts after this call does not inherit `TZ`.
+#[cfg(windows)]
+fn ignore_tz_variable() {
+    // SAFETY: on Windows, the environment can be changed while other threads run.
+    unsafe { std::env::remove_var("TZ") };
 }
 
 /// Runs the Tauri application entry point.
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let config_path = config::get_config_path();
-    let initial_config = bootstrap_config(&config_path);
-    let watcher = FileWatcher::new(initial_config.max_backups_per_game);
-
-    // Check for wrapper mode (Steam Launch Options: "Manager.exe" %command%)
+    // Check for wrapper mode (Steam Launch Options: "Manager.exe" %command%). First, so that the
+    // wrapped game inherits the environment unchanged.
     let launched_via_wrapper = wrapper_launch::maybe_launch_from_wrapper_args();
+
+    // Before a thread starts and before the first use of `jiff`.
+    #[cfg(windows)]
+    ignore_tz_variable();
+
+    let config_path = config::get_config_path();
+    let (initial_config, startup_messages) = bootstrap_config(&config_path);
+    let watcher = FileWatcher::new(initial_config.max_backups_per_game);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app, true);
+            show_main_window(app);
         }))
         .manage(ConfigState(std::sync::Mutex::new(initial_config.clone())))
         .manage(watcher)
         .manage(MonitorInvalidator(Arc::new(AtomicBool::new(false))))
         .setup(move |app| {
-            // Logger setup
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
+            // Logger setup. A log that cannot be created must not stop the app.
+            if let Err(e) = logger::register(app.handle()) {
+                wrapper_launch::debug_output(&format!("Failed to set up the log: {e}"));
             }
+            startup_log::replay(startup_messages);
 
             // Set before the frontend can start the watcher.
             let app_handle = app.handle().clone();
@@ -99,7 +117,9 @@ pub fn run() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(1));
-                    let _ = async_runtime::block_on(game_manager::launch_game(handle));
+                    if let Err(e) = async_runtime::block_on(game_manager::launch_game(handle)) {
+                        log::warn!("Failed to auto-launch the game: {}", e);
+                    }
                 });
             }
 
@@ -111,13 +131,16 @@ pub fn run() {
 
                 match window.hide() {
                     Ok(_) => {
-                        let _ = window
+                        if let Err(e) = window
                             .app_handle()
                             .notification()
                             .builder()
                             .title("ITD ODD Save Manager")
                             .body("App minimized into the tray")
-                            .show();
+                            .show()
+                        {
+                            log::warn!("Failed to show the tray notification: {}", e);
+                        }
                     }
                     Err(e) => {
                         log::error!("Failed to hide window: {}", e);
@@ -149,6 +172,43 @@ mod tests {
     use super::*;
     use save_paths::tests::with_userprofile;
 
+    /// Requirement: on Windows, `TZ` does not change the zone of folder names.
+    /// Not redundant: no other test starts with a `TZ` value that differs from the Windows zone.
+    ///
+    /// A new process is necessary: the environment is global state, and `jiff` caches the zone.
+    #[test]
+    fn time_zone_variable_does_not_change_the_zone() {
+        const CHILD: &str = "ITD_EXPECTED_TIMESTAMP";
+        const NAME: &str = "Game 1 - 15-Jan-2026 12-00-00 PM";
+
+        if let Ok(expected) = std::env::var(CHILD) {
+            ignore_tz_variable();
+            let parsed = filename_utils::parse_backup_folder_name(NAME).unwrap();
+            assert_eq!(parsed.timestamp.timestamp().to_string(), expected);
+            return;
+        }
+
+        // The zone of Windows, read without any environment variable.
+        let zone = jiff::tz::TimeZone::try_system_with_tz_env(None).unwrap();
+        let expected = jiff::civil::date(2026, 1, 15)
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(zone)
+            .unwrap()
+            .timestamp()
+            .to_string();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::time_zone_variable_does_not_change_the_zone",
+            ])
+            .env(CHILD, expected)
+            // No zone has the offset +11:15, so this differs on every machine.
+            .env("TZ", "<+1115>-11:15")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child read another zone");
+    }
+
     #[test]
     fn bootstrap_config_detects_and_saves_path() {
         use std::fs;
@@ -164,7 +224,7 @@ mod tests {
             .join("IntoTheDeadOurDarkestDays");
         fs::create_dir_all(&expected_save_path).expect("failed to create mock save dir");
 
-        let config = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
+        let (config, _) = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
 
         assert_eq!(
             config.save_path,
@@ -196,8 +256,93 @@ mod tests {
         let detected_path = mock_profile.join("AppData/LocalLow/PikPok/IntoTheDeadOurDarkestDays");
         fs::create_dir_all(&detected_path).expect("failed to create mock save dir");
 
-        let config = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
+        let (config, _) = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
 
         assert_eq!(config.save_path, Some("C:\\Custom\\Path".to_string()));
+    }
+
+    /// Returns whether `entries` holds exactly the expected levels and message prefixes, in order.
+    fn assert_entries(entries: &[(log::Level, String)], expected: &[(log::Level, &str)]) {
+        assert!(
+            entries.len() == expected.len()
+                && entries
+                    .iter()
+                    .zip(expected)
+                    .all(|((level, message), (want, prefix))| {
+                        level == want && message.starts_with(prefix)
+                    }),
+            "unexpected entries: {entries:#?}"
+        );
+    }
+
+    /// Requirement: a damaged settings file gives an error entry after the logger exists, also when
+    /// auto-detection then rewrites the file, and each startup message reaches the log once.
+    /// Not redundant: the other bootstrap tests do not observe the messages.
+    #[test]
+    fn bootstrap_config_returns_each_message_of_a_damaged_file_once() {
+        use log::Level::{Error, Info};
+
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let mock_profile = temp_dir.path().join("UserProfile");
+        let config_path = temp_dir.path().join("config.json");
+        std::fs::create_dir_all(
+            mock_profile.join("AppData/LocalLow/PikPok/IntoTheDeadOurDarkestDays"),
+        )
+        .expect("failed to create mock save dir");
+        std::fs::write(&config_path, "{trunc").expect("failed to write damaged config");
+
+        let ((_, messages), early) = test_log::capture(|| {
+            with_userprofile(&mock_profile, || bootstrap_config(&config_path))
+        });
+        assert!(
+            early.is_empty(),
+            "nothing can be logged before the logger: {early:#?}"
+        );
+
+        let ((), entries) = test_log::capture(|| startup_log::replay(messages));
+        assert_entries(
+            &entries,
+            &[
+                (Info, "Loading configuration from:"),
+                (Error, "Failed to parse Configuration file"),
+                (Info, "Auto-detected save path:"),
+                (Error, "Damaged file"),
+                (Info, "Configuration is up to date"),
+            ],
+        );
+        assert!(entries[3].1.contains("preserved at"));
+    }
+
+    /// Requirement: a read error of the settings file and a failed save of the detected path are
+    /// returned as errors.
+    /// Not redundant: the damaged-file test covers only a successful save.
+    #[test]
+    fn bootstrap_config_returns_read_and_save_errors() {
+        use log::Level::{Error, Info};
+
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let mock_profile = temp_dir.path().join("UserProfile");
+        // A folder at the settings path can be neither read nor replaced.
+        let config_path = temp_dir.path().join("config.json");
+        std::fs::create_dir(&config_path).expect("failed to create folder");
+        std::fs::create_dir_all(
+            mock_profile.join("AppData/LocalLow/PikPok/IntoTheDeadOurDarkestDays"),
+        )
+        .expect("failed to create mock save dir");
+
+        let (_, messages) = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
+
+        let ((), entries) = test_log::capture(|| startup_log::replay(messages));
+        assert_entries(
+            &entries,
+            &[
+                (Info, "Loading configuration from:"),
+                (Error, "Failed to read Configuration file"),
+                (Info, "Auto-detected save path:"),
+                (Error, "Failed to read"),
+                (Error, "Failed to write config file:"),
+                (Error, "Failed to save auto-detected config:"),
+            ],
+        );
     }
 }

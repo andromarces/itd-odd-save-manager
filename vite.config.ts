@@ -6,6 +6,8 @@ export default defineConfig({
     "**/*.rs": "rustfmt --edition 2024",
   },
   server: {
+    // tauri.conf.json expects port 5173.
+    strictPort: true,
     watch: {
       ignored: ["**/src-tauri/**"],
     },
@@ -14,6 +16,7 @@ export default defineConfig({
     environment: "jsdom",
     coverage: {
       provider: "v8",
+      include: ["src/**/*.ts"],
       reporter: ["text", "lcov"],
       reportsDirectory: "coverage",
     },

@@ -1,8 +1,8 @@
 // ITD ODD Save Manager by andromarces
 
 use crate::backup::{
-    ensure_backup_root, load_index, perform_backup_for_game_internal, remove_stale_staging_dirs,
-    save_index,
+    ensure_backup_root, load_index, lock_store, perform_backup_for_game_internal,
+    remove_stale_staging_dirs, save_index,
 };
 use crate::filename_utils;
 use log::{error, info, warn};
@@ -22,8 +22,10 @@ type BackupCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
 /// Watches for file system changes in the save directory.
 pub struct FileWatcher {
-    /// The running watcher and its debounce thread. The thread takes no lock, so a join cannot
-    /// deadlock.
+    /// The running watcher and its debounce thread. The only application lock that the thread
+    /// takes is the backup store lock (`lock_store`), which no holder keeps across a join, so a
+    /// join cannot deadlock. Lock order: `path_changes`, then the config mutex or `active`, and
+    /// the store lock last.
     active: Mutex<Option<(RecommendedWatcher, thread::JoinHandle<()>)>>,
     path_changes: Mutex<()>,
     limit: Arc<AtomicUsize>,
@@ -120,7 +122,7 @@ impl FileWatcher {
 
 /// Returns the folder to watch for `path`, from one read of its metadata. A missing path is an
 /// error and never resolves to its parent.
-fn resolve_watch_target(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn resolve_watch_target(path: &Path) -> Result<PathBuf, String> {
     let metadata = std::fs::metadata(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("Save path does not exist: {}", path.display()),
         _ => format!("Cannot read save path {}: {}", path.display(), e),
@@ -135,16 +137,24 @@ fn resolve_watch_target(path: &Path) -> Result<PathBuf, String> {
 
 /// Executes backups for a set of games with a shared index load and save.
 ///
-/// Returns `true` if at least one backup was successfully created.
+/// Returns `true` if at least one backup was successfully created. Holds the backup store lock
+/// until the index is saved.
 fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: usize) -> bool {
     if game_numbers.is_empty() {
         return false;
     }
 
+    let _store_lock = lock_store();
     let mut backups_created = false;
-    if let Ok(backup_root) = ensure_backup_root(save_dir) {
+    if let Ok(backup_root) = ensure_backup_root(save_dir).inspect_err(|e| {
+        error!(
+            "Failed to create the backup folder in {:?}: {}",
+            save_dir, e
+        )
+    }) {
         remove_stale_staging_dirs(&backup_root);
         let mut index = load_index(&backup_root);
+        let loaded = index.clone();
 
         // One enumeration for the whole batch. Each game only reads and prunes its own
         // backups, so the shared list stays valid across iterations.
@@ -164,6 +174,9 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
                 Ok(all) => all,
                 Err(_) => {
                     own_listing = crate::backup::get_backups(save_dir, true, Some(game_number))
+                        .inspect_err(|e| {
+                            warn!("Backup listing failed for game {}: {}", game_number, e)
+                        })
                         .unwrap_or_default();
                     &own_listing
                 }
@@ -181,7 +194,9 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
                 Err(e) => error!("Backup failed for game {}: {}", game_number, e),
             }
         }
-        if let Err(e) = save_index(&backup_root, &index) {
+        if index != loaded
+            && let Err(e) = save_index(&backup_root, &index)
+        {
             error!("Failed to persist backup index: {}", e);
         }
     }
@@ -193,9 +208,16 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
 /// Returns `true` if at least one backup was successfully created during the scan.
 pub(crate) fn scan_and_backup_existing(save_dir: &Path, limit: usize) -> bool {
     info!("Performing initial scan of {:?}", save_dir);
-    if let Ok(entries) = std::fs::read_dir(save_dir) {
+    if let Ok(entries) = std::fs::read_dir(save_dir)
+        .inspect_err(|e| error!("Failed to read the save folder {:?}: {}", save_dir, e))
+    {
         let mut pending_games = HashSet::new();
-        for entry in entries.flatten() {
+        let entries = entries.filter_map(|entry| {
+            entry
+                .inspect_err(|e| error!("Failed to read an entry of {:?}: {}", save_dir, e))
+                .ok()
+        });
+        for entry in entries {
             if let Some(name) = entry.file_name().to_str()
                 && !name.starts_with("gamesave_")
             {
@@ -282,6 +304,8 @@ fn debounce_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{AppConfig, ConfigState};
+    use crate::game_manager::back_up_before_exit;
     use tempfile::tempdir;
 
     /// Verifies that a listing error in one game's backup folder does not disable the retention
@@ -290,7 +314,7 @@ mod tests {
     #[test]
     fn test_batch_listing_error_in_one_game_keeps_other_game_limit() {
         use crate::backup::listing::FAILING_GAMES;
-        use chrono::{Local, TimeZone};
+        use jiff::{civil::date, tz::TimeZone};
 
         let dir = tempdir().unwrap();
         let save_dir = dir.path();
@@ -299,8 +323,11 @@ mod tests {
 
         let backup_root = ensure_backup_root(save_dir).unwrap();
         for (game, year) in [(0, 2020), (0, 2021), (1, 2020)] {
-            let stamp = Local.with_ymd_and_hms(year, 1, 1, 10, 0, 0).unwrap();
-            let folder = backup_root.join(filename_utils::format_backup_folder_name(game, stamp));
+            let stamp = date(year, 1, 1)
+                .at(10, 0, 0, 0)
+                .to_zoned_datetime(TimeZone::system())
+                .unwrap();
+            let folder = backup_root.join(filename_utils::format_backup_folder_name(game, &stamp));
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join(format!("gamesave_{game}.sav")), "old").unwrap();
             std::fs::write(folder.join(".hash"), format!("old-{game}-{year}")).unwrap();
@@ -415,6 +442,81 @@ mod tests {
         assert!(!Path::new(&backups[0].path).join("stray").exists());
     }
 
+    /// Requirement: a note edit that runs during a batch is not lost.
+    /// Not redundant: no other test runs two index writers at the same time.
+    #[test]
+    fn test_note_edits_during_batches_are_kept() {
+        const NOTES: usize = 20;
+
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let games = HashSet::from([0, 1, 2, 3]);
+        let write_saves = |round: usize| {
+            for game in &games {
+                let save = save_dir.join(format!("gamesave_{game}.sav"));
+                std::fs::write(save, format!("round {round} game {game}")).unwrap();
+            }
+        };
+        for n in 0..NOTES {
+            std::fs::create_dir_all(save_dir.join(".backups").join(format!("folder {n}"))).unwrap();
+        }
+        write_saves(0);
+        assert!(perform_batch_backups(save_dir, &games, 2));
+
+        let start = std::sync::Barrier::new(2);
+        thread::scope(|scope| {
+            let notes = scope.spawn(|| {
+                start.wait();
+                for n in 0..NOTES {
+                    crate::backup::set_backup_note(
+                        save_dir,
+                        &format!("folder {n}"),
+                        Some("kept".to_string()),
+                    )
+                    .unwrap();
+                }
+            });
+            start.wait();
+            // Each round has new saves, so each batch copies files and changes the index.
+            for round in 1.. {
+                write_saves(round);
+                perform_batch_backups(save_dir, &games, 2);
+                if notes.is_finished() {
+                    break;
+                }
+            }
+        });
+
+        let index = load_index(&ensure_backup_root(save_dir).unwrap());
+        assert_eq!(index.notes.len(), NOTES);
+    }
+
+    /// Requirement: a scan that finds only duplicates does not rewrite the index file.
+    /// Not redundant: no other test scans the same saves twice.
+    #[test]
+    fn test_duplicate_only_scan_does_not_rewrite_index() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        // Several games, so that an unstable key order changes the bytes.
+        for game in 0..8 {
+            std::fs::write(save_dir.join(format!("gamesave_{game}.sav")), "data").unwrap();
+        }
+        assert!(scan_and_backup_existing(save_dir, 100));
+        let index_path = save_dir.join(".backups").join("index.json");
+        let aged = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&index_path)
+            .unwrap()
+            .set_modified(aged)
+            .unwrap();
+
+        assert!(!scan_and_backup_existing(save_dir, 100));
+
+        let modified = std::fs::metadata(&index_path).unwrap().modified().unwrap();
+        assert_eq!(modified, aged);
+    }
+
     /// Verifies that FileWatcher can start and stop without error, that a start without a callback
     /// backs up an existing save, and that it can start again after a stop.
     #[test]
@@ -475,6 +577,51 @@ mod tests {
         assert!(games.contains(&2));
     }
 
+    /// Requirement: the shutdown step uses the limit that is configured when the watcher has
+    /// stopped, so a limit that is raised during that wait prunes no backup.
+    /// Not redundant: no other test changes the config while the step waits for the watcher.
+    #[test]
+    fn test_shutdown_uses_limit_raised_while_watcher_stops() {
+        let dir = tempdir().unwrap();
+        let save = dir.path().join("gamesave_1.sav");
+        std::fs::write(&save, "first").unwrap();
+        let config = ConfigState(Mutex::new(AppConfig {
+            save_path: Some(dir.path().to_string_lossy().into_owned()),
+            max_backups_per_game: 1,
+            ..Default::default()
+        }));
+        let watcher = FileWatcher::new(100);
+        let (held_tx, held_rx) = channel();
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        // Holds the watcher thread, so that the stop of the shutdown step has to wait.
+        watcher.set_on_backup(move || {
+            let _ = held_tx.send(());
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+        });
+        watcher.start(dir.path().to_path_buf()).unwrap();
+        held_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::fs::write(&save, "second save").unwrap();
+
+        thread::scope(|scope| {
+            scope.spawn(|| back_up_before_exit(&config, &watcher));
+            // The stop takes the running watcher, then waits for its thread.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while watcher.lock_active().is_some() {
+                assert!(std::time::Instant::now() < deadline, "no stop");
+                thread::yield_now();
+            }
+            config.0.lock().unwrap().max_backups_per_game = 100;
+            release_tx.send(()).unwrap();
+        });
+
+        let backups = crate::backup::get_backups(dir.path(), true, None).unwrap();
+        assert_eq!(backups.len(), 2);
+    }
+
     /// Ensures the initial scan runs promptly after starting the watcher.
     #[test]
     fn test_initial_scan_is_prompt() {
@@ -503,6 +650,46 @@ mod tests {
             elapsed < std::time::Duration::from_secs(2),
             "Initial scan should happen promptly, but took {:?}",
             elapsed
+        );
+    }
+
+    /// Requirement: a failed creation of the backup folder gives one error entry.
+    /// Not redundant: no other test makes `ensure_backup_root` fail in a batch.
+    #[test]
+    fn test_batch_logs_backup_root_failure() {
+        let dir = tempdir().unwrap();
+        let not_a_folder = dir.path().join("file");
+        std::fs::write(&not_a_folder, "data").unwrap();
+
+        let (created, entries) = crate::test_log::capture(|| {
+            perform_batch_backups(&not_a_folder, &HashSet::from([0]), 100)
+        });
+
+        assert!(!created);
+        assert!(
+            matches!(&entries[..], [(log::Level::Error, m)] if m.starts_with("Failed to create the backup folder")),
+            "unexpected entries: {entries:#?}"
+        );
+    }
+
+    /// Requirement: a failed read of the save folder gives one error entry.
+    /// Not redundant: no other test scans a folder that cannot be read.
+    #[test]
+    fn test_scan_logs_read_dir_failure() {
+        let dir = tempdir().unwrap();
+
+        let (created, entries) =
+            crate::test_log::capture(|| scan_and_backup_existing(&dir.path().join("missing"), 100));
+
+        assert!(!created);
+        assert!(
+            entries
+                .iter()
+                .filter(|(level, m)| *level == log::Level::Error
+                    && m.starts_with("Failed to read the save folder"))
+                .count()
+                == 1,
+            "unexpected entries: {entries:#?}"
         );
     }
 }

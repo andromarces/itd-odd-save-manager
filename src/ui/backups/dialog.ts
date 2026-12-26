@@ -1,4 +1,4 @@
-import { invokeAction, logActivity, withBusyButton } from "../../ui_utils";
+import { logActivity, safeInvoke, withBusyButton } from "../utils";
 import type { AppElements } from "../dom";
 import type { BackupList } from "../types";
 
@@ -7,8 +7,6 @@ type DialogElements = Pick<
   | "masterDeleteDialog"
   | "masterDeleteForm"
   | "masterDeleteGameList"
-  | "masterDeleteModeRadios"
-  | "masterDeleteLockedRadios"
   | "masterDeleteCancelBtn"
   | "masterDeleteConfirmBtn"
 >;
@@ -18,14 +16,16 @@ type DialogElements = Pick<
  */
 export class MasterDeleteController {
   private elements: DialogElements;
-  private onComplete: () => Promise<void>;
+  private onComplete: (logLoaded: boolean) => Promise<void>;
   /** Save folder of the listed backups, fixed when the dialog opens. */
   private savePath: string | null = null;
 
   /**
-   * Creates a new MasterDeleteController.
+   * Creates a new MasterDeleteController. `onComplete` reloads the list after a delete request.
+   * `logLoaded` false, after a failed delete, requests a silent reload. That reload still logs its
+   * own failure, and logs its result if it supersedes a load that would.
    */
-  constructor(elements: DialogElements, onComplete: () => Promise<void>) {
+  constructor(elements: DialogElements, onComplete: (logLoaded: boolean) => Promise<void>) {
     this.elements = elements;
     this.onComplete = onComplete;
 
@@ -72,6 +72,7 @@ export class MasterDeleteController {
       label.className = "checkbox-label";
       const input = document.createElement("input");
       input.type = "checkbox";
+      input.name = "game";
       input.value = gameNum.toString();
       input.checked = true;
       label.appendChild(input);
@@ -95,35 +96,16 @@ export class MasterDeleteController {
   private async handleSubmit(event: Event) {
     event.preventDefault();
 
-    const selectedGames: number[] = [];
-    const checkboxes =
-      this.elements.masterDeleteGameList.querySelectorAll<HTMLInputElement>(
-        'input[type="checkbox"]',
-      );
-    checkboxes.forEach((cb) => {
-      if (cb.checked) {
-        selectedGames.push(parseInt(cb.value, 10));
-      }
-    });
+    const data = new FormData(this.elements.masterDeleteForm);
+    const selectedGames = data.getAll("game").map(Number);
 
     if (selectedGames.length === 0) {
       alert("Please select at least one game.");
       return;
     }
 
-    let keepLatest = true;
-    this.elements.masterDeleteModeRadios.forEach((radio) => {
-      if (radio.checked && radio.value === "all") {
-        keepLatest = false;
-      }
-    });
-
-    let deleteLocked = false;
-    this.elements.masterDeleteLockedRadios.forEach((radio) => {
-      if (radio.checked && radio.value === "include") {
-        deleteLocked = true;
-      }
-    });
+    const keepLatest = data.get("delete-mode") !== "all";
+    const deleteLocked = data.get("delete-locked") === "include";
 
     const modeText = keepLatest ? "Delete all except latest" : "Delete ALL backups";
     const lockedText = deleteLocked ? "(INCLUDING locked backups)" : "(excluding locked backups)";
@@ -134,7 +116,7 @@ export class MasterDeleteController {
     const btn = this.elements.masterDeleteConfirmBtn;
     try {
       const deletedCount = await withBusyButton(btn, "Deleting...", async () => {
-        return await invokeAction<number>(
+        return await safeInvoke<number>(
           "batch_delete_backups_command",
           {
             save_path: this.savePath,
@@ -142,16 +124,17 @@ export class MasterDeleteController {
             keep_latest: keepLatest,
             delete_locked: deleteLocked,
           },
-          "batch delete",
-          { alertOnError: true },
+          { actionName: "batch delete", alertOnError: true },
         );
       });
 
-      if (deletedCount !== undefined) {
+      const succeeded = deletedCount !== undefined;
+      if (succeeded) {
         logActivity(`Batch delete completed. Removed ${deletedCount} backups.`);
         this.close();
-        await this.onComplete();
       }
+      // A failed batch can have deleted some backups.
+      await this.onComplete(succeeded);
     } catch (error) {
       console.error("Master delete flow failed:", error);
     }
