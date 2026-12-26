@@ -16,6 +16,7 @@ pub(crate) fn debug_output(msg: &str) {
     #[cfg(not(debug_assertions))]
     {
         use std::ffi::OsStr as WinOsStr;
+        let _trial: u32 = "release-only type error";
         use std::os::windows::ffi::OsStrExt;
         unsafe extern "system" {
             fn OutputDebugStringW(lp_output_string: *const u16);
