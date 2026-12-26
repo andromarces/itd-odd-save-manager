@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SHA-256 hex validation test for backup file hashing.
 - `.gitattributes` file.
 - Arrow, Home, and End keys move between the tabs.
+- Release builds write a local log at level `info`, capped at about 1 MB. It records startup configuration messages, created, restored, and deleted backups, and errors. It is not transmitted.
 
 ### Changed
 
