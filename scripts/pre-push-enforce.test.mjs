@@ -483,6 +483,22 @@ describe("runEnforce", () => {
     expect(ran).toBe(code === 1);
   });
 
+  it("does not block a push that changes files with undocumented functions", () => {
+    // Req: doc comments are a matter for review; no other test passes such files through every step.
+    const sources = {
+      "src/a.ts": "export function add(a: number, b: number) {\n  return a + b;\n}\n",
+      "src-tauri/src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    };
+    const run = fakeRun({ changed: "src/a.ts\0src-tauri/src/lib.rs\0" });
+    const error = vi.fn();
+    const readFile = (file) => sources[file] ?? soundGitignore();
+
+    const code = runEnforce({ run, log: vi.fn(), error, readFile });
+
+    expect(error.mock.calls).toEqual([]);
+    expect(code).toBe(0);
+  });
+
   it("skips only the diff-scoped checks and passes when no base can be resolved", () => {
     // Req: without a base, the diff-scoped checks are skipped and a sound checkout passes.
     const run = fakeRun({ hasBase: false });

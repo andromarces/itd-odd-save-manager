@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Pre-push enforcement script with diff-scoped, fail-fast checks (forbidden paths, gitignore sanity, secret heuristic, format, lint, clippy).
+- Pre-push enforcement script with fail-fast checks (forbidden paths, gitignore sanity, secret heuristic, format, lint, clippy).
 - Pre-push check that rejects file-wide lint suppressions.
 - `noscan` marker to suppress false-positive secret detection in the pre-push script.
 - Husky and lint-staged git hooks, replacing manual git hooks.
