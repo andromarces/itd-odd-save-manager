@@ -9,7 +9,7 @@ This document outlines how to build the ITD ODD Save Manager from source.
 - **Git**: For version control.
 - **Node.js**: Version 26 for CI and release builds (the version is set in `.nvmrc`). Local development also works on Node.js 24.15.0 or a later 24.x release. Node.js 25 is not supported.
   - `nvm-windows` users (checked on 2.0.1-hotfix.1): plain `nvm use` does not read `.nvmrc`. Run `nvm install 26` and `nvm use 26`. The [nvm-windows documentation](https://docs.nvm-windows.com/features/modes) states that shim mode (`nvm use shim`) selects the version from `.nvmrc` automatically. That behavior is not tested, and `nvm use shim` changes the global operating mode of the machine.
-- **pnpm**: The exact version in the `packageManager` field of `package.json` (12.10.1). Install it with the [standalone installer](https://pnpm.io/installation). Corepack is not used.
+- **pnpm**: The exact version in the `packageManager` field of `package.json`. Install it with the [standalone installer](https://pnpm.io/installation). Corepack is not used.
 - **Rust**: The minimum supported version is the toolchain version pinned in `rust-toolchain.toml`, and `rustup` installs it automatically on the first build.
 
 ### Windows
@@ -32,7 +32,7 @@ This document outlines how to build the ITD ODD Save Manager from source.
    pnpm install --frozen-lockfile
    ```
 
-   _Note: `--frozen-lockfile` gives reproducible environments because it fails if `pnpm-lock.yaml` does not match `package.json`. The install also runs the `prepare` lifecycle script, which installs the Vite+ git hooks automatically. `pnpm-workspace.yaml` sets `virtualStoreType: global`, so `node_modules` entries link into the shared pnpm store (run `pnpm store path` to locate it)._
+   _Note: `--frozen-lockfile` gives reproducible environments because it fails if `pnpm-lock.yaml` does not match `package.json`. The install also runs the `prepare` lifecycle script, which runs `vp config --no-agent` to install the Vite+ git hooks (see [Git Hooks](#git-hooks) to check the result). `pnpm-workspace.yaml` sets `virtualStoreType: global`, so `node_modules` entries link into the shared pnpm store (run `pnpm store path` to locate it)._
 
 3. **Build Application**
    To build the release artifacts (installers and executable):
@@ -46,7 +46,9 @@ This document outlines how to build the ITD ODD Save Manager from source.
 
 ## Git Hooks
 
-Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) hook dispatcher and run automatically after `pnpm install`. The `prepare` script runs `scripts/install-hooks.mjs`, which clears a local `core.hooksPath` of exactly `.husky/_` and then runs `vp config --no-agent`. Project-owned hook scripts live in `.vite-hooks/`.
+Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) hook dispatcher and run automatically once installed. The `prepare` script runs `vp config --no-agent` to install the dispatcher and set `core.hooksPath` to `.vite-hooks/_`. Project-owned hook scripts live in `.vite-hooks/`.
+
+`vp config` can skip the installation when `core.hooksPath` already holds another value. After the install, `git config core.hooksPath` must print `.vite-hooks/_`. If it prints another value, the Vite+ hooks are inactive: remove that value, then run `pnpm exec vp hooks enable`.
 
 ### pre-commit
 
@@ -84,20 +86,20 @@ Steps run in this order, and the first failed step stops the hook:
    `eslint-disable-line`, or the `oxlint` form, and name the rule. A block comment is rejected. In
    Rust, use `#[expect(<lint>, reason = "...")]` on the item.
 5. **oxfmt format check**: runs `pnpm run format:oxfmt:check` on the whole checkout.
-6. **Rust format check**: runs `rustfmt --check` on the changed `.rs` files and the modules that they
-   declare.
+6. **Rust format check**: when a changed file is a `.rs` file, runs `pnpm run format:rust:check`,
+   which checks the format of the whole `src-tauri/` crate with `cargo fmt`.
 7. **oxlint**: runs `pnpm run lint` on the whole checkout. A warning fails the step. To suppress a
    false positive, use the JS/TS form in step 4.
-8. **Doc comment heuristic**: requires a comment before the function declarations that the script
-   matches, in the changed JS/TS/framework and Rust files. Class methods and private Rust functions
-   are manual review only.
-9. **Cargo clippy**: when a changed file is a `.rs` file, runs `cargo clippy` on the `src-tauri/`
+8. **Cargo clippy**: when a changed file is a `.rs` file, runs `cargo clippy` on the `src-tauri/`
    crate with warnings as errors. To suppress a false positive, use the Rust form in step 4.
 
 Accepted limits:
 
 - An `oxfmt` or `oxlint` error in an unchanged, uncommitted, or untracked non-ignored file blocks
   the push.
+- When a `.rs` file changed, a Rust format error in an unchanged or uncommitted file of the crate
+  also blocks the push.
+- A changed `.rs` file outside the module tree of the crate is not format-checked.
 - The Git submodule settings still apply, such as `diff.submodule`, `diff.ignoreSubmodules`, and
   `ignore` in `.gitmodules`. With `diff.submodule=diff`, the other diff settings also apply to the
   files of a submodule.
@@ -107,22 +109,6 @@ Accepted limits:
   hold `noscan` on the same line as the match.
 - The hook also runs on a branch deletion.
 - An error that exists only on a branch that is not checked out passes the hook.
-
-**Automated enforcement coverage:**
-
-| Check                                                 | Automated          |
-| ----------------------------------------------------- | ------------------ |
-| Formatting (JS/TS/markup/config/Rust)                 | Yes                |
-| Lint correctness (JS/TS/framework)                    | Yes                |
-| Rust lint (when Rust changed)                         | Yes                |
-| .env committed                                        | Yes                |
-| .gitignore protection                                 | Yes                |
-| Obvious secret leakage                                | Yes (heuristic)    |
-| Doc comment presence (matched function declarations)  | Yes (heuristic)    |
-| Doc comment presence (class methods, private Rust fn) | Manual review only |
-| KISS / YAGNI / DRY / SOLID                            | Manual review only |
-| TDD discipline / test organization                    | Manual review only |
-| Logging completeness                                  | Manual review only |
 
 ## Frontend Scripts
 
@@ -189,18 +175,6 @@ The `fallback` setting makes Cargo prefer crate versions that support the versio
 5. Create the tag `v<version>` on the merged commit and push it. The pushed tag starts the [Release workflow](.github/workflows/release.yml).
 6. The workflow creates a draft release with the installers, the portable ZIP, and `SHA256SUMS.txt`.
 7. After the workflow succeeds, publish the draft release for that tag.
-
-## Migrating an Existing Clone
-
-Run these steps in a clone that used the previous Husky hooks:
-
-1. Pull the change: `git pull`.
-2. Remove the old installed tooling and the old Husky dispatcher.
-   - Windows (PowerShell): `Remove-Item -Recurse -Force node_modules, .husky`
-   - macOS: `rm -rf node_modules .husky`
-3. Reinstall: `pnpm install --frozen-lockfile`. The `prepare` script clears a local `core.hooksPath` of exactly `.husky/_`, then runs `vp config --no-agent`.
-4. Check the hooks: `git config core.hooksPath` must print `.vite-hooks/_`. A clone with another custom `core.hooksPath` keeps that value, and the Vite+ hooks stay inactive. To use them, remove the custom value, then run `pnpm exec vp hooks enable`.
-5. Verify the tools: `pnpm exec vp --version`, `pnpm run test:run`, `pnpm run lint`, `pnpm run build`.
 
 ## Verifying Reproducibility
 

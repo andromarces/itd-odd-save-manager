@@ -18,7 +18,7 @@
     "format:oxfmt:check": "oxfmt --check",
     "format:rust": "cd src-tauri && cargo fmt",
     "format:rust:check": "cd src-tauri && cargo fmt --all -- --check",
-    "prepare": "node ./scripts/install-hooks.mjs"
+    "prepare": "vp config --no-agent"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0"
@@ -27,8 +27,8 @@
     "@tauri-apps/cli": "^2.13.1",
     "@vitest/coverage-v8": "catalog:",
     "jsdom": "^31.3.0",
-    "oxfmt": "0.83.0",
-    "oxlint": "1.98.0",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
     "typescript": "~7.1.2",
     "vite": "catalog:",
     "vite-plus": "catalog:"
@@ -36,5 +36,5 @@
   "engines": {
     "node": "^24.15.0 || >=26.0.0"
   },
-  "packageManager": "pnpm@12.10.1"
+  "packageManager": "pnpm@12.30.1"
 }

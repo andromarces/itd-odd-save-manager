@@ -91,8 +91,8 @@ const BRANCHES = {
   dotenv: { "dé/.env": text("A=1") },
   sources: {
     " lead.txt": text("x"),
-    "é.rs": text("fn main() {}"),
-    "é.ts": text("function undocumented() {}"),
+    "é.rs": text("#![allow(dead_code)]"),
+    "é.ts": text("/* eslint-disable */"),
   },
 };
 
@@ -214,8 +214,8 @@ function gitRun(branch, { config = {}, extraEnv = {}, cwd = "" } = {}) {
  * Runs the hook on one branch and captures its output channels. No raw output leaves this function,
  * so that a failed assertion cannot show a secret value or a part of one. `printed` states whether
  * the whole output is the given messages on `error`. `exact` states the same for the heading and
- * the lines of `locations`, and `readFailed` for the message of a failed Git read. `checked` holds
- * the fixture files that reached rustfmt.
+ * the lines of `locations`, and `readFailed` for the message of a failed Git read. `rustChecked`
+ * states whether the Rust format step ran.
  */
 function enforce(branch, options) {
   const output = [];
@@ -258,9 +258,7 @@ function enforce(branch, options) {
     output.join("\n") === messages.map((message) => `error ${message}`).join("\n");
   const heading = locations.length ? [SECRET_HEADING] : [];
   const gitError = run.mock.results.find(({ value }) => value.status !== 0)?.value.stderr.trim();
-  const checked = run.mock.calls
-    .filter(([command]) => command === "rustfmt")
-    .flatMap(([, args]) => args.filter((arg) => FIXTURE_PATHS.has(arg)));
+  const rustChecked = run.mock.calls.some(([, args]) => args.includes("format:rust:check"));
 
   return {
     code,
@@ -268,7 +266,7 @@ function enforce(branch, options) {
     exact: printed(...heading, ...locations.map((at) => `  ${at}`)),
     printed,
     readFailed: printed(`Push blocked, cannot read the diff. git diff failed: ${gitError}`),
-    checked,
+    rustChecked,
   };
 }
 
@@ -442,15 +440,20 @@ describe("changed files of a real Git diff", () => {
     const { code, printed } = enforce("dotenv");
 
     expect(code).toBe(1);
-    expect(printed("Forbidden paths staged for commit: dé/.env")).toBe(true);
+    expect(printed("Forbidden paths in the pushed changes: dé/.env")).toBe(true);
   });
 
   it("passes non-ASCII Rust and JS/TS files to their checks", () => {
     // Req: the changed-file checks match a file with a non-ASCII name.
-    const { checked, printed } = enforce("sources");
+    const { printed } = enforce("sources");
 
-    expect(checked).toEqual(["é.rs"]);
-    expect(printed("Missing documentation comments:", "  é.ts:1 - undocumented")).toBe(true);
+    expect(
+      printed(
+        "Broad lint suppression comments are prohibited (use line-scoped forms with explicit rule names):",
+        "  é.ts:1",
+        "  é.rs:1",
+      ),
+    ).toBe(true);
   });
 
   it("returns every path unchanged, also from a subdirectory with diff.relative", () => {
@@ -462,10 +465,10 @@ describe("changed files of a real Git diff", () => {
 
   it("skips a submodule that .gitmodules tells Git to ignore", () => {
     // Req: an ignored submodule with a source extension must not reach the file checks.
-    const { code, checked, printed } = enforce("ignored");
+    const { code, rustChecked, printed } = enforce("ignored");
 
     expect(printed()).toBe(true);
-    expect(checked).toEqual([]);
+    expect(rustChecked).toBe(false);
     expect(code).toBe(0);
   });
 

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Pre-push enforcement script with diff-scoped, fail-fast checks (forbidden paths, gitignore sanity, secret heuristic, format, lint, doc comments, clippy).
+- Pre-push enforcement script with fail-fast checks (forbidden paths, gitignore sanity, secret heuristic, format, lint, clippy).
 - Pre-push check that rejects file-wide lint suppressions.
 - `noscan` marker to suppress false-positive secret detection in the pre-push script.
 - Vite+ Git hooks, replacing manual git hooks.
@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clamping of the maximum backups setting to 0 or greater, with the normalized value shown in the input.
 - SHA-256 hex validation test for backup file hashing.
 - `.gitattributes` file.
+- Arrow, Home, and End keys move between the tabs.
 
 ### Changed
 
@@ -27,7 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backup index persistence prunes entries for deleted backups.
 - Batch backup logic in the watcher fetches backups per game number.
 - Backup list loading deduplicates requests and limits concurrency.
-- Backup row lookup uses a row map.
 - Watcher reliability and state consistency are improved.
 - Backup file hashing is improved.
 - Linux support is removed. The application targets Windows only.
@@ -35,12 +35,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The backup list keeps refreshing after the save path or the backup limit changes.
+- A backup limit change or a failed path change while the save folder is missing no longer clears the save path.
+- Starting the app with a missing save folder reports a watcher error instead of success.
+- A backup no longer overwrites an existing backup, a locked one included. A second backup of the same second gets the suffix ` (2)`, then ` (3)`.
+- The backup limit deletes old backups only after the new backup is complete. A failed backup keeps the old backups and never appears as a backup. Its staging folder is removed; one that cannot be removed is logged, and a batch of a later app start tries to remove it again.
+- Backups made around the end of daylight saving time are listed and pruned in the correct order.
 - Row integrity regression after a failed backup list load.
 - False-positive suppression detection for regex literals and prose comments in the pre-push script.
 - `rand` is updated to 0.9.3 and 0.8.6 in `Cargo.lock`.
 - Deleting a backup also removes its note row from the backup list.
 - Settings and the backup index are saved through a temporary file that then replaces the target, so an interrupted save does not leave a partly written settings file or index. A damaged settings file or index is copied to a `<name>.corrupt-*` file before a save replaces it.
 - Restore, lock, and single-backup delete accept only a backup folder that resolves to a direct child of `.backups` and has a valid backup folder name. Restore checks the backup folder before it copies saves into the configured save folder.
+- Detected save paths can be selected with the keyboard.
+- Keyboard focus shows a visible outline.
+- Text colors have a contrast of at least 4.5:1 on their backgrounds.
+- Screen readers get a name for the save path input and the delete dialog, and announce the configuration status.
+- A backup limit in exponent notation, such as `1e3`, is saved as its full value.
+- A lock, note, delete, batch delete, or settings save that returns an error shows an alert and one log entry. After a failed settings save, the controls show the settings in use, and a limit that is being typed stays.
+- Backup rows show the current list after a lock, note, or delete, and repeated clicks on a backup send one request. A list that was requested before a batch delete is not shown after it.
+- The backup list updates while the path field is empty.
+- Keyboard focus stays on the row button when the backup list is rebuilt.
+- Batch delete runs only in the save folder that the list showed when the dialog opened. It deletes nothing when another save path is configured at the start of the delete.
+- A note edit is rejected when the backup is not in the configured save folder.
+- The batch delete dialog always opens with "Delete all except latest" and "Exclude locked backups" selected.
 
 ### Removed
 

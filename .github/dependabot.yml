@@ -30,6 +30,10 @@ updates:
       - dependency-name: "@vitest/*"
       - dependency-name: oxlint
       - dependency-name: oxfmt
+    groups:
+      tauri-npm:
+        patterns:
+          - "@tauri-apps/*"
     open-pull-requests-limit: 10
     rebase-strategy: auto
 

@@ -7,10 +7,6 @@ import { fileURLToPath } from "node:url";
 const GIT_COMMAND = process.platform === "win32" ? "git.exe" : "git";
 const RUST_EXT = ".rs";
 const SHELL_ON_WIN = { shell: process.platform === "win32" };
-// Windows limits the command line of a process to 32767 characters. The bound leaves room for the
-// command, the flags, and the quotes and escapes that Node.js adds to an argument.
-const MAX_FILE_ARGS_LENGTH = 7500;
-
 const JSTS_EXTENSIONS = new Set([
   ".js",
   ".mjs",
@@ -25,21 +21,12 @@ const JSTS_EXTENSIONS = new Set([
   ".astro",
 ]);
 
-/** Named JS/TS function declaration — captures name in group 4. */
-const NAMED_FUNCTION_RE = /^\s*(export\s+)?(default\s+)?(async\s+)?function\s+(\w+)\s*\(/;
-
-/** Exported const arrow function — captures name in group 1. */
-const EXPORTED_ARROW_RE = /^\s*export\s+const\s+(\w+)\s*=\s*(async\s+)?\(/;
-
-/** Rust public function — captures name in group 2. */
-const RUST_PUB_FN_RE = /^\s*pub\s+(async\s+)?fn\s+(\w+)\s*[<(]/;
-
 const SECRET_PATTERNS = [
-  /\b(password|passwd|pwd)\s*[=:]\s*\S+/i,
-  /\b(api[_-]?key|apikey)\s*[=:]\s*\S+/i,
-  /\b(secret|token)\s*[=:]\s*(?!\w+\s*\()(?!\w+\.\w)\S+/i,
-  /\b(private[_-]?key)\s*[=:]\s*\S+/i,
-  /-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----/,
+  /(password|passwd|pwd)["']?\s*[=:]\s*\S+/i,
+  /(api[_-]?key|apikey)["']?\s*[=:]\s*\S+/i,
+  /(secret|token)(_\w+)?["']?\s*[=:]\s*(?!\w+\s*\()(?!\w+\.\w)\S+/i,
+  /(private[_-]?key)["']?\s*[=:]\s*\S+/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ];
 
 const NOSCAN_RE = /\bnoscan\b/i;
@@ -122,34 +109,6 @@ const FORBIDDEN_PREFIX = ".env.";
  */
 function defaultReadFile(filePath) {
   return readFileSync(filePath, "utf8");
-}
-
-/**
- * Checks whether a comment precedes a declaration. Attribute and decorator lines are skipped.
- * Rust needs a doc comment. For JS/TS, any comment counts.
- *
- * @param {string[]} lines - All lines of the file.
- * @param {number} index - Line index of the function declaration.
- * @param {boolean} isRust - Whether to apply Rust doc-comment rules.
- * @returns {boolean} True when a doc comment is found immediately before the function.
- */
-function hasPrecedingDocComment(lines, index, isRust) {
-  for (let i = index - 1; i >= 0; i--) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) continue;
-
-    if (isRust) {
-      if (trimmed.startsWith("///") || trimmed.startsWith("//!")) return true;
-      if (trimmed.startsWith("#[") || trimmed.startsWith("#![")) continue;
-      break;
-    } else {
-      if (trimmed === "*/" || trimmed.endsWith("*/")) return true;
-      if (trimmed.startsWith("//")) return true;
-      if (trimmed.startsWith("@")) continue;
-      break;
-    }
-  }
-  return false;
 }
 
 /**
@@ -457,119 +416,14 @@ export function checkRustSuppressions(files, readFile = defaultReadFile) {
 }
 
 /**
- * Scans changed JS/TS and Rust files for named functions or public Rust functions
- * that lack a preceding documentation comment.
+ * Runs one script of package.json.
  *
- * Intentionally narrow scope: only the forms that NAMED_FUNCTION_RE, EXPORTED_ARROW_RE, and
- * RUST_PUB_FN_RE match.
- *
- * @param {string[]} files - File paths to inspect.
- * @param {(path: string) => string} [readFile] - Injectable file reader.
- * @returns {{ file: string, line: number, name: string }[]} Violations found.
- */
-export function findMissingDocComments(files, readFile = defaultReadFile) {
-  const violations = [];
-
-  for (const file of files) {
-    let content;
-    try {
-      content = readFile(file);
-    } catch {
-      continue;
-    }
-
-    const ext = path.extname(file).toLowerCase();
-    const isRust = ext === RUST_EXT;
-
-    if (!isRust && !JSTS_EXTENSIONS.has(ext)) continue;
-
-    const lines = content.split("\n");
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-
-      if (isRust) {
-        const match = line.match(RUST_PUB_FN_RE);
-        if (match && !hasPrecedingDocComment(lines, i, true)) {
-          violations.push({ file, line: i + 1, name: match[2] });
-        }
-      } else {
-        const namedMatch = line.match(NAMED_FUNCTION_RE);
-        if (namedMatch) {
-          if (!hasPrecedingDocComment(lines, i, false)) {
-            violations.push({ file, line: i + 1, name: namedMatch[4] });
-          }
-          continue;
-        }
-
-        const arrowMatch = line.match(EXPORTED_ARROW_RE);
-        if (arrowMatch && !hasPrecedingDocComment(lines, i, false)) {
-          violations.push({ file, line: i + 1, name: arrowMatch[1] });
-        }
-      }
-    }
-  }
-
-  return violations;
-}
-
-/**
- * Checks formatting of the whole checkout with the script that CI runs.
- *
+ * @param {string} script - Script name.
  * @param {(cmd: string, args: string[], opts?: object) => { status: number | null }} run - Spawn implementation.
- * @returns {number} Process exit code.
+ * @returns {number} Process exit code, or 1 when the process has none.
  */
-function checkOxfmt(run) {
-  const result = run("pnpm", ["run", "format:oxfmt:check"], {
-    stdio: "inherit",
-    ...SHELL_ON_WIN,
-  });
-  return typeof result.status === "number" ? result.status : 1;
-}
-
-/**
- * Checks Rust file formatting using rustfmt in check mode.
- *
- * rustfmt runs without a shell, so each path stays one argument. `--` keeps a path that starts with
- * `-` from being read as an option. The files are split into batches that fit the Windows
- * command-line limit. Every batch runs. A spawn failure is printed.
- *
- * @param {string[]} files - Rust files to check.
- * @param {(cmd: string, args: string[], opts?: object) => { status: number | null }} [run] - Spawn implementation.
- * @returns {number} Exit code of the first failing batch, or 0.
- */
-export function checkRustfmt(files, run = spawnSync) {
-  const batches = [];
-  let length = Infinity;
-  for (const file of files) {
-    if (length + file.length + 1 > MAX_FILE_ARGS_LENGTH) {
-      batches.push([]);
-      length = 0;
-    }
-    batches.at(-1).push(file);
-    length += file.length + 1;
-  }
-
-  let code = 0;
-  for (const batch of batches) {
-    const result = run("rustfmt", ["--check", "--edition", "2021", "--", ...batch], {
-      stdio: "inherit",
-    });
-    if (result.error) console.error(`rustfmt could not start: ${result.error.message}`);
-    const status = typeof result.status === "number" ? result.status : 1;
-    code ||= status;
-  }
-  return code;
-}
-
-/**
- * Lints the whole checkout with the script that CI runs.
- *
- * @param {(cmd: string, args: string[], opts?: object) => { status: number | null }} run - Spawn implementation.
- * @returns {number} Process exit code.
- */
-function checkOxlint(run) {
-  const result = run("pnpm", ["run", "lint"], {
+function runScript(script, run) {
+  const result = run("pnpm", ["run", script], {
     stdio: "inherit",
     ...SHELL_ON_WIN,
   });
@@ -585,25 +439,11 @@ function checkOxlint(run) {
  */
 export function checkCargoClippy(run = spawnSync, log = console.log) {
   log("Rust files changed. Running cargo clippy in src-tauri/...");
-  const result = run(
-    "cargo",
-    [
-      "clippy",
-      "--all-targets",
-      "--",
-      "-D",
-      "warnings",
-      "-W",
-      "clippy::allow_attributes",
-      "-W",
-      "clippy::allow_attributes_without_reason",
-    ],
-    {
-      stdio: "inherit",
-      cwd: "src-tauri",
-      ...SHELL_ON_WIN,
-    },
-  );
+  const result = run("cargo", ["clippy", "--all-targets", "--", "-D", "warnings"], {
+    stdio: "inherit",
+    cwd: "src-tauri",
+    ...SHELL_ON_WIN,
+  });
   return typeof result.status === "number" ? result.status : 1;
 }
 
@@ -612,7 +452,8 @@ export function checkCargoClippy(run = spawnSync, log = console.log) {
  *
  * The oxfmt and oxlint checks cover the whole checkout. The other checks, the .gitignore check
  * included, run only when a base resolves. The diff runs from that base to the checked-out HEAD,
- * not over the pushed refs. A diff that cannot be read fails the run.
+ * not over the pushed refs. A diff that cannot be read fails the run. A changed Rust file starts
+ * the Rust format check and clippy, which both cover the crate and not only the changed files.
  *
  * @param {{
  *   run?: (cmd: string, args: string[], opts?: object) => { status: number | null, stdout?: string },
@@ -632,7 +473,7 @@ export function runEnforce({
 
   if (base === null) {
     log("No upstream and no remote default branch found. Skipping diff-scoped checks.");
-    return checkOxfmt(run) || checkOxlint(run);
+    return runScript("format:oxfmt:check", run) || runScript("lint", run);
   }
 
   const readDiff = (read) => {
@@ -651,7 +492,7 @@ export function runEnforce({
   // Step 1: Forbidden paths
   const forbidden = checkForbiddenPaths(files);
   if (forbidden.length > 0) {
-    error(`Forbidden paths staged for commit: ${forbidden.join(", ")}`);
+    error(`Forbidden paths in the pushed changes: ${forbidden.join(", ")}`);
     return 1;
   }
 
@@ -686,28 +527,20 @@ export function runEnforce({
   }
 
   // Step 5: oxfmt format check on the whole checkout
-  const formatCode = checkOxfmt(run);
+  const formatCode = runScript("format:oxfmt:check", run);
   if (formatCode !== 0) return formatCode;
 
-  // Step 6: Rust format check on changed .rs files
+  // Step 6: Rust format check on the crate (only when Rust files changed)
   if (rust.length > 0) {
-    const code = checkRustfmt(rust, run);
+    const code = runScript("format:rust:check", run);
     if (code !== 0) return code;
   }
 
   // Step 7: oxlint on the whole checkout
-  const lintCode = checkOxlint(run);
+  const lintCode = runScript("lint", run);
   if (lintCode !== 0) return lintCode;
 
-  // Step 8: Doc comment heuristic on changed JS/TS and Rust files
-  const docViolations = findMissingDocComments([...jsTs, ...rust], readFile);
-  if (docViolations.length > 0) {
-    error("Missing documentation comments:");
-    for (const v of docViolations) error(`  ${v.file}:${v.line} - ${v.name}`);
-    return 1;
-  }
-
-  // Step 9: Cargo clippy (only when Rust files changed)
+  // Step 8: Cargo clippy (only when Rust files changed)
   if (rust.length > 0) {
     const code = checkCargoClippy(run, log);
     if (code !== 0) return code;

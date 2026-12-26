@@ -1,28 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { getInvokeErrorMessage } from "./ui_utils";
-import { INIT_WATCHER_DEFERRED_MESSAGE, isInitWatcherDeferredError } from "./watcher_init";
-
-describe("getInvokeErrorMessage", () => {
-  it("returns the message for Error instances", () => {
-    const message = getInvokeErrorMessage(new Error("boom"));
-    expect(message).toBe("boom");
-  });
-
-  it("stringifies plain objects", () => {
-    const message = getInvokeErrorMessage({ code: "E_INIT" });
-    expect(message).toBe('{"code":"E_INIT"}');
-  });
-
-  it("returns strings as-is", () => {
-    const message = getInvokeErrorMessage("simple error");
-    expect(message).toBe("simple error");
-  });
-});
+import { isInitWatcherDeferredError } from "./watcher_init";
 
 describe("isInitWatcherDeferredError", () => {
   it("returns true when the deferred message is present", () => {
-    const message = `Watcher initialization deferred: ${INIT_WATCHER_DEFERRED_MESSAGE}`;
+    // Literal copy of the `init_watcher` error in src-tauri/src/commands.rs.
+    const message = "Watcher initialization deferred: window not yet visible";
     expect(isInitWatcherDeferredError(message)).toBe(true);
   });
 

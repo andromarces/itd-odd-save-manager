@@ -15,8 +15,8 @@
   --color-accent-active: #e09030;
 
   --color-text-primary: #c8c8c8;
-  --color-text-secondary: #888888;
-  --color-text-muted: #666666;
+  --color-text-secondary: #949494;
+  --color-text-muted: #8c8c8c;
 
   --color-border: #3a3530;
   --color-border-accent: #5a4a3a;
@@ -24,6 +24,7 @@
   --color-success: #7a9f70;
   --color-danger: #a54040;
   --color-danger-hover: #b84545;
+  --color-danger-text: #e07070;
 }
 
 body {
@@ -152,7 +153,10 @@ button {
   background-color: var(--color-bg-row-even);
   color: var(--color-text-primary);
   cursor: pointer;
-  transition: all 0.15s;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    color 0.15s;
 }
 
 button:hover:not(:disabled) {
@@ -165,20 +169,27 @@ button:active:not(:disabled) {
   background-color: var(--color-bg-secondary);
 }
 
+:focus-visible {
+  outline: 2px solid var(--color-accent-bright);
+  outline-offset: 2px;
+}
+
 button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
 button.primary {
-  background-color: var(--color-accent-dim);
+  background-color: #877053;
   border-color: var(--color-accent);
   color: #fff;
+  transition: none;
 }
 
 button.primary:hover:not(:disabled) {
   background-color: var(--color-accent);
   border-color: var(--color-accent-bright);
+  color: var(--color-bg-primary);
 }
 
 button.danger {
@@ -190,6 +201,7 @@ button.danger {
 button.danger:hover:not(:disabled) {
   background-color: var(--color-danger-hover);
   border-color: var(--color-danger);
+  color: #fff;
 }
 
 button.small {
@@ -235,10 +247,8 @@ input[type="number"] {
   font-size: 0.9rem;
 }
 
-input[type="text"]:focus,
-input[type="number"]:focus {
-  outline: none;
-  border-color: var(--color-accent-dim);
+::placeholder {
+  color: var(--color-text-muted);
 }
 
 /* Checkboxes */
@@ -352,7 +362,7 @@ tr:hover td {
 }
 
 .error {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 /* Notes */
@@ -382,29 +392,21 @@ tr.note-row td {
 }
 
 .paths li {
-  padding: 12px 16px;
-  border: 1px solid var(--color-border);
   margin-bottom: 8px;
-  cursor: pointer;
+}
+
+.paths button {
+  width: 100%;
+  padding: 12px 16px;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--color-border);
   background-color: var(--color-bg-row-odd);
-  transition: all 0.15s;
 }
 
-.paths li:hover {
-  background-color: var(--color-bg-hover);
-  border-color: var(--color-accent-dim);
-}
-
-.paths li strong {
-  display: block;
-  color: var(--color-accent);
-  margin-bottom: 4px;
-}
-
-.paths li span {
-  font-size: 0.85rem;
-  color: var(--color-text-muted);
-  word-break: break-all;
+.paths button:hover:not(:disabled) {
+  color: var(--color-text-primary);
 }
 
 /* Status Text */
@@ -419,7 +421,7 @@ tr.note-row td {
 }
 
 .status-text.error {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .hint {
@@ -481,7 +483,7 @@ tr.note-row td {
 
 .modal legend {
   padding: 0 8px;
-  color: var(--color-accent-dim);
+  color: var(--color-accent);
   font-size: 0.85rem;
 }
 
