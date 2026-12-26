@@ -2,7 +2,7 @@
 
 use log::{Log, Metadata, Record};
 use std::error::Error;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use tauri::AppHandle;
 
 /// Registers the log plugin and attaches its logger inside a `PanicGuard`.

@@ -100,10 +100,10 @@ pub(crate) fn backup_info_from_folder(
         return Ok(None);
     };
 
-    if let Some(filter) = game_filter {
-        if !filter.contains(&info.game_number) {
-            return Ok(None);
-        }
+    if let Some(filter) = game_filter
+        && !filter.contains(&info.game_number)
+    {
+        return Ok(None);
     }
 
     let main_filename = format!("gamesave_{}.sav", info.game_number);

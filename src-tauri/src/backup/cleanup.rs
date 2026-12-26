@@ -1,5 +1,5 @@
 use super::data::BackupInfo;
-use super::index::{lock_store, BackupIndex, BackupStore};
+use super::index::{BackupIndex, BackupStore, lock_store};
 use super::listing::get_backups;
 use std::collections::HashMap;
 use std::fs;

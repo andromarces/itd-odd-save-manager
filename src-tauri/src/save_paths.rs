@@ -19,11 +19,7 @@ fn local_save_path_from_profile(user_profile: &Path) -> PathBuf {
 pub(crate) fn detect_windows_local_save_path() -> Option<PathBuf> {
     let user_profile = PathBuf::from(env::var_os("USERPROFILE")?);
     let path = local_save_path_from_profile(&user_profile);
-    if path.is_dir() {
-        Some(path)
-    } else {
-        None
-    }
+    if path.is_dir() { Some(path) } else { None }
 }
 
 /// Detects the save directory for the game and returns it as a string.
@@ -57,13 +53,11 @@ pub(crate) fn is_auto_detection_supported() -> bool {
     cfg!(target_os = "windows")
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 pub(crate) mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::sync::{Mutex, MutexGuard, PoisonError};
-    #[cfg(not(target_os = "windows"))]
-    use tauri::async_runtime::block_on;
 
     static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
@@ -77,7 +71,17 @@ pub(crate) mod tests {
 
     impl Drop for RestoreUserProfile {
         fn drop(&mut self) {
-            match self.0.take() {
+            write_userprofile(self.0.take());
+        }
+    }
+
+    /// Sets USERPROFILE, or removes it for `None`. The caller must hold the guard from `lock_env`.
+    fn write_userprofile(value: Option<OsString>) {
+        // SAFETY: this code compiles only on Windows, where std documents both calls as safe with
+        // several threads. `ENV_MUTEX` keeps the value of USERPROFILE stable for the tests that
+        // read it.
+        unsafe {
+            match value {
                 Some(value) => env::set_var("USERPROFILE", value),
                 None => env::remove_var("USERPROFILE"),
             }
@@ -93,7 +97,7 @@ pub(crate) mod tests {
     /// The caller must hold the guard from `lock_env`, and release it after this call returns.
     fn set_userprofile_for<T>(value: &Path, f: impl FnOnce() -> T) -> T {
         let _restore = RestoreUserProfile(env::var_os("USERPROFILE"));
-        env::set_var("USERPROFILE", value);
+        write_userprofile(Some(value.into()));
         f()
     }
 
@@ -137,8 +141,19 @@ pub(crate) mod tests {
         assert!(detected.is_none());
     }
 
+    /// Verifies that auto-detection is flagged as supported on Windows.
+    #[test]
+    fn is_auto_detection_supported_returns_true_on_windows() {
+        assert!(is_auto_detection_supported());
+    }
+}
+
+#[cfg(all(test, not(target_os = "windows")))]
+mod non_windows_tests {
+    use super::*;
+    use tauri::async_runtime::block_on;
+
     /// Verifies that detection is disabled for non-Windows builds.
-    #[cfg(not(target_os = "windows"))]
     #[test]
     fn detect_steam_save_paths_returns_empty_on_non_windows() {
         let results = block_on(detect_steam_save_paths());
@@ -146,15 +161,7 @@ pub(crate) mod tests {
         assert!(results.is_empty());
     }
 
-    /// Verifies that auto-detection is flagged as supported on Windows.
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn is_auto_detection_supported_returns_true_on_windows() {
-        assert!(is_auto_detection_supported());
-    }
-
     /// Verifies that auto-detection is flagged as unsupported on non-Windows builds.
-    #[cfg(not(target_os = "windows"))]
     #[test]
     fn is_auto_detection_supported_returns_false_on_non_windows() {
         assert!(!is_auto_detection_supported());

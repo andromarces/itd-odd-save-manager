@@ -1,7 +1,6 @@
 use jiff::{
-    civil,
+    Timestamp, ZonedDateTime, civil,
     tz::{AmbiguousOffset, TimeZone},
-    Timestamp, ZonedDateTime,
 };
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -246,10 +245,10 @@ fn parse_backup_folder_name_in(folder_name: &str, zone: TimeZone) -> Option<Back
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backup::BackupInfo;
     use crate::backup::cleanup::enforce_backup_limit;
     use crate::backup::index::BackupIndex;
     use crate::backup::listing::sort_newest_first;
-    use crate::backup::BackupInfo;
     use std::fs::File;
     use tempfile::tempdir;
 

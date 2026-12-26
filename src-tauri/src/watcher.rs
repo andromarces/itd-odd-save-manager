@@ -10,7 +10,7 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -194,10 +194,10 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
                 Err(e) => error!("Backup failed for game {}: {}", game_number, e),
             }
         }
-        if index != loaded {
-            if let Err(e) = save_index(&backup_root, &index) {
-                error!("Failed to persist backup index: {}", e);
-            }
+        if index != loaded
+            && let Err(e) = save_index(&backup_root, &index)
+        {
+            error!("Failed to persist backup index: {}", e);
         }
     }
     backups_created
@@ -218,16 +218,16 @@ pub(crate) fn scan_and_backup_existing(save_dir: &Path, limit: usize) -> bool {
                 .ok()
         });
         for entry in entries {
-            if let Some(name) = entry.file_name().to_str() {
-                if !name.starts_with("gamesave_") {
-                    continue;
-                }
+            if let Some(name) = entry.file_name().to_str()
+                && !name.starts_with("gamesave_")
+            {
+                continue;
             }
 
-            if let Some(info) = filename_utils::parse_path(&entry.path()) {
-                if !info.is_bak {
-                    pending_games.insert(info.game_number);
-                }
+            if let Some(info) = filename_utils::parse_path(&entry.path())
+                && !info.is_bak
+            {
+                pending_games.insert(info.game_number);
             }
         }
         return perform_batch_backups(save_dir, &pending_games, limit);
@@ -243,10 +243,10 @@ fn debounce_loop(
     on_backup: Option<BackupCallback>,
 ) {
     // Initial Scan: Check for existing saves that need backup
-    if scan_and_backup_existing(&save_dir, limit.load(Ordering::SeqCst)) {
-        if let Some(cb) = &on_backup {
-            cb();
-        }
+    if scan_and_backup_existing(&save_dir, limit.load(Ordering::SeqCst))
+        && let Some(cb) = &on_backup
+    {
+        cb();
     }
 
     let mut pending_games: HashSet<u32> = HashSet::new();
@@ -262,10 +262,10 @@ fn debounce_loop(
                     "Debounce timeout. Backing up {} games.",
                     pending_games.len()
                 );
-                if perform_batch_backups(&save_dir, &pending_games, limit.load(Ordering::SeqCst)) {
-                    if let Some(cb) = &on_backup {
-                        cb();
-                    }
+                if perform_batch_backups(&save_dir, &pending_games, limit.load(Ordering::SeqCst))
+                    && let Some(cb) = &on_backup
+                {
+                    cb();
                 }
                 pending_games.clear();
                 pending_change = false;
@@ -281,11 +281,11 @@ fn debounce_loop(
             Ok(Ok(event)) => {
                 let mut relevant_event = false;
                 for path in event.paths {
-                    if let Some(info) = filename_utils::parse_path(&path) {
-                        if !info.is_bak {
-                            pending_games.insert(info.game_number);
-                            relevant_event = true;
-                        }
+                    if let Some(info) = filename_utils::parse_path(&path)
+                        && !info.is_bak
+                    {
+                        pending_games.insert(info.game_number);
+                        relevant_event = true;
                     }
                 }
 

@@ -1,7 +1,7 @@
 use super::common::{BACKUP_DIR_NAME, HASH_FILE_NAME};
 use super::data::{build_save_paths, read_source_metadata};
 use super::hashing::calculate_hash;
-use super::index::{lock_store, BackupStore, IndexEntry};
+use super::index::{BackupStore, IndexEntry, lock_store};
 use crate::filename_utils;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,15 +51,15 @@ pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Resu
     for entry in fs::read_dir(backup_folder_path).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
-        if path.is_file() {
-            if let Some(_info) = filename_utils::parse_path(&path) {
-                // It is a valid save file or bak
-                let file_name = path.file_name().unwrap();
-                let target_file = target_save_dir.join(file_name);
+        if path.is_file()
+            && let Some(_info) = filename_utils::parse_path(&path)
+        {
+            // It is a valid save file or bak
+            let file_name = path.file_name().unwrap();
+            let target_file = target_save_dir.join(file_name);
 
-                fs::copy(&path, &target_file).map_err(|e| e.to_string())?;
-                restored_any = true;
-            }
+            fs::copy(&path, &target_file).map_err(|e| e.to_string())?;
+            restored_any = true;
         }
     }
 

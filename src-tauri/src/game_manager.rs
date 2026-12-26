@@ -1,8 +1,8 @@
 // ITD ODD Save Manager by andromarces
 
-use crate::config::ConfigState;
-use crate::watcher::{resolve_watch_target, scan_and_backup_existing, FileWatcher};
 use crate::MonitorInvalidator;
+use crate::config::ConfigState;
+use crate::watcher::{FileWatcher, resolve_watch_target, scan_and_backup_existing};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -189,10 +189,10 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_monitor_tick, back_up_before_exit, is_game_process, MonitorAction};
-    use crate::config::{signal_invalidator_if_disabled, AppConfig, ConfigState};
-    use crate::watcher::FileWatcher;
+    use super::{MonitorAction, apply_monitor_tick, back_up_before_exit, is_game_process};
     use crate::MonitorInvalidator;
+    use crate::config::{AppConfig, ConfigState, signal_invalidator_if_disabled};
+    use crate::watcher::FileWatcher;
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::channel;

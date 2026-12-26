@@ -2,7 +2,7 @@ use crate::game_manager;
 use crate::window::show_main_window;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
-use tauri::{async_runtime, AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime, async_runtime};
 
 // Store tray icon to prevent it from being dropped
 pub struct TrayState<R: Runtime>(

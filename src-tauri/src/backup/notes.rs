@@ -1,5 +1,5 @@
 use super::common::{BACKUP_DIR_NAME, LOCKED_FILE_NAME};
-use super::index::{lock_store, BackupStore};
+use super::index::{BackupStore, lock_store};
 use std::fs;
 use std::path::Path;
 

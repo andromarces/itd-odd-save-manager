@@ -19,9 +19,9 @@ mod wrapper_launch;
 use config::{AppConfig, ConfigState};
 use startup_log::startup_log;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use tauri::{async_runtime, Emitter, Manager};
+use std::sync::atomic::AtomicBool;
+use tauri::{Emitter, Manager, async_runtime};
 use tauri_plugin_notification::NotificationExt;
 use watcher::FileWatcher;
 use window::show_main_window;
@@ -45,14 +45,14 @@ fn bootstrap_config(config_path: &Path) -> (AppConfig, Vec<startup_log::Message>
 
         // Auto-detect save path if not set (Windows only)
         #[cfg(target_os = "windows")]
-        if config.save_path.is_none() {
-            if let Some(path) = save_paths::detect_windows_local_save_path() {
-                let path_str = path.to_string_lossy().to_string();
-                startup_log!(Info, "Auto-detected save path: {}", path_str);
-                config.save_path = Some(path_str);
-                if let Err(e) = config::save_config_to_path(&config, config_path) {
-                    startup_log!(Error, "Failed to save auto-detected config: {}", e);
-                }
+        if config.save_path.is_none()
+            && let Some(path) = save_paths::detect_windows_local_save_path()
+        {
+            let path_str = path.to_string_lossy().to_string();
+            startup_log!(Info, "Auto-detected save path: {}", path_str);
+            config.save_path = Some(path_str);
+            if let Err(e) = config::save_config_to_path(&config, config_path) {
+                startup_log!(Error, "Failed to save auto-detected config: {}", e);
             }
         }
 
@@ -64,7 +64,8 @@ fn bootstrap_config(config_path: &Path) -> (AppConfig, Vec<startup_log::Message>
 /// that the app starts after this call does not inherit `TZ`.
 #[cfg(windows)]
 fn ignore_tz_variable() {
-    std::env::remove_var("TZ");
+    // SAFETY: on Windows, the environment can be changed while other threads run.
+    unsafe { std::env::remove_var("TZ") };
 }
 
 /// Runs the Tauri application entry point.
