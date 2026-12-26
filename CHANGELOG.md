@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Arrow, Home, and End keys move between the tabs.
 - Release builds write a local log at level `info`, capped at about 1 MB. It holds times, file and folder paths (which can include the Windows user name), and game settings values. It records what the app does, such as backups made, restored, or deleted, game launch, start, and exit, and errors. It does not hold note text, and it is not transmitted.
 - Weekly and manual `cargo audit` workflow that fails on a vulnerable Rust dependency.
+- CI runs Clippy on the release configuration of the Rust crate, so an error in release-only code fails `ci-success`.
 
 ### Changed
 

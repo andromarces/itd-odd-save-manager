@@ -75,6 +75,10 @@ jobs:
       - name: Run cargo tests
         run: cargo test --locked --all --verbose
 
+      # The only step that compiles the `cfg(not(debug_assertions))` code.
+      - name: Run clippy on the release configuration
+        run: cargo clippy --locked --release -- -D warnings
+
       # Stays the last step, so a leg reports to `ci-success` only after each check passed.
       - name: Report the leg
         id: leg
