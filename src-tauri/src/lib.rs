@@ -258,7 +258,7 @@ mod tests {
                 (Error, "Failed to parse Configuration file"),
                 (Info, "Auto-detected save path:"),
                 (Error, "Damaged file"),
-                (Info, "Configuration saved successfully"),
+                (Info, "Configuration is up to date"),
             ],
         );
         assert!(entries[3].1.contains("preserved at"));

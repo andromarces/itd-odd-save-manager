@@ -342,17 +342,12 @@ pub(crate) fn save_config_to_path(config: &AppConfig, path: &Path) -> Result<(),
         format!("Failed to serialize config: {}", e)
     })?;
 
-    // Compared with the file, not with memory: the file can be absent, damaged, or stale.
-    if std::fs::read(path).is_ok_and(|existing| existing == json.as_bytes()) {
-        return Ok(());
-    }
-
     write_atomic::<AppConfig>(path, json.as_bytes()).map_err(|e| {
         startup_log!(Error, "Failed to write config file: {}", e);
         format!("Failed to write config file: {}", e)
     })?;
 
-    startup_log!(Info, "Configuration saved successfully to {:?}", path);
+    startup_log!(Info, "Configuration is up to date at {:?}", path);
     Ok(())
 }
 

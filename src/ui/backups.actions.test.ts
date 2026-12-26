@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createBackupsFeature } from "./backups";
 import { renderAppShell } from "./dom";
@@ -106,6 +107,109 @@ describe("batch delete", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  const backup = (name: string) => ({
+    path: `C:\\Backups\\${name}`,
+    filename: name,
+    original_filename: "gamesave_0.sav",
+    original_path: "C:\\Saves\\gamesave_0.sav",
+    size: 1,
+    modified: "2025-01-01T12:00:00Z",
+    game_number: 0,
+    locked: false,
+    hash: "hash",
+  });
+
+  // Requirement: with no other load pending, a partly failed batch delete gives one alert and one log entry, reloads the list, and keeps the dialog open. Not redundant: covers the silent reload of a changed list.
+  it("reloads the list after a partly failed batch delete", async () => {
+    const message = "Deleted 1 backup. 1 backup could not be deleted.";
+    let listed = [backup("gone"), backup("held")];
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_backups_command") {
+        return Promise.resolve({ save_path: "C:\\Saves", backups: listed });
+      }
+      listed = [backup("held")];
+      return Promise.reject(message);
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("alert", vi.fn());
+
+    const elements = renderAppShell();
+    elements.masterDeleteDialog.showModal = vi.fn();
+    elements.masterDeleteDialog.close = vi.fn();
+    const feature = createBackupsFeature(elements);
+    await feature.loadBackups();
+    elements.masterDeleteButton.click();
+    const log = document.querySelector("#activity-log") as HTMLElement;
+    log.innerHTML = "";
+
+    elements.masterDeleteConfirmBtn.click();
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(alert).toHaveBeenCalledExactlyOnceWith(`Failed to batch delete: ${message}`);
+    expect(log.childElementCount).toBe(1);
+    expect(log.textContent).toContain(message);
+    expect(log.textContent).not.toContain("Batch delete completed");
+    const rows = elements.backupsList.querySelectorAll<HTMLElement>('[data-action="delete"]');
+    expect(Array.from(rows, (button) => button.dataset.backupId)).toEqual([backup("held").path]);
+    expect(elements.masterDeleteDialog.close).not.toHaveBeenCalled();
+    feature.destroy();
+  });
+
+  // Requirement: a failed batch delete keeps the Loaded entry of an ordinary load that it supersedes. Not redundant: covers the preserved log entry after a failed delete.
+  it.each([
+    ["a load in flight", ["delete", "update", "fail"]],
+    ["a queued follow-up", ["delete", "fail", "update", "delete", "fail"]],
+  ])("logs the reload once when it supersedes %s", async (_name, steps) => {
+    const message = "Deleted 1 backup. 1 backup could not be deleted.";
+    const lists: ((value: unknown) => void)[] = [];
+    let fail = (_reason: string): void => {};
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      return new Promise((resolve, reject) => {
+        if (command === "get_backups_command") lists.push(resolve);
+        else fail = reject;
+      });
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("alert", vi.fn());
+    const flush = () => new Promise((resolve) => setTimeout(resolve));
+    const list = (...names: string[]) => ({ save_path: "C:\\Saves", backups: names.map(backup) });
+
+    const elements = renderAppShell();
+    elements.masterDeleteDialog.showModal = vi.fn();
+    elements.masterDeleteDialog.close = vi.fn();
+    const feature = createBackupsFeature(elements);
+    const update = vi.mocked(listen).mock.calls[0][1] as () => void;
+    void feature.loadBackups();
+    lists[0](list("gone", "held"));
+    await flush();
+    elements.masterDeleteButton.click();
+    const log = document.querySelector("#activity-log") as HTMLElement;
+    log.innerHTML = "";
+
+    const run: Record<string, () => void> = {
+      delete: () => elements.masterDeleteConfirmBtn.click(),
+      update,
+      fail: () => fail(message),
+    };
+    for (const step of steps) {
+      run[step]();
+      await flush();
+    }
+    lists.at(-1)!(list("held"));
+    await flush();
+    lists.at(-2)!(list("gone", "held"));
+    await flush();
+
+    const rows = elements.backupsList.querySelectorAll<HTMLElement>('[data-action="delete"]');
+    expect(Array.from(rows, (button) => button.dataset.backupId)).toEqual([backup("held").path]);
+    const failures = steps.filter((step) => step === "fail");
+    expect(Array.from(log.children, (entry) => entry.lastChild?.textContent)).toEqual([
+      ...failures.map(() => `Failed to batch delete: ${message}`),
+      "Loaded 1 backups.",
+    ]);
+    feature.destroy();
   });
 
   // Requirement: a list that was requested before a batch delete is not shown after it; no other test covers this.
