@@ -1,6 +1,6 @@
 use super::common::{BACKUP_DIR_NAME, INDEX_FILE_NAME};
 use super::data::SourceMetadata;
-use crate::atomic_file::{load_json, write_atomic};
+use crate::atomic_file::{Loaded, load_json, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -76,22 +76,27 @@ pub(crate) struct BackupStore {
 }
 
 impl BackupStore {
-    /// Initializes the backup store, creating the backup directory if it does not exist.
+    /// Initializes the backup store, creating the backup directory if it does not exist. An index
+    /// that cannot be read is an error.
     #[cfg(test)]
     pub(crate) fn new(save_dir: &Path) -> Result<Self, String> {
         let root = ensure_backup_root(save_dir)?;
-        let index = load_index(&root);
+        let index = load_index(&root)?;
         Ok(Self { root, index })
     }
 
     /// Loads the backup store if the backup directory exists.
-    /// Does NOT create the directory if it's missing.
+    /// Does NOT create the directory if it's missing. A directory that cannot be checked, or an
+    /// index that cannot be read, is an error.
     pub(crate) fn load_if_exists(save_dir: &Path) -> Result<Option<Self>, String> {
         let root = save_dir.join(BACKUP_DIR_NAME);
-        if !root.exists() {
+        let exists = root
+            .try_exists()
+            .map_err(|e| format!("The backup folder could not be read: {e}"))?;
+        if !exists {
             return Ok(None);
         }
-        let index = load_index(&root);
+        let index = load_index(&root)?;
         Ok(Some(Self { root, index }))
     }
 
@@ -104,8 +109,16 @@ impl BackupStore {
 /// Loads the backup index from the given backup root directory.
 /// Returns a default index if the file is missing or damaged. A damaged file is logged at error
 /// level and left in place. The next save preserves it before replacing it (see `write_atomic`).
-pub(crate) fn load_index(backup_root: &Path) -> BackupIndex {
-    load_json(&backup_root.join(INDEX_FILE_NAME), "Backup index").unwrap_or_default()
+///
+/// A file that cannot be read is an error. The caller must then save no index.
+pub(crate) fn load_index(backup_root: &Path) -> Result<BackupIndex, String> {
+    let path = backup_root.join(INDEX_FILE_NAME);
+    load_json(&path, "Backup index")
+        .map(Loaded::unwrap_or_default)
+        .map_err(|e| {
+            log::error!("Failed to read Backup index file {:?}: {}", path, e);
+            format!("The backup index could not be read: {e}")
+        })
 }
 
 /// Saves the given index to the backup root directory using an atomic write.
@@ -141,7 +154,7 @@ mod tests {
         index.notes.insert("folder".to_string(), "note".to_string());
         save_index(dir.path(), &index).unwrap();
 
-        let loaded = load_index(dir.path());
+        let loaded = load_index(dir.path()).unwrap();
         assert_eq!(loaded.notes.get("folder").map(String::as_str), Some("note"));
         assert!(!fs::read_dir(dir.path()).unwrap().any(|entry| {
             entry
@@ -170,7 +183,7 @@ mod tests {
         ] {
             fs::write(dir.path().join(INDEX_FILE_NAME), &content).unwrap();
 
-            let loaded = load_index(dir.path());
+            let loaded = load_index(dir.path()).unwrap();
 
             assert_eq!(loaded.games[&2].last_backup_path, "two", "{content}");
             assert_eq!(loaded.games[&10].last_backup_path, "ten", "{content}");
@@ -193,7 +206,7 @@ mod tests {
     #[test]
     fn test_load_index_missing() {
         let dir = tempdir().unwrap();
-        let loaded = load_index(dir.path());
+        let loaded = load_index(dir.path()).unwrap();
         assert!(loaded.games.is_empty() && loaded.notes.is_empty());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
@@ -205,7 +218,7 @@ mod tests {
         let index_path = dir.path().join(INDEX_FILE_NAME);
         fs::write(&index_path, b"{\"games\": {").unwrap();
 
-        let loaded = load_index(dir.path());
+        let loaded = load_index(dir.path()).unwrap();
         assert!(loaded.games.is_empty() && loaded.notes.is_empty());
         assert_eq!(fs::read(&index_path).unwrap(), b"{\"games\": {");
 

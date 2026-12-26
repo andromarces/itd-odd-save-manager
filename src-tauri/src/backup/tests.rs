@@ -1,3 +1,4 @@
+use crate::atomic_file::failing_reads;
 use crate::backup::cleanup::{delete_backup, delete_backups_batch, enforce_backup_limit};
 use crate::backup::common::{BACKUP_DIR_NAME, INDEX_FILE_NAME};
 #[cfg(windows)]
@@ -1759,4 +1760,156 @@ fn test_restore_of_the_recorded_backup_does_not_write_the_index() {
         fs::metadata(&index_path).unwrap().modified().unwrap(),
         modified
     );
+}
+
+/// Reads every file below `dir`, keyed by path.
+fn file_snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(file_snapshot(&path));
+        } else {
+            files.insert(path.clone(), fs::read(&path).unwrap());
+        }
+    }
+    files
+}
+
+/// Requirement: a note edit with an index that one read cannot get returns an error and keeps the
+/// old notes.
+/// Not redundant: the other note tests read the index without a failure.
+#[test]
+fn test_note_edit_with_unreadable_index_keeps_old_notes() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folders = noted_backups(save_dir, 0..2);
+    let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+    let before = fs::read(&index_path).unwrap();
+
+    let result = {
+        let _fail = failing_reads::inject(&index_path, 0, 1);
+        set_backup_note(save_dir, &folder_name(&folders[0]), Some("new".to_string()))
+    };
+
+    let error = result.expect_err("the edit must fail");
+    assert!(
+        error.contains("backup index could not be read"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(fs::read(&index_path).unwrap(), before);
+}
+
+/// Requirement: restore, delete, batch delete, lock change, and listing with an unreadable index
+/// return the error before they change a file.
+/// Not redundant: the note test covers only the operation that already loads before its change.
+#[test]
+fn test_operations_with_unreadable_index_change_no_file() {
+    type Operation = fn(&Path, &[PathBuf]) -> Result<(), String>;
+    let operations: [(&str, Operation); 6] = [
+        ("restore", |save_dir, folders| {
+            restore_backup(&folders[0], save_dir)
+        }),
+        ("delete", |save_dir, folders| {
+            delete_backup(save_dir, &folders[0])
+        }),
+        ("batch delete", |save_dir, _| {
+            delete_backups_batch(save_dir, &[1], false, true).map(|_| ())
+        }),
+        ("lock", |_, folders| set_backup_lock(&folders[0], true)),
+        ("unlock", |_, folders| set_backup_lock(&folders[1], false)),
+        ("list", |save_dir, _| {
+            get_backups(save_dir, false, None).map(|_| ())
+        }),
+    ];
+
+    for (name, operation) in operations {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let folders = noted_backups(save_dir, 0..2);
+        set_backup_lock(&folders[1], true).unwrap();
+        let before = file_snapshot(save_dir);
+        let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+
+        let result = {
+            let _fail = failing_reads::inject(&index_path, 0, 1);
+            operation(save_dir, &folders)
+        };
+
+        let error = result.expect_err(name);
+        assert!(
+            error.contains("backup index could not be read"),
+            "{name}: {error}"
+        );
+        assert_eq!(file_snapshot(save_dir), before, "{name}");
+    }
+}
+
+/// Requirement: a failed check of `.backups` is an error, not an empty list or an empty batch
+/// delete.
+/// Not redundant: the other unreadable tests fail the index, not the folder.
+#[test]
+fn test_unreadable_backup_folder_is_not_empty() {
+    let dir = tempdir().unwrap();
+    // A NUL byte makes the check fail on every platform.
+    let save_dir = dir.path().join("bad\0name");
+
+    assert!(get_backups(&save_dir, false, None).is_err());
+    assert!(get_backups_for_games(&save_dir, false, &HashSet::from([0])).is_err());
+    assert!(delete_backups_batch(&save_dir, &[0], false, true).is_err());
+}
+
+/// Requirement: a `.backups` that is gone when it is listed is an error, not an empty list. The full
+/// list stays empty for a save folder that never had one.
+/// Not redundant: the unreadable folder test fails the check of a folder, not a missing folder.
+#[test]
+fn test_listing_a_missing_backup_folder_is_an_error() {
+    let dir = tempdir().unwrap();
+
+    assert!(get_backups_for_games(dir.path(), false, &HashSet::from([0])).is_err());
+    assert!(get_backups(dir.path(), false, None).unwrap().is_empty());
+}
+
+/// Requirement: restore and delete save only an index that they read after the file work. When that
+/// read fails, the error says that the work was done and the index was not updated.
+/// Not redundant: the other unreadable tests fail the read before the file work.
+#[test]
+fn test_unreadable_index_after_file_work_is_not_saved() {
+    type Operation = fn(&Path, &Path) -> Result<(), String>;
+    type Done = fn(&Path, &Path) -> bool;
+    let operations: [(&str, Operation, Done); 2] = [
+        (
+            "restored",
+            |save_dir, folder| restore_backup(folder, save_dir),
+            |save_dir, _| fs::read_to_string(save_dir.join("gamesave_1.sav")).unwrap() == "v0\n",
+        ),
+        (
+            "deleted",
+            |save_dir, folder| delete_backup(save_dir, folder),
+            |_, folder| !folder.exists(),
+        ),
+    ];
+
+    for (done_word, operation, is_done) in operations {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let folders = noted_backups(save_dir, 0..2);
+        let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+        let before = fs::read(&index_path).unwrap();
+
+        let result = {
+            let _fail = failing_reads::inject(&index_path, 1, 1);
+            operation(save_dir, &folders[0])
+        };
+
+        let error = result.expect_err(done_word);
+        assert!(
+            error.contains(&format!(
+                "was {done_word}, but the backup index was not updated"
+            )) && !error.contains("again"),
+            "{error}"
+        );
+        assert!(is_done(save_dir, &folders[0]), "{done_word}");
+        assert_eq!(fs::read(&index_path).unwrap(), before, "{done_word}");
+    }
 }

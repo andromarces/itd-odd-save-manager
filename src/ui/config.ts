@@ -5,7 +5,7 @@ import {
   updateStatus,
   withBusyButton,
 } from "./utils";
-import type { AppElements } from "./dom";
+import { showSettings, type AppElements } from "./dom";
 import type { AppConfig, StatusType } from "./types";
 
 type ConfigElements = Pick<
@@ -92,12 +92,19 @@ export function createConfigFeature(
   }
 
   /**
-   * Loads the current configuration from the backend.
+   * Loads the current configuration from the backend. A failure shows the backend cause, leaves
+   * the settings controls unknown, and loads the backup list.
    */
   async function loadConfig(): Promise<void> {
     const config = await safeInvoke<AppConfig>("get_config", undefined, {
       actionName: "load config",
-      onError: () => setStatus("Failed to load configuration.", "error"),
+      alertOnError: true,
+      onError: (error) => {
+        setStatus(getInvokeErrorMessage(error) || "Failed to load configuration.", "error");
+        elements.maxBackupsInput.value = showSettings(elements, null);
+        // The table must not keep its initial "No backups found." text.
+        void deps.loadBackups();
+      },
     });
 
     if (!config) return;
@@ -113,9 +120,7 @@ export function createConfigFeature(
       setValidPath(null);
     }
 
-    elements.autoLaunchCheck.checked = config.auto_launch_game;
-    elements.autoCloseCheck.checked = config.auto_close;
-    elements.maxBackupsInput.value = config.max_backups_per_game.toString();
+    elements.maxBackupsInput.value = showSettings(elements, config);
 
     logActivity("Configuration loaded.");
   }
@@ -125,7 +130,8 @@ export function createConfigFeature(
    */
   async function savePath(): Promise<void> {
     const path = elements.manualInput.value.trim();
-    if (!path) {
+    // With unknown settings, the backend returns the session cause before it checks the path.
+    if (!path && !elements.maxBackupsInput.hasAttribute("data-unknown")) {
       setStatus("Please enter a path.", "error");
       return;
     }

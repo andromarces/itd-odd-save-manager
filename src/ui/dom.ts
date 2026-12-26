@@ -1,4 +1,5 @@
 import { getElement } from "./utils";
+import type { AppConfig } from "./types";
 
 export interface AppElements {
   detectButton: HTMLButtonElement;
@@ -22,6 +23,27 @@ export interface AppElements {
   masterDeleteGameList: HTMLDivElement;
   masterDeleteCancelBtn: HTMLButtonElement;
   masterDeleteConfirmBtn: HTMLButtonElement;
+}
+
+/**
+ * Shows the settings checkboxes of `config` and returns the text for the limit field. `null`
+ * means unknown: the checkboxes are indeterminate, the text is empty, and the field is marked
+ * with `data-unknown`, so that no default looks saved.
+ */
+export function showSettings(
+  elements: Pick<AppElements, "autoLaunchCheck" | "autoCloseCheck" | "maxBackupsInput">,
+  config: AppConfig | null,
+): string {
+  const boxes = [
+    [elements.autoLaunchCheck, config?.auto_launch_game],
+    [elements.autoCloseCheck, config?.auto_close],
+  ] as const;
+  for (const [box, value] of boxes) {
+    box.checked = value === true;
+    box.indeterminate = !config;
+  }
+  elements.maxBackupsInput.toggleAttribute("data-unknown", !config);
+  return config ? String(config.max_backups_per_game) : "";
 }
 
 const APP_TEMPLATE = `

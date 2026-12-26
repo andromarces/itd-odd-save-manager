@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 /// Only `gamesave_N.sav`, which is required, and `gamesave_N.sav.bak` are restored, where N comes
 /// from the folder name. A live save that links to an existing file stays a link, and the target
 /// file gets the restored content. A dangling link is replaced by the restored file.
+///
+/// An index that cannot be read is an error, and no file is copied. An error after the copy says that
+/// the index was not updated.
 pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Result<(), String> {
     let _store_lock = lock_store();
     // Resolved once, so that a link that changes its target cannot redirect a later step.
@@ -30,6 +33,12 @@ pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Resu
     let game_number = filename_utils::parse_backup_folder_name(folder_name)
         .ok_or_else(|| "Invalid backup folder name".to_string())?
         .game_number;
+    let backup_root = backup_folder_path
+        .parent()
+        .ok_or_else(|| "Backup directory not found".to_string())?;
+    // A guard only: an index that cannot be read stops the operation before the copy. The index is
+    // loaded again after the copy, so that a change of it during the copy is kept.
+    load_index(backup_root)?;
 
     let source = build_save_paths(&backup_folder_path, game_number);
     let live = build_save_paths(target_save_dir, game_number);
@@ -64,6 +73,7 @@ pub fn restore_backup(backup_folder_path: &Path, target_save_dir: &Path) -> Resu
         game_number,
         folder_name,
     )
+    .map_err(|e| format!("The backup was restored, but the backup index was not updated: {e}"))
 }
 
 /// Returns the file at the end of the links of `path`, or `path` itself when that file is missing.
@@ -168,7 +178,7 @@ fn update_index_after_restore(
         .parent()
         .ok_or_else(|| "Backup directory not found".to_string())?;
     let entry = IndexEntry::from_source(hash, &source, folder_name.to_string());
-    let mut index = load_index(backup_root);
+    let mut index = load_index(backup_root)?;
     // An equal entry is no change, also when a save would write other bytes.
     if index.games.get(&game_number) == Some(&entry) {
         return Ok(());

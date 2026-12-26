@@ -1,14 +1,17 @@
 // ITD ODD Save Manager by andromarces
 
 use crate::MonitorInvalidator;
-use crate::atomic_file::{load_json, write_atomic};
+use crate::atomic_file::{Loaded, load_json, write_atomic};
 use crate::commands::run_blocking;
 use crate::startup_log::startup_log;
 use crate::watcher::FileWatcher;
 use serde::{Deserialize, Serialize};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard};
+use std::thread;
+use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
 
 /// Configuration structure for the application.
@@ -25,6 +28,10 @@ pub struct AppConfig {
     /// Maximum number of backups to keep per game.
     #[serde(default = "default_max_backups")]
     pub max_backups_per_game: usize,
+    /// Set when the settings file existed at startup and could not be read. The other fields then
+    /// hold defaults, and no save replaces the file.
+    #[serde(skip)]
+    pub file_unreadable: bool,
 }
 
 impl Default for AppConfig {
@@ -34,12 +41,33 @@ impl Default for AppConfig {
             auto_launch_game: false,
             auto_close: false,
             max_backups_per_game: default_max_backups(),
+            file_unreadable: false,
         }
     }
 }
 
 fn default_max_backups() -> usize {
     100
+}
+
+/// Reads of the settings file at startup, and the wait between them: 500 ms of waits in total.
+const CONFIG_READ_ATTEMPTS: u32 = 6;
+const CONFIG_READ_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// The one error of a session whose settings file was not read. The page shows it at startup and
+/// for each refused settings save.
+const UNREADABLE_SETTINGS: &str = "The settings file could not be read, so no automatic backup \
+    runs. The file was not changed. Close the app with Quit in the tray menu and start it again. \
+    Closing the window only hides the app.";
+
+/// Returns an error for a configuration whose values must not be shown as saved, saved, or used
+/// to watch a folder.
+fn refuse_unreadable(config: &AppConfig) -> Result<(), String> {
+    if !config.file_unreadable {
+        return Ok(());
+    }
+    startup_log!(Warn, "Refused: the settings file was not read at startup");
+    Err(UNREADABLE_SETTINGS.to_string())
 }
 
 /// State wrapper for the application configuration.
@@ -66,15 +94,52 @@ fn config_path_for_exe(exe_path: &Path) -> PathBuf {
         .join(config_name)
 }
 
-/// Loads configuration from a specific file path.
+/// Loads configuration from a specific file path. A missing or damaged file gives the defaults.
+///
+/// A file that cannot be read is read again for a short time. A read in that time that finds no
+/// file does not count, because a sync client can be replacing it. If the file still cannot be
+/// read, the defaults have `file_unreadable` set.
 pub fn load_config_from_path(path: &Path) -> AppConfig {
     startup_log!(Info, "Loading configuration from: {:?}", path);
-    match load_json(path, "Configuration") {
-        Some(config) => {
-            startup_log!(Info, "Configuration loaded successfully");
-            config
+    let mut attempt = 1;
+    loop {
+        let error = match load_json(path, "Configuration") {
+            Ok(Loaded::Value(config)) => {
+                startup_log!(Info, "Configuration loaded successfully");
+                return config;
+            }
+            Ok(Loaded::Damaged) => return AppConfig::default(),
+            // Missing counts only at the first read. A later one follows a file that was there.
+            Ok(Loaded::Missing) if attempt == 1 => return AppConfig::default(),
+            Ok(Loaded::Missing) => io::ErrorKind::NotFound.into(),
+            Err(e) => e,
+        };
+        match error {
+            e if attempt < CONFIG_READ_ATTEMPTS => {
+                if attempt == 1 {
+                    startup_log!(
+                        Warn,
+                        "Failed to read Configuration file, trying again: {}",
+                        e
+                    );
+                }
+                attempt += 1;
+                thread::sleep(CONFIG_READ_RETRY_DELAY);
+            }
+            e => {
+                startup_log!(
+                    Error,
+                    "Failed to read Configuration file {:?}: {}. Default settings are in use and \
+                     are not saved.",
+                    path,
+                    e
+                );
+                return AppConfig {
+                    file_unreadable: true,
+                    ..AppConfig::default()
+                };
+            }
         }
-        None => AppConfig::default(),
     }
 }
 
@@ -97,7 +162,8 @@ fn is_valid_path(path: &str) -> bool {
     false
 }
 
-/// Retrieves the current application configuration.
+/// Retrieves the current application configuration. An error if the settings file was not read
+/// at startup.
 ///
 /// # Returns
 ///
@@ -105,10 +171,14 @@ fn is_valid_path(path: &str) -> bool {
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_config(state: State<'_, ConfigState>) -> Result<AppConfig, String> {
     log::info!("Retrieving configuration");
-    state.0.lock().map(|config| config.clone()).map_err(|e| {
-        log::error!("Failed to access configuration state: {}", e);
-        "Failed to access configuration state".to_string()
-    })
+    read_config(&state)
+}
+
+/// Returns a copy of the configuration that the running app uses.
+pub(crate) fn read_config(config_state: &ConfigState) -> Result<AppConfig, String> {
+    let config = lock_config(config_state)?;
+    refuse_unreadable(&config)?;
+    Ok(config.clone())
 }
 
 fn lock_config(config_state: &ConfigState) -> Result<MutexGuard<'_, AppConfig>, String> {
@@ -156,6 +226,9 @@ fn rollback_watcher(watcher: &FileWatcher, old_save_path: Option<&str>) {
 /// Step 1: starts the new watcher. Step 2: persists the config. If either step fails, the
 /// configured path keeps its previous value, the new path is not watched, and
 /// `rollback_watcher` restores the previous watcher when that path can be watched.
+///
+/// Returns an error before step 1 if the settings file was not read at startup: the initial scan of
+/// a started watcher makes backups and applies the limit.
 pub(crate) fn replace_watcher_path(
     config_state: &ConfigState,
     watcher: &FileWatcher,
@@ -164,7 +237,7 @@ pub(crate) fn replace_watcher_path(
     config_path: &Path,
 ) -> Result<(), String> {
     let _path_change = watcher.lock_path_changes();
-    let old_save_path = lock_config(config_state)?.save_path.clone();
+    let old_save_path = read_config(config_state)?.save_path;
 
     if let Err(e) = watcher.start(new_path) {
         log::error!("Failed to start watcher for new path: {}", e);
@@ -188,13 +261,14 @@ pub(crate) fn replace_watcher_path(
 
 /// Starts the watcher on the configured save path. No configured path is not an error.
 ///
-/// A configured path that does not exist is an error, and the path stays configured.
+/// A configured path that does not exist is an error, and the path stays configured. A settings
+/// file that was not read at startup is an error too.
 pub(crate) fn start_configured_watcher(
     config_state: &ConfigState,
     watcher: &FileWatcher,
 ) -> Result<(), String> {
     let _path_change = watcher.lock_path_changes();
-    let save_path = lock_config(config_state)?.save_path.clone();
+    let save_path = read_config(config_state)?.save_path;
     let Some(path) = save_path.map(PathBuf::from) else {
         return Ok(());
     };
@@ -247,35 +321,55 @@ pub async fn set_save_path(app: AppHandle, path: String) -> Result<String, Strin
     log::info!("Attempting to set save path to: {}", path);
 
     run_blocking(move || {
-        // Validate using the refined rule (path exists OR non-existent file with existing parent)
-        if !is_valid_path(&path) {
-            log::warn!("Validation failed: Path (or its parent) does not exist or is an invalid directory entry");
-            return Err(
-                "The provided path must exist, or be a new file path within an existing directory."
-                    .to_string(),
-            );
-        }
-
-        let path_buf = PathBuf::from(&path);
-
-        // Normalize to directory using shared helper
-        let final_path = crate::filename_utils::normalize_to_directory(&path_buf)
-            .map_err(|e| format!("Invalid path: {}", e))?;
-
-        let final_path_str = final_path.to_string_lossy().to_string();
-        log::info!("Normalized save path to: {}", final_path_str);
-
-        replace_watcher_path(
+        apply_save_path(
             &app.state::<ConfigState>(),
             &app.state::<FileWatcher>(),
-            final_path,
-            final_path_str.clone(),
             &get_config_path(),
-        )?;
-
-        Ok(final_path_str)
+            &path,
+        )
     })
     .await
+}
+
+/// Validates `path`, then watches and persists its folder. Returns the normalized folder.
+fn apply_save_path(
+    config_state: &ConfigState,
+    watcher: &FileWatcher,
+    config_path: &Path,
+    path: &str,
+) -> Result<String, String> {
+    // First, so that a settings file that was not read is the one cause, also for a mistyped path.
+    read_config(config_state)?;
+
+    // Validate using the refined rule (path exists OR non-existent file with existing parent)
+    if !is_valid_path(path) {
+        log::warn!(
+            "Validation failed: Path (or its parent) does not exist or is an invalid directory entry"
+        );
+        return Err(
+            "The provided path must exist, or be a new file path within an existing directory."
+                .to_string(),
+        );
+    }
+
+    let path_buf = PathBuf::from(path);
+
+    // Normalize to directory using shared helper
+    let final_path = crate::filename_utils::normalize_to_directory(&path_buf)
+        .map_err(|e| format!("Invalid path: {}", e))?;
+
+    let final_path_str = final_path.to_string_lossy().to_string();
+    log::info!("Normalized save path to: {}", final_path_str);
+
+    replace_watcher_path(
+        config_state,
+        watcher,
+        final_path,
+        final_path_str.clone(),
+        config_path,
+    )?;
+
+    Ok(final_path_str)
 }
 
 /// Signals the monitor invalidator when `auto_close` transitions from enabled to disabled.
@@ -335,8 +429,10 @@ pub async fn set_game_settings(
 }
 
 /// Serializes and writes the configuration to a specific path. A file that already holds the
-/// serialized bytes is not written again.
+/// serialized bytes is not written again. A configuration with `file_unreadable` set is an error,
+/// and nothing is written.
 pub(crate) fn save_config_to_path(config: &AppConfig, path: &Path) -> Result<(), String> {
+    refuse_unreadable(config)?;
     let json = serde_json::to_string_pretty(config).map_err(|e| {
         startup_log!(Error, "Failed to serialize config: {}", e);
         format!("Failed to serialize config: {}", e)
@@ -354,6 +450,7 @@ pub(crate) fn save_config_to_path(config: &AppConfig, path: &Path) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atomic_file::failing_reads;
     use std::fs;
     use std::fs::File;
     use std::io::Write;
@@ -432,6 +529,7 @@ mod tests {
             auto_launch_game: true,
             auto_close: false,
             max_backups_per_game: 200,
+            ..AppConfig::default()
         };
         let json = serde_json::to_string(&config).unwrap();
         fs::write(&config_path, json).expect("failed to write config");
@@ -495,6 +593,7 @@ mod tests {
                 auto_launch_game: true,
                 auto_close: true,
                 max_backups_per_game: 50,
+                ..AppConfig::default()
             };
             save_config_to_path(&config, &config_path).unwrap();
             let written: serde_json::Value =
@@ -912,5 +1011,103 @@ mod tests {
         let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
         signal_invalidator_if_disabled(true, true, &inv);
         assert!(!inv.0.load(Ordering::Relaxed));
+    }
+
+    /// Requirement: a settings file that cannot be read at startup, also when a later read finds no
+    /// file, keeps its bytes, no watcher starts, no limit is published, and each save is refused.
+    /// Not redundant: the other tests load a file that can be read.
+    #[test]
+    fn test_unreadable_settings_at_startup_are_never_replaced() {
+        let temp = tempdir().unwrap();
+        let config_path = temp.path().join("config.json");
+        let content = r#"{"save_path":"kept","max_backups_per_game":500}"#;
+        fs::write(&config_path, content).unwrap();
+        let chosen = temp.path().join("chosen");
+        fs::create_dir(&chosen).unwrap();
+        fs::write(chosen.join("gamesave_0.sav"), "data").unwrap();
+
+        let config = {
+            // A sync client can hold the file and then replace it.
+            let _fail = failing_reads::inject_then_missing(&config_path);
+            load_config_from_path(&config_path)
+        };
+        assert!(config.save_path.is_none());
+        // The file can be read again from here on.
+        let cs = ConfigState(Mutex::new(config));
+        let watcher = FileWatcher::new(100);
+
+        let settings = apply_game_settings(&cs, &watcher, &config_path, false, false, 1);
+        let path = replace_watcher_path(
+            &cs,
+            &watcher,
+            chosen.clone(),
+            chosen.to_string_lossy().to_string(),
+            &config_path,
+        );
+        // Joins a watcher that started, so its initial scan has finished.
+        watcher.stop();
+
+        let cause = read_config(&cs).expect_err("the defaults are not saved settings");
+        for error in [settings.map(|_| ()), path].map(|r| r.expect_err("must be refused")) {
+            assert_eq!(error, cause);
+        }
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), content);
+        assert_eq!(fs::read_dir(&chosen).unwrap().count(), 1);
+        let in_memory = cs.0.lock().unwrap().clone();
+        assert!(in_memory.save_path.is_none());
+        assert_eq!(in_memory.max_backups_per_game, 100);
+        assert!(!in_memory.auto_launch_game && !in_memory.auto_close);
+        assert_eq!(watcher.limit(), 100);
+    }
+
+    /// Requirement: a settings read that fails once and then succeeds loads the settings.
+    /// Not redundant: the other load tests do not fail a read.
+    #[test]
+    fn test_unreadable_settings_read_is_retried() {
+        let temp = tempdir().unwrap();
+        let config_path = temp.path().join("config.json");
+        let cs = make_config_state(Some("kept"));
+        save_config_to_path(&cs.0.lock().unwrap(), &config_path).unwrap();
+
+        let _fail = failing_reads::inject(&config_path, 0, 1);
+        let loaded = load_config_from_path(&config_path);
+
+        assert_eq!(loaded.save_path.as_deref(), Some("kept"));
+        save_config_to_path(&loaded, &config_path).unwrap();
+    }
+
+    /// Requirement: with settings that were not read, `get_config` and the watcher start return one
+    /// error that gives the cause, the unchanged file, and the quit from the tray.
+    /// Not redundant: no other test reads this state or starts its configured watcher.
+    #[test]
+    fn test_unreadable_settings_make_get_config_and_watcher_start_fail() {
+        let cs = ConfigState(Mutex::new(AppConfig {
+            file_unreadable: true,
+            ..AppConfig::default()
+        }));
+
+        let error = read_config(&cs).expect_err("the defaults are not saved settings");
+
+        for part in [
+            "settings file could not be read",
+            "no automatic backup runs",
+            "file was not changed",
+            "Quit in the tray menu",
+            "Closing the window only hides the app",
+        ] {
+            assert!(error.contains(part), "missing {part:?} in: {error}");
+        }
+        // The page retries the watcher start on this text.
+        assert!(!error.contains("window not yet visible"));
+        // A mistyped path gives the same cause, not a path error.
+        let config_path = Path::new("unused");
+        assert_eq!(
+            apply_save_path(&cs, &FileWatcher::new(100), config_path, "::invalid::??"),
+            Err(error.clone())
+        );
+        assert_eq!(
+            start_configured_watcher(&cs, &FileWatcher::new(100)),
+            Err(error)
+        );
     }
 }

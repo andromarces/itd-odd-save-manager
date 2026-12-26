@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createConfigFeature } from "./config";
 import { renderAppShell, type AppElements } from "./dom";
@@ -253,5 +253,79 @@ describe("detected path buttons", () => {
     const failed = await detectWith(() => Promise.reject(new Error("boom")));
     expect(failed.pathsList.textContent).toBe("Detection failed");
     expect(failed.pathsList.querySelector("button")).toBeNull();
+  });
+});
+
+describe("config load failure", () => {
+  const cause = "The settings file could not be read.";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal("alert", vi.fn());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  // Requirement: a failed config read at startup shows the backend cause as an alert and in the
+  // status line, no default value as saved, and the result of a backup list load in place of the
+  // initial empty table, until a later read succeeds. Not redundant: the
+  // other config tests have a config read that succeeds.
+  it("shows the cause and no saved values until a read succeeds", async () => {
+    vi.mocked(invoke).mockRejectedValue(cause);
+    const elements = createElements();
+    const loadBackups = vi.fn().mockResolvedValue(undefined);
+    const feature = createConfigFeature(elements, {
+      loadBackups,
+      setRefreshAvailability: vi.fn(),
+    });
+    const shown = () => [
+      elements.autoLaunchCheck.indeterminate,
+      elements.autoCloseCheck.indeterminate,
+      elements.maxBackupsInput.value,
+    ];
+
+    await feature.loadConfig();
+
+    expect(alert).toHaveBeenCalledExactlyOnceWith(`Failed to load config: ${cause}`);
+    expect(elements.configStatus.textContent).toBe(cause);
+    expect(elements.configStatus.classList.contains("error")).toBe(true);
+    expect(shown()).toEqual([true, true, ""]);
+    expect(loadBackups).toHaveBeenCalledOnce();
+
+    vi.mocked(invoke).mockResolvedValue({
+      save_path: null,
+      auto_launch_game: true,
+      auto_close: false,
+      max_backups_per_game: 7,
+    });
+    await feature.loadConfig();
+
+    expect(shown()).toEqual([false, false, "7"]);
+    expect(elements.autoLaunchCheck.checked).toBe(true);
+  });
+
+  // Requirement: with unknown settings, Set Path with an empty or blank field shows the backend
+  // cause and not the local path hint. Not redundant: the test above does not press Set Path.
+  it("shows the cause for an empty or blank path", async () => {
+    vi.mocked(invoke).mockRejectedValue(cause);
+    const elements = createElements();
+    const feature = createConfigFeature(elements, {
+      loadBackups: vi.fn().mockResolvedValue(undefined),
+      setRefreshAvailability: vi.fn(),
+    });
+    await feature.loadConfig();
+
+    for (const typed of ["", "   "]) {
+      elements.configStatus.textContent = "";
+      elements.manualInput.value = typed;
+
+      await feature.savePath();
+
+      expect(elements.configStatus.textContent).toBe(cause);
+    }
   });
 });

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { createConfigFeature } from "./config";
 import { renderAppShell, type AppElements } from "./dom";
 import { setupSettingsFeature } from "./settings";
 
@@ -19,6 +20,8 @@ function createElements(): AppElements {
 describe("setupSettingsFeature max-backups normalization", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // A successful save, as the backend answers it.
+    vi.mocked(invoke).mockResolvedValue(null);
   });
 
   it("passes a positive integer through unchanged", async () => {
@@ -179,6 +182,63 @@ describe("setupSettingsFeature saving", () => {
 
     expect(stored().max_backups_per_game).toBe(1000);
     expect(elements.maxBackupsInput.value).toBe("1000");
+  });
+
+  // Requirement: a refused save while the settings cannot be read leaves no value that looks
+  // saved, the limit fallback included. Not redundant: the other failure tests can read the settings.
+  it("shows no value as saved after a refused save with unreadable settings", async () => {
+    const elements = createElements();
+    vi.mocked(invoke).mockRejectedValue("cause");
+    await createConfigFeature(elements, {
+      loadBackups: vi.fn(),
+      setRefreshAvailability: vi.fn(),
+    }).loadConfig();
+    setupSettingsFeature(elements);
+    vi.mocked(alert).mockClear();
+
+    elements.autoCloseCheck.click();
+    expect(elements.maxBackupsInput.value).toBe("");
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(alert).toHaveBeenCalledExactlyOnceWith("Failed to save game settings: cause");
+    expect([
+      elements.autoLaunchCheck.indeterminate,
+      elements.autoCloseCheck.indeterminate,
+      elements.maxBackupsInput.value,
+    ]).toEqual([true, true, ""]);
+  });
+
+  // Requirement: an edit of unknown controls saves nothing and shows the stored settings. Not
+  // redundant: the other unknown-state test can never read them.
+  it("saves nothing from unknown controls and shows the stored settings", async () => {
+    const elements = createElements();
+    let reads = 0;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "set_game_settings") return Promise.reject("write failed");
+      if (++reads === 1) return Promise.reject("read failed");
+      return Promise.resolve({
+        save_path: null,
+        auto_launch_game: true,
+        auto_close: false,
+        max_backups_per_game: 500,
+      });
+    });
+    setupSettingsFeature(elements);
+    const flush = () => new Promise((resolve) => setTimeout(resolve));
+    elements.autoCloseCheck.click();
+    await flush();
+    vi.mocked(invoke).mockClear();
+
+    elements.autoCloseCheck.click();
+    await flush();
+
+    expect(vi.mocked(invoke).mock.calls.map((call) => call[0])).toEqual(["get_config"]);
+    expect([
+      elements.autoLaunchCheck.indeterminate,
+      elements.autoLaunchCheck.checked,
+      elements.autoCloseCheck.checked,
+      elements.maxBackupsInput.value,
+    ]).toEqual([false, true, false, "500"]);
   });
 
   // Requirement: a failed save puts the saved values back in all three controls.

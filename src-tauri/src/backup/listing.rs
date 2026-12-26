@@ -15,6 +15,23 @@ thread_local! {
         std::cell::RefCell::new(HashSet::new());
 }
 
+/// Why a listing failed.
+#[derive(Debug)]
+pub enum ListingError {
+    /// `.backups` itself is missing or could not be read.
+    Root(String),
+    /// One backup folder in it could not be read.
+    Folder(String),
+}
+
+impl From<ListingError> for String {
+    fn from(error: ListingError) -> Self {
+        match error {
+            ListingError::Root(message) | ListingError::Folder(message) => message,
+        }
+    }
+}
+
 /// Lists all backups available in the .backups directory.
 pub fn get_backups(
     save_dir: &Path,
@@ -30,12 +47,12 @@ pub fn get_backups(
 /// Each entry still gets a directory check. Folders of other games are then rejected before the
 /// per-folder reads: main-save existence check, metadata read, locked-marker check, and hash read.
 ///
-/// Does not read the index, so `note` is `None` for each backup.
+/// Does not read the index, so `note` is `None` for each backup. A missing `.backups` is an error.
 pub fn get_backups_for_games(
     save_dir: &Path,
     include_hash: bool,
     games: &HashSet<u32>,
-) -> Result<Vec<BackupInfo>, String> {
+) -> Result<Vec<BackupInfo>, ListingError> {
     list_folders(
         &save_dir.join(BACKUP_DIR_NAME),
         save_dir,
@@ -44,7 +61,7 @@ pub fn get_backups_for_games(
     )
 }
 
-/// Shared listing with notes; `None` lists every game.
+/// Shared listing with notes; `None` lists every game. An index that cannot be read is an error.
 fn list_backups(
     save_dir: &Path,
     include_hash: bool,
@@ -63,27 +80,29 @@ fn list_backups(
     Ok(backups)
 }
 
-/// Lists the backup folders of `backup_root`, newest first and without notes. A missing root is
-/// an empty list.
+/// Lists the backup folders of `backup_root`, newest first and without notes. A missing root is an
+/// error.
 fn list_folders(
     backup_root: &Path,
     save_dir: &Path,
     include_hash: bool,
     game_filter: Option<&HashSet<u32>>,
-) -> Result<Vec<BackupInfo>, String> {
+) -> Result<Vec<BackupInfo>, ListingError> {
     let mut backups = Vec::new();
-    if !backup_root.exists() {
-        return Ok(backups);
-    }
+    let root_error =
+        |e: std::io::Error| ListingError::Root(format!("The backup folder could not be read: {e}"));
+    #[cfg(test)]
+    crate::atomic_file::failing_reads::check(backup_root).map_err(root_error)?;
 
-    for entry in fs::read_dir(backup_root).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(backup_root).map_err(root_error)? {
+        let entry = entry.map_err(root_error)?;
         let path = entry.path();
 
         if path.is_dir() {
             let folder_name = entry.file_name().to_string_lossy().to_string();
             if let Some(info) =
-                backup_info_from_folder(&path, &folder_name, save_dir, include_hash, game_filter)?
+                backup_info_from_folder(&path, &folder_name, save_dir, include_hash, game_filter)
+                    .map_err(ListingError::Folder)?
             {
                 backups.push(info);
             }

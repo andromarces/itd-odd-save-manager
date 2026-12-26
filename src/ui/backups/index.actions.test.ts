@@ -98,6 +98,114 @@ describe("failed actions", () => {
   });
 });
 
+describe("unknown backup list", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupDom();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("alert", vi.fn());
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const list = {
+    save_path: "C:\\Saves",
+    backups: [
+      {
+        path: "C:\\Backups\\save_1.sav",
+        filename: "save_1.sav",
+        original_filename: "gamesave_0.sav",
+        original_path: "C:\\Saves\\gamesave_0.sav",
+        size: 1,
+        modified: "2025-01-01T12:00:00Z",
+        game_number: 0,
+        locked: false,
+        hash: "hash",
+      },
+    ],
+  };
+
+  // Requirement: a failed delete reloads the list with one alert, because the backend can delete the backup and still fail. Not redundant: the failed actions table does not check the reload.
+  it("reloads the list after a failed delete", async () => {
+    let deleted = false;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_backups_command") {
+        return Promise.resolve(deleted ? { ...list, backups: [] } : list);
+      }
+      deleted = true;
+      return Promise.reject("The backup was deleted, but the backup index was not updated.");
+    });
+    const elements = renderAppShell();
+    const backups = createBackupsFeature(elements);
+    await backups.loadBackups();
+
+    elements.backupsList.querySelector<HTMLElement>('[data-action="delete"]')!.click();
+
+    await vi.waitFor(() => expect(elements.backupsList.textContent).toContain("No backups found."));
+    expect(alert).toHaveBeenCalledOnce();
+
+    backups.destroy();
+  });
+
+  // Requirement: a failed load with no cached backup turns Batch Delete off, so it does not report that none exist. Not redundant: no other test reads the button after a failed load.
+  it("turns Batch Delete off until a list load succeeds", async () => {
+    vi.mocked(invoke).mockRejectedValue("The backup index could not be read.");
+    const elements = renderAppShell();
+    const backups = createBackupsFeature(elements);
+
+    await backups.loadBackups();
+    expect(elements.masterDeleteButton.disabled).toBe(true);
+
+    vi.mocked(invoke).mockResolvedValue(list);
+    await backups.loadBackups();
+    expect(elements.masterDeleteButton.disabled).toBe(false);
+
+    backups.destroy();
+  });
+
+  // Requirement: after a path change, no backup of the previous folder can be acted on, and Batch Delete stays off until a load succeeds. Not redundant: the other failed load tests stay in one folder, which keeps the cache.
+  it("drops the listed backups on a path change until a load succeeds", async () => {
+    const folderB = {
+      save_path: "C:\\Other",
+      backups: [{ ...list.backups[0], path: "C:\\Other\\save_2.sav", game_number: 1 }],
+    };
+    vi.mocked(invoke).mockResolvedValue(list);
+    const elements = renderAppShell();
+    elements.masterDeleteDialog.showModal = vi.fn();
+    const backups = createBackupsFeature(elements);
+    await backups.loadBackups();
+    // The panel of Set Path is hidden until its tab is selected.
+    elements.saveButton.closest("[hidden]")!.removeAttribute("hidden");
+    elements.saveButton.focus();
+
+    vi.mocked(invoke).mockRejectedValue("The backup index could not be read.");
+    const change = backups.loadBackups(true);
+    // The table still shows the previous folder while the load runs.
+    elements.backupsList.querySelector<HTMLElement>('[data-action="delete"]')!.click();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(elements.masterDeleteButton.disabled).toBe(true);
+    expect(document.activeElement).toBe(elements.saveButton);
+
+    await change;
+    elements.masterDeleteButton.click();
+    expect(elements.masterDeleteDialog.showModal).not.toHaveBeenCalled();
+
+    await backups.loadBackups();
+    expect(elements.masterDeleteButton.disabled).toBe(true);
+
+    vi.mocked(invoke).mockResolvedValue(folderB);
+    await backups.loadBackups();
+    elements.masterDeleteButton.click();
+    expect(elements.masterDeleteGameList.textContent?.trim()).toBe("Game 2");
+
+    backups.destroy();
+  });
+});
+
 describe("batch delete", () => {
   beforeEach(() => {
     vi.clearAllMocks();

@@ -32,7 +32,9 @@ fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes one backup folder of `save_dir` and prunes its index entries.
+/// Deletes one backup folder of `save_dir` and prunes its index entries. An index that cannot be
+/// read is an error, and the folder stays. An error after the delete says that the index was not
+/// updated.
 pub fn delete_backup(save_dir: &Path, backup_folder_path: &Path) -> Result<(), String> {
     let folder_name = backup_folder_path
         .file_name()
@@ -40,14 +42,23 @@ pub fn delete_backup(save_dir: &Path, backup_folder_path: &Path) -> Result<(), S
         .unwrap_or_default();
     let _store_lock = lock_store();
 
+    if !backup_folder_path.exists() {
+        return Err("Backup folder does not exist".to_string());
+    }
+    // A guard only: an index that cannot be read stops the operation before the delete.
+    BackupStore::load_if_exists(save_dir)?;
     delete_backup_folder(backup_folder_path)?;
 
-    if let Some(mut store) = BackupStore::load_if_exists(save_dir)? {
-        store.index.prune_deleted(&folder_name);
-        store.save()?;
-    }
-
-    Ok(())
+    // Loaded again, so that a change of the index during the delete is kept.
+    let update = || -> Result<(), String> {
+        if let Some(mut store) = BackupStore::load_if_exists(save_dir)? {
+            store.index.prune_deleted(&folder_name);
+            store.save()?;
+        }
+        Ok(())
+    };
+    update()
+        .map_err(|e| format!("The backup was deleted, but the backup index was not updated: {e}"))
 }
 
 /// Batch deletes backups based on criteria and returns the number deleted.
