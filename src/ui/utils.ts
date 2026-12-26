@@ -69,7 +69,21 @@ export function logActivity(message: string): void {
 }
 
 /**
+ * Resolves after the next frame is painted, or after 500 ms, because a hidden or minimized window
+ * gets no frame.
+ */
+function waitForPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 500);
+    // The second frame callback runs after the first frame is painted.
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+}
+
+/**
  * Helper to safely invoke Tauri commands with standardized logging and error handling.
+ * `onError` runs before the error alert, and its change is painted before the alert opens,
+ * unless no frame comes.
  */
 export async function safeInvoke<T>(
   command: string,
@@ -95,12 +109,14 @@ export async function safeInvoke<T>(
     console.error(`${msg}:`, error);
     logActivity(`${msg}: ${errorStr}`);
 
-    if (options.alertOnError) {
-      alert(`${msg}: ${errorStr}`);
-    }
-
     if (options.onError) {
       options.onError(error);
+    }
+
+    if (options.alertOnError) {
+      // The alert blocks the page, so the change of `onError` is painted first.
+      if (options.onError) await waitForPaint();
+      alert(`${msg}: ${errorStr}`);
     }
 
     return undefined;

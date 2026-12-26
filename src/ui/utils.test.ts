@@ -1,6 +1,63 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { formatDate, getInvokeErrorMessage, withBusyButton } from "./utils";
+import { formatDate, getInvokeErrorMessage, safeInvoke, withBusyButton } from "./utils";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(() => Promise.reject("boom")),
+}));
+
+describe("safeInvoke error alert", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Starts a failed call with both error options. Frames run only when the test runs them.
+   */
+  async function failWithHandler() {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const alertStub = vi.fn();
+    vi.stubGlobal("alert", alertStub);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
+    const run = safeInvoke("get_config", undefined, {
+      actionName: "load config",
+      alertOnError: true,
+      onError: () => {},
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    return { alertStub, frames, run };
+  }
+
+  // Requirement: the alert blocks the page, so it opens after the change of `onError` is painted.
+  // Not redundant: a DOM test cannot see whether the state was painted when the alert opened.
+  it("opens after two frames when an error handler changed the page", async () => {
+    const { alertStub, frames, run } = await failWithHandler();
+
+    frames.shift()?.(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alertStub).not.toHaveBeenCalled();
+
+    frames.shift()?.(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alertStub).toHaveBeenCalledExactlyOnceWith("Failed to load config: boom");
+    await run;
+  });
+
+  // Requirement: a hidden or minimized window gets no frame, and the alert still opens.
+  // Not redundant: the test above runs the frames.
+  it("opens when no frame comes", async () => {
+    const { alertStub, run } = await failWithHandler();
+
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(alertStub).toHaveBeenCalledOnce();
+    await run;
+  });
+});
 
 describe("getInvokeErrorMessage", () => {
   it("returns the message for Error instances", () => {
