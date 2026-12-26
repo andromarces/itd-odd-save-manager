@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { BackupInfo } from "./types";
+import { createBackupsFeature } from "./backups";
+import { MasterDeleteController } from "./backups/dialog";
+import { renderAppShell, type AppElements } from "./dom";
+import type { BackupInfo, BackupList } from "./types";
+import { invokeAction } from "../ui_utils";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
 }));
 
-vi.mock("../ui_utils", () => ({
+vi.mock("../ui_utils", async (importOriginal) => ({
+  getElement: (await importOriginal<typeof import("../ui_utils")>()).getElement,
   invokeAction: vi.fn(),
   logActivity: vi.fn(),
   formatDate: vi.fn((d: string) => d),
@@ -34,63 +39,23 @@ function makeBackup(overrides: Partial<BackupInfo> = {}): BackupInfo {
   };
 }
 
-/** Builds the minimal DOM elements required by createBackupsFeature. */
-function setupDom(): {
-  manualInput: HTMLInputElement;
-  refreshBackupsButton: HTMLButtonElement;
-  backupsTable: HTMLTableElement;
-  backupsList: HTMLTableSectionElement;
-  masterDeleteButton: HTMLButtonElement;
-  masterDeleteDialog: HTMLDialogElement;
-  masterDeleteForm: HTMLFormElement;
-  masterDeleteGameList: HTMLElement;
-  masterDeleteModeRadios: NodeListOf<HTMLInputElement>;
-  masterDeleteLockedRadios: NodeListOf<HTMLInputElement>;
-  masterDeleteCancelBtn: HTMLButtonElement;
-  masterDeleteConfirmBtn: HTMLButtonElement;
-} {
-  document.body.innerHTML = `
-    <input id="manual-input" value="/saves/game.sav" />
-    <button id="refresh-btn"></button>
-    <table id="backups-table">
-      <tbody id="backups-list"></tbody>
-    </table>
-    <button id="master-delete-btn"></button>
-    <dialog id="master-delete-dialog">
-      <form id="master-delete-form">
-        <div id="master-delete-game-list"></div>
-        <div id="master-delete-modes"></div>
-        <div id="master-delete-locked"></div>
-        <button id="master-delete-cancel"></button>
-        <button id="master-delete-confirm"></button>
-      </form>
-    </dialog>
-  `;
+/** Builds a list response for the given backups. */
+function listOf(...backups: BackupInfo[]): BackupList {
+  return { save_path: "/saves", backups };
+}
 
-  return {
-    manualInput: document.getElementById("manual-input") as HTMLInputElement,
-    refreshBackupsButton: document.getElementById("refresh-btn") as HTMLButtonElement,
-    backupsTable: document.getElementById("backups-table") as HTMLTableElement,
-    backupsList: document.getElementById("backups-list") as HTMLTableSectionElement,
-    masterDeleteButton: document.getElementById("master-delete-btn") as HTMLButtonElement,
-    masterDeleteDialog: document.getElementById("master-delete-dialog") as HTMLDialogElement,
-    masterDeleteForm: document.getElementById("master-delete-form") as HTMLFormElement,
-    masterDeleteGameList: document.getElementById("master-delete-game-list") as HTMLElement,
-    masterDeleteModeRadios: document.querySelectorAll(
-      "#master-delete-modes input",
-    ) as NodeListOf<HTMLInputElement>,
-    masterDeleteLockedRadios: document.querySelectorAll(
-      "#master-delete-locked input",
-    ) as NodeListOf<HTMLInputElement>,
-    masterDeleteCancelBtn: document.getElementById("master-delete-cancel") as HTMLButtonElement,
-    masterDeleteConfirmBtn: document.getElementById("master-delete-confirm") as HTMLButtonElement,
-  };
+/** Renders the application shell with a save path already entered. */
+function setupDom(): AppElements {
+  document.body.innerHTML = '<div id="app"></div>';
+  const elements = renderAppShell();
+  elements.manualInput.value = "/saves/game.sav";
+  return elements;
 }
 
 describe("createBackupsFeature - loadBackups serialization", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
+    vi.mocked(invokeAction).mockReset();
   });
 
   afterEach(() => {
@@ -99,102 +64,68 @@ describe("createBackupsFeature - loadBackups serialization", () => {
 
   /**
    * Verifies that a second overlapping loadBackups call does not immediately
-   * issue a concurrent backend request — it joins the in-flight promise.
+   * issue a concurrent backend request — it joins the in-flight load, and its
+   * promise settles only once the shared result is in the table.
    */
   it("does not issue a concurrent second backend call when two loads overlap", async () => {
     const elements = setupDom();
 
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    let resolve!: (v: BackupInfo[]) => void;
-    const deferred = new Promise<BackupInfo[]>((res) => {
+    let resolve!: (v: BackupList) => void;
+    const deferred = new Promise<BackupList>((res) => {
       resolve = res;
     });
-    vi.mocked(invokeAction).mockReturnValue(deferred);
+    vi.mocked(invokeAction)
+      .mockReturnValueOnce(deferred)
+      // The follow-up load stays pending, so only the first load can fill the table
+      .mockReturnValue(new Promise(() => {}));
+    // A macrotask boundary, which runs after every queued microtask
+    const drainMicrotasks = () => new Promise<void>((done) => setTimeout(done, 0));
 
     const feature = createBackupsFeature(elements);
 
     feature.loadBackups();
-    feature.loadBackups(); // Joins in-flight — must not start a second concurrent request
+    const joined = feature.loadBackups(); // Joins in-flight — must not start a second concurrent request
+    let tableWhenJoinedSettled: string | undefined;
+    void joined.then(() => {
+      tableWhenJoinedSettled = elements.backupsList.innerHTML;
+    });
+    await drainMicrotasks();
+
+    expect(tableWhenJoinedSettled).toBeUndefined();
 
     // Before the deferred resolves: only one backend call should have been issued
     expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(1);
 
-    resolve([makeBackup({ filename: "once.sav", path: "/b/once.sav" })]);
+    resolve(listOf(makeBackup({ filename: "once.sav", path: "/b/once.sav" })));
     await deferred; // Let the first load settle
 
     expect(elements.backupsList.innerHTML).toContain("once.sav");
 
-    feature.destroy();
-  });
-
-  /**
-   * Verifies that both overlapping callers receive the shared result.
-   */
-  it("returns the same promise to both overlapping callers", async () => {
-    const elements = setupDom();
-
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    let resolve!: (v: BackupInfo[]) => void;
-    const deferred = new Promise<BackupInfo[]>((res) => {
-      resolve = res;
-    });
-    vi.mocked(invokeAction).mockReturnValue(deferred);
-
-    const feature = createBackupsFeature(elements);
-
-    const call1 = feature.loadBackups();
-    const call2 = feature.loadBackups();
-
-    expect(call1).toBe(call2);
-
-    resolve([]);
-    await Promise.all([call1, call2]);
+    await drainMicrotasks();
+    expect(tableWhenJoinedSettled).toContain("once.sav");
 
     feature.destroy();
   });
 
   /**
-   * Verifies that a subsequent load after completion issues a new backend request.
+   * Verifies that a single load applies its result, and that a subsequent load
+   * after completion issues a new backend request.
    */
   it("issues a new backend call after the previous load completes", async () => {
     const elements = setupDom();
 
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
     const backup = makeBackup({ filename: "seq.sav", path: "/b/seq.sav" });
-    vi.mocked(invokeAction).mockResolvedValue([backup]);
+    vi.mocked(invokeAction).mockResolvedValue(listOf(backup));
 
     const feature = createBackupsFeature(elements);
 
     await feature.loadBackups();
+
+    expect(elements.backupsList.innerHTML).toContain("seq.sav");
+
     await feature.loadBackups();
 
     expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(2);
-
-    feature.destroy();
-  });
-
-  /**
-   * Verifies that a single load call applies its result normally.
-   */
-  it("applies the result when only one call is in flight", async () => {
-    const elements = setupDom();
-
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    const backup = makeBackup({ filename: "only.sav", path: "/b/only.sav" });
-    vi.mocked(invokeAction).mockResolvedValue([backup]);
-
-    const feature = createBackupsFeature(elements);
-    await feature.loadBackups();
-
-    expect(elements.backupsList.innerHTML).toContain("only.sav");
 
     feature.destroy();
   });
@@ -206,14 +137,11 @@ describe("createBackupsFeature - loadBackups serialization", () => {
   it("force load starts a new request and discards the superseded in-flight result", async () => {
     const elements = setupDom();
 
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
     const oldBackup = makeBackup({ filename: "old.sav", path: "/b/old.sav" });
     const newBackup = makeBackup({ filename: "new.sav", path: "/b/new.sav" });
 
-    let resolveOld!: (v: BackupInfo[]) => void;
-    let resolveNew!: (v: BackupInfo[]) => void;
+    let resolveOld!: (v: BackupList) => void;
+    let resolveNew!: (v: BackupList) => void;
 
     vi.mocked(invokeAction)
       .mockReturnValueOnce(
@@ -236,12 +164,12 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(2);
 
     // Old result arrives — should be discarded (generation mismatch)
-    resolveOld([oldBackup]);
+    resolveOld(listOf(oldBackup));
     await oldCall;
     expect(elements.backupsList.innerHTML).not.toContain("old.sav");
 
     // New result arrives — should be applied
-    resolveNew([newBackup]);
+    resolveNew(listOf(newBackup));
     await newCall;
     expect(elements.backupsList.innerHTML).toContain("new.sav");
 
@@ -255,11 +183,8 @@ describe("createBackupsFeature - loadBackups serialization", () => {
   it("abandoned in-flight finally does not clear the new in-flight reference", async () => {
     const elements = setupDom();
 
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    let resolveOld!: (v: BackupInfo[]) => void;
-    let resolveNew!: (v: BackupInfo[]) => void;
+    let resolveOld!: (v: BackupList) => void;
+    let resolveNew!: (v: BackupList) => void;
 
     vi.mocked(invokeAction)
       .mockReturnValueOnce(
@@ -275,19 +200,22 @@ describe("createBackupsFeature - loadBackups serialization", () => {
 
     const feature = createBackupsFeature(elements);
 
-    feature.loadBackups();
+    const oldCall = feature.loadBackups();
     const newCall = feature.loadBackups(true);
 
     // Old settles — its finally should not touch the new in-flight
-    resolveOld([]);
-    await Promise.resolve(); // Flush microtasks from old finally
+    resolveOld(listOf());
+    await oldCall; // Settles after the old finally handler
 
-    // The new call should still be resolvable (in-flight not clobbered)
+    // A further load must join the new in-flight request, not start a third one
+    void feature.loadBackups();
+    expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(2);
+
     const backup = makeBackup({
       filename: "intact.sav",
       path: "/b/intact.sav",
     });
-    resolveNew([backup]);
+    resolveNew(listOf(backup));
     await newCall;
 
     expect(elements.backupsList.innerHTML).toContain("intact.sav");
@@ -302,15 +230,12 @@ describe("createBackupsFeature - loadBackups serialization", () => {
   it("schedules a follow-up fetch when a refresh arrives during an active load", async () => {
     const elements = setupDom();
 
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
     const followUpBackup = makeBackup({
       filename: "follow.sav",
       path: "/b/follow.sav",
     });
 
-    let resolveFirst!: (v: BackupInfo[]) => void;
+    let resolveFirst!: (v: BackupList) => void;
 
     vi.mocked(invokeAction)
       .mockReturnValueOnce(
@@ -318,7 +243,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
           resolveFirst = res;
         }),
       )
-      .mockResolvedValue([followUpBackup]);
+      .mockResolvedValue(listOf(followUpBackup));
 
     const feature = createBackupsFeature(elements);
 
@@ -328,7 +253,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     // Only one backend call so far
     expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(1);
 
-    resolveFirst([]); // First load completes; .finally() triggers the follow-up
+    resolveFirst(listOf()); // First load completes; .finally() triggers the follow-up
     await first; // first resolves after .finally() completes
 
     // Follow-up backend call should have been issued by .finally()
@@ -338,119 +263,10 @@ describe("createBackupsFeature - loadBackups serialization", () => {
   });
 });
 
-describe("createBackupsFeature - rowMap integrity after failed load", () => {
-  beforeEach(() => {
-    vi.resetModules();
-    vi.clearAllMocks();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    document.body.innerHTML = "";
-  });
-
-  /**
-   * Regression: a failed load must clear rowMap so that a subsequent lock action
-   * takes the safe renderBackups fallback instead of calling replaceChild on a
-   * detached row, which would throw NotFoundError.
-   */
-  it("falls back to renderBackups on lock action after a failed load clears rowMap", async () => {
-    const elements = setupDom();
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    const backup = makeBackup({ filename: "stale.sav", path: "/b/stale.sav" });
-
-    vi.mocked(invokeAction)
-      .mockResolvedValueOnce([backup]) // first load: success — rowMap populated
-      .mockImplementationOnce(
-        async (
-          _action: unknown,
-          _params: unknown,
-          _label: unknown,
-          options?: { onError?: () => void },
-        ) => {
-          options?.onError?.(); // second load: failure — clears rowMap and sets error innerHTML
-          return undefined;
-        },
-      )
-      .mockResolvedValueOnce(true); // toggle lock: success
-
-    const feature = createBackupsFeature(elements);
-
-    await feature.loadBackups();
-    await feature.loadBackups();
-
-    expect(elements.backupsList.innerHTML).toContain("error");
-
-    // Inject a synthetic button and fire the lock action via table-level delegation
-    const btn = document.createElement("button");
-    btn.dataset.backupId = backup.path;
-    btn.dataset.action = "lock";
-    elements.backupsList.appendChild(btn);
-    btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-
-    // Fallback renderBackups must re-render the backup without throwing
-    await vi.waitUntil(() => elements.backupsList.innerHTML.includes("stale.sav"));
-    expect(elements.backupsList.innerHTML).not.toContain("error");
-
-    feature.destroy();
-  });
-
-  /**
-   * Regression: a failed load must clear rowMap so that a subsequent note action
-   * takes the safe renderBackups fallback instead of calling replaceChild on a
-   * detached row, which would throw NotFoundError.
-   */
-  it("falls back to renderBackups on note action after a failed load clears rowMap", async () => {
-    const elements = setupDom();
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    const backup = makeBackup({ filename: "stale.sav", path: "/b/stale.sav" });
-    vi.spyOn(window, "prompt").mockReturnValue("updated note");
-
-    vi.mocked(invokeAction)
-      .mockResolvedValueOnce([backup]) // first load: success — rowMap populated
-      .mockImplementationOnce(
-        async (
-          _action: unknown,
-          _params: unknown,
-          _label: unknown,
-          options?: { onError?: () => void },
-        ) => {
-          options?.onError?.(); // second load: failure — clears rowMap and sets error innerHTML
-          return undefined;
-        },
-      )
-      .mockResolvedValueOnce(true); // set note: success
-
-    const feature = createBackupsFeature(elements);
-
-    await feature.loadBackups();
-    await feature.loadBackups();
-
-    expect(elements.backupsList.innerHTML).toContain("error");
-
-    // Inject a synthetic button and fire the note action via table-level delegation
-    const btn = document.createElement("button");
-    btn.dataset.backupId = backup.path;
-    btn.dataset.action = "note";
-    elements.backupsList.appendChild(btn);
-    btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-
-    // Fallback renderBackups must re-render the backup without throwing
-    await vi.waitUntil(() => elements.backupsList.innerHTML.includes("stale.sav"));
-    expect(elements.backupsList.innerHTML).not.toContain("error");
-
-    feature.destroy();
-  });
-});
-
 describe("createBackupsFeature - refresh button state", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
+    vi.mocked(invokeAction).mockReset();
   });
 
   afterEach(() => {
@@ -466,10 +282,7 @@ describe("createBackupsFeature - refresh button state", () => {
     elements.refreshBackupsButton.textContent = "Refresh";
     elements.refreshBackupsButton.disabled = false;
 
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    let resolve!: (v: BackupInfo[]) => void;
+    let resolve!: (v: BackupList) => void;
     vi.mocked(invokeAction).mockReturnValue(
       new Promise((res) => {
         resolve = res;
@@ -482,7 +295,7 @@ describe("createBackupsFeature - refresh button state", () => {
     expect(elements.refreshBackupsButton.disabled).toBe(true);
     expect(elements.refreshBackupsButton.textContent).toBe("Refreshing...");
 
-    resolve([]);
+    resolve(listOf());
     await load;
 
     expect(elements.refreshBackupsButton.disabled).toBe(false);
@@ -500,11 +313,8 @@ describe("createBackupsFeature - refresh button state", () => {
     elements.refreshBackupsButton.textContent = "Refresh";
     elements.refreshBackupsButton.disabled = false;
 
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    let resolveOld!: (v: BackupInfo[]) => void;
-    let resolveNew!: (v: BackupInfo[]) => void;
+    let resolveOld!: (v: BackupList) => void;
+    let resolveNew!: (v: BackupList) => void;
 
     vi.mocked(invokeAction)
       .mockReturnValueOnce(
@@ -524,14 +334,14 @@ describe("createBackupsFeature - refresh button state", () => {
     const newCall = feature.loadBackups(true);
 
     // Old completes — button must stay busy because force load is still running
-    resolveOld([]);
+    resolveOld(listOf());
     await oldCall;
 
     expect(elements.refreshBackupsButton.disabled).toBe(true);
     expect(elements.refreshBackupsButton.textContent).toBe("Refreshing...");
 
     // Force load completes — button must now restore
-    resolveNew([]);
+    resolveNew(listOf());
     await newCall;
 
     expect(elements.refreshBackupsButton.disabled).toBe(false);
@@ -549,11 +359,8 @@ describe("createBackupsFeature - refresh button state", () => {
     elements.refreshBackupsButton.textContent = "Refresh";
     elements.refreshBackupsButton.disabled = false;
 
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    let resolveFirst!: (v: BackupInfo[]) => void;
-    let resolveFollowUp!: (v: BackupInfo[]) => void;
+    let resolveFirst!: (v: BackupList) => void;
+    let resolveFollowUp!: (v: BackupList) => void;
 
     vi.mocked(invokeAction)
       .mockReturnValueOnce(
@@ -573,7 +380,7 @@ describe("createBackupsFeature - refresh button state", () => {
     feature.loadBackups(); // Marks pendingRefresh
 
     // First load completes — follow-up starts synchronously in .finally()
-    resolveFirst([]);
+    resolveFirst(listOf());
     await first;
 
     // Button must still be busy while the follow-up load runs
@@ -581,10 +388,45 @@ describe("createBackupsFeature - refresh button state", () => {
     expect(elements.refreshBackupsButton.textContent).toBe("Refreshing...");
 
     // Follow-up completes — button restores
-    resolveFollowUp([]);
+    resolveFollowUp(listOf());
     // Wait for the follow-up promise (it is the new loadInFlight, not tracked directly)
     await Promise.resolve();
     await vi.waitUntil(() => !elements.refreshBackupsButton.disabled);
+
+    expect(elements.refreshBackupsButton.textContent).toBe("Refresh");
+
+    feature.destroy();
+  });
+
+  // Requirement: only the current load keeps Refresh busy; the other force test settles the older load first.
+  it("frees the button when the current load settles, whatever a superseded load does", async () => {
+    const elements = setupDom();
+    elements.refreshBackupsButton.textContent = "Refresh";
+    elements.refreshBackupsButton.disabled = false;
+
+    const settle: ((v: BackupList) => void)[] = [];
+    vi.mocked(invokeAction).mockImplementation(
+      () => new Promise((res) => settle.push(res as (v: unknown) => void)),
+    );
+
+    const feature = createBackupsFeature(elements);
+    const older = feature.loadBackups();
+    const forced = feature.loadBackups(true);
+    settle[1](listOf());
+    await forced;
+
+    expect(elements.refreshBackupsButton.disabled).toBe(false);
+    expect(elements.refreshBackupsButton.textContent).toBe("Refresh");
+
+    const next = feature.loadBackups();
+    settle[0](listOf());
+    await older;
+
+    expect(elements.refreshBackupsButton.disabled).toBe(true);
+    expect(elements.refreshBackupsButton.textContent).toBe("Refreshing...");
+
+    settle[2](listOf());
+    await next;
 
     expect(elements.refreshBackupsButton.textContent).toBe("Refresh");
 
@@ -600,10 +442,7 @@ describe("createBackupsFeature - refresh button state", () => {
     elements.refreshBackupsButton.textContent = "Refresh";
     elements.refreshBackupsButton.disabled = false;
 
-    const { invokeAction } = await import("../ui_utils");
-    const { createBackupsFeature } = await import("./backups");
-
-    let resolve!: (v: BackupInfo[]) => void;
+    let resolve!: (v: BackupList) => void;
     vi.mocked(invokeAction).mockReturnValue(
       new Promise((res) => {
         resolve = res;
@@ -618,11 +457,296 @@ describe("createBackupsFeature - refresh button state", () => {
     // Path becomes invalid during the load
     feature.setRefreshAvailability(false);
 
-    resolve([]);
+    resolve(listOf());
     await load;
 
     // Button must remain disabled — availability was revoked mid-load
     expect(elements.refreshBackupsButton.disabled).toBe(true);
+
+    feature.destroy();
+  });
+});
+
+describe("createBackupsFeature - row actions", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(invokeAction).mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  const pathA = "C:\\backups\\save_1.sav";
+  const pathB = "C:\\backups\\save_2.sav";
+
+  /** A request that stays pending until the test settles it. */
+  type Pending = { command: string; settle: (value: unknown) => void };
+
+  /** Creates the feature over a backend whose requests the test settles one by one. */
+  async function setupFeature() {
+    const elements = setupDom();
+    const requests: Pending[] = [];
+    vi.mocked(invokeAction).mockImplementation(
+      (command: string) =>
+        new Promise((settle) => {
+          requests.push({ command, settle: settle as (value: unknown) => void });
+        }),
+    );
+
+    const feature = createBackupsFeature(elements);
+
+    /** Settles the oldest or newest open request of a command and flushes its continuations. */
+    async function settle(
+      command: string,
+      value: unknown,
+      which: "oldest" | "newest" = "oldest",
+    ): Promise<void> {
+      const commands = requests.map((request) => request.command);
+      const index = which === "oldest" ? commands.indexOf(command) : commands.lastIndexOf(command);
+      expect(index).toBeGreaterThan(-1);
+      requests.splice(index, 1)[0].settle(value);
+      await new Promise((resolve) => setTimeout(resolve));
+    }
+
+    /** Loads the given list into the table. */
+    async function show(backups: BackupInfo[]): Promise<void> {
+      void feature.loadBackups();
+      await settle("get_backups_command", listOf(...backups));
+    }
+
+    /** Returns the current button of one action on one backup. */
+    function button(path: string, action: string): HTMLButtonElement {
+      const found = Array.from(elements.backupsList.querySelectorAll("button")).find(
+        (b) => b.dataset.backupId === path && b.dataset.action === action,
+      );
+      if (!found) throw new Error(`No ${action} button for ${path}`);
+      return found;
+    }
+
+    /** Counts the requests that were sent for a command. */
+    function sent(command: string): number {
+      return vi.mocked(invokeAction).mock.calls.filter(([name]) => name === command).length;
+    }
+
+    return { elements, feature, settle, show, button, sent };
+  }
+
+  const backupA = makeBackup({ path: pathA, filename: "save_1.sav" });
+  const backupB = makeBackup({ path: pathB, filename: "save_2.sav", game_number: 1 });
+
+  // Requirement: a refresh during a lock request must not be undone by the lock; no other test overlaps the two.
+  it("shows the backend row when a refresh completes during a lock request", async () => {
+    const { elements, show, settle, button } = await setupFeature();
+    await show([backupA]);
+
+    button(pathA, "lock").click();
+    await show([{ ...backupA, modified: "2025-02-02T12:00:00Z" }]);
+    await settle("toggle_backup_lock_command", null);
+    await settle(
+      "get_backups_command",
+      listOf({ ...backupA, modified: "2025-02-02T12:00:00Z", locked: true }),
+    );
+
+    expect(elements.backupsList.textContent).toContain("2025-02-02T12:00:00Z");
+    expect(button(pathA, "lock").textContent).toBe("Unlock");
+  });
+
+  // Requirement: lock, note, and delete show the list that the backend returns; the only test of all three successes.
+  it.each([
+    ["lock", "toggle_backup_lock_command"],
+    ["note", "set_backup_note_command"],
+    ["delete", "delete_backup_command"],
+  ])("renders the reloaded list after a successful %s", async (action, command) => {
+    vi.spyOn(window, "prompt").mockReturnValue("note text");
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { elements, show, settle, button } = await setupFeature();
+    await show([backupA]);
+
+    button(pathA, action).click();
+    await settle(command, null);
+    await settle("get_backups_command", listOf({ ...backupB, note: "from backend" }));
+
+    expect(elements.backupsList.textContent).toContain("from backend");
+    expect(elements.backupsList.textContent).not.toContain("Game 1");
+  });
+
+  // Requirement: a repeated click sends one request and leaves other backups usable; no other test clicks twice.
+  it("sends one request for a double click on Lock and keeps other backups usable", async () => {
+    const { show, button, sent } = await setupFeature();
+    await show([backupA, backupB]);
+
+    button(pathA, "lock").click();
+    button(pathA, "lock").click();
+    button(pathA, "restore").click();
+
+    expect(sent("toggle_backup_lock_command")).toBe(1);
+    expect(sent("restore_backup_command")).toBe(0);
+    expect(button(pathA, "lock").disabled).toBe(false);
+
+    button(pathB, "lock").click();
+    expect(sent("toggle_backup_lock_command")).toBe(2);
+  });
+
+  // Requirement: a stale row sends nothing until a reload renders, even when a later reload supersedes the first.
+  it("keeps a backup ignored until a reload after its action renders", async () => {
+    const { show, settle, button, sent } = await setupFeature();
+    await show([backupA, backupB]);
+
+    button(pathA, "lock").click();
+    await settle("toggle_backup_lock_command", null);
+    button(pathB, "lock").click();
+    await settle("toggle_backup_lock_command", null);
+
+    await settle("get_backups_command", listOf(backupA, backupB)); // superseded, so not rendered
+    button(pathA, "lock").click();
+    expect(sent("toggle_backup_lock_command")).toBe(2);
+
+    await settle("get_backups_command", listOf({ ...backupA, locked: true }, backupB));
+    button(pathA, "lock").click();
+    expect(sent("toggle_backup_lock_command")).toBe(3);
+  });
+
+  // Requirement: any settled reload newer than the action frees the backup; the only test with a hung older reload.
+  it.each([
+    ["succeeds", listOf({ ...backupA, locked: true }, backupB)],
+    ["fails", undefined],
+  ])("frees a backup when a later reload %s and its own never settles", async (_name, result) => {
+    const { feature, show, settle, button, sent } = await setupFeature();
+    await show([backupA, backupB]);
+
+    button(pathA, "lock").click();
+    await settle("toggle_backup_lock_command", null);
+    button(pathB, "lock").click();
+    await settle("toggle_backup_lock_command", null);
+    await settle("get_backups_command", result, "newest");
+    if (!result) {
+      void feature.loadBackups();
+      await settle("get_backups_command", listOf(backupA, backupB), "newest");
+    }
+
+    button(pathA, "lock").click();
+    expect(sent("toggle_backup_lock_command")).toBe(3);
+  });
+
+  // Requirement: Batch Delete does not offer a deleted backup when the reload fails; other tests reload successfully.
+  it("drops a deleted backup from Batch Delete when the reload fails", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { elements, show, settle, button } = await setupFeature();
+    await show([backupA, backupB]);
+
+    button(pathB, "delete").click();
+    await settle("delete_backup_command", null);
+    await settle("get_backups_command", undefined);
+    elements.masterDeleteButton.click();
+
+    const dialog = vi.mocked(MasterDeleteController).mock.results[0].value;
+    expect(dialog.open).toHaveBeenCalledWith(listOf(backupA));
+  });
+
+  // Requirement: a canceled or failed action leaves the backup usable; the other click tests only cover success.
+  it("accepts a new click after a canceled prompt or confirm and after a failure", async () => {
+    const prompt = vi.spyOn(window, "prompt").mockReturnValue(null);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { show, settle, button, sent } = await setupFeature();
+    await show([backupA]);
+
+    for (const action of ["note", "delete", "restore"]) {
+      button(pathA, action).click();
+      await new Promise((resolve) => setTimeout(resolve));
+      button(pathA, action).click();
+      await new Promise((resolve) => setTimeout(resolve));
+    }
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(confirm).toHaveBeenCalledTimes(4);
+
+    button(pathA, "lock").click();
+    await settle("toggle_backup_lock_command", undefined);
+    button(pathA, "lock").click();
+    expect(sent("toggle_backup_lock_command")).toBe(2);
+  });
+
+  // Requirement: the list does not depend on the path field; other tests keep a path in it.
+  it("loads and updates the list while the path field is empty", async () => {
+    const { elements, show } = await setupFeature();
+    elements.manualInput.value = "";
+
+    await show([backupA]);
+    expect(elements.backupsList.textContent).toContain("Game 1");
+
+    await show([backupB]);
+    expect(elements.backupsList.textContent).toContain("Game 2");
+  });
+
+  // Requirement: focus follows the same action of the same backup without scrolling; no other test covers focus.
+  it("keeps focus on the lock button of the same backup after Lock", async () => {
+    const { show, settle, button } = await setupFeature();
+    await show([backupA, backupB]);
+
+    button(pathB, "lock").focus();
+    button(pathB, "lock").click();
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    await settle("toggle_backup_lock_command", null);
+    await settle("get_backups_command", listOf(backupA, { ...backupB, locked: true }));
+
+    expect(document.activeElement).toBe(button(pathB, "lock"));
+    expect(document.activeElement?.textContent).toBe("Unlock");
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  // Requirement: a render never takes focus from outside the table and tolerates a removed backup.
+  it("does not move focus from outside the table or fail when the focused backup is gone", async () => {
+    const { elements, show, button } = await setupFeature();
+    await show([backupA]);
+
+    elements.masterDeleteButton.focus();
+    await show([backupA]);
+    expect(document.activeElement).toBe(elements.masterDeleteButton);
+
+    button(pathA, "lock").focus();
+    await show([backupB]);
+    expect(document.activeElement).toBe(document.body);
+    expect(elements.backupsList.textContent).toContain("Game 2");
+  });
+});
+
+describe("createBackupsFeature - note edit", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(invokeAction).mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  /**
+   * Requirement: a note edit names the backup by its full path, so the backend can bind it to
+   * the configured folder. Not redundant: the failed-load note test does not check the request.
+   */
+  it("sends the backup path with a note edit", async () => {
+    const elements = setupDom();
+    const backup = makeBackup({ path: "/a/.backups/one" });
+    vi.spyOn(window, "prompt").mockReturnValue("a note");
+    vi.mocked(invokeAction).mockResolvedValue(listOf(backup));
+
+    const feature = createBackupsFeature(elements);
+    await feature.loadBackups();
+
+    const button = document.createElement("button");
+    button.dataset.backupId = backup.path;
+    button.dataset.action = "note";
+    elements.backupsList.appendChild(button);
+    button.click();
+
+    expect(vi.mocked(invokeAction)).toHaveBeenLastCalledWith(
+      "set_backup_note_command",
+      { backup_path: "/a/.backups/one", note: "a note" },
+      "set backup note",
+      expect.anything(),
+    );
 
     feature.destroy();
   });

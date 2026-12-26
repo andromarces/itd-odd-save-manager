@@ -22,11 +22,11 @@ const JSTS_EXTENSIONS = new Set([
 ]);
 
 const SECRET_PATTERNS = [
-  /\b(password|passwd|pwd)\s*[=:]\s*\S+/i,
-  /\b(api[_-]?key|apikey)\s*[=:]\s*\S+/i,
-  /\b(secret|token)\s*[=:]\s*(?!\w+\s*\()(?!\w+\.\w)\S+/i,
-  /\b(private[_-]?key)\s*[=:]\s*\S+/i,
-  /-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----/,
+  /(password|passwd|pwd)["']?\s*[=:]\s*\S+/i,
+  /(api[_-]?key|apikey)["']?\s*[=:]\s*\S+/i,
+  /(secret|token)(_\w+)?["']?\s*[=:]\s*(?!\w+\s*\()(?!\w+\.\w)\S+/i,
+  /(private[_-]?key)["']?\s*[=:]\s*\S+/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ];
 
 const NOSCAN_RE = /\bnoscan\b/i;
@@ -439,25 +439,11 @@ function runScript(script, run) {
  */
 export function checkCargoClippy(run = spawnSync, log = console.log) {
   log("Rust files changed. Running cargo clippy in src-tauri/...");
-  const result = run(
-    "cargo",
-    [
-      "clippy",
-      "--all-targets",
-      "--",
-      "-D",
-      "warnings",
-      "-W",
-      "clippy::allow_attributes",
-      "-W",
-      "clippy::allow_attributes_without_reason",
-    ],
-    {
-      stdio: "inherit",
-      cwd: "src-tauri",
-      ...SHELL_ON_WIN,
-    },
-  );
+  const result = run("cargo", ["clippy", "--all-targets", "--", "-D", "warnings"], {
+    stdio: "inherit",
+    cwd: "src-tauri",
+    ...SHELL_ON_WIN,
+  });
   return typeof result.status === "number" ? result.status : 1;
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { BackupInfo } from "../types";
-import { createBackupRow, createNoteRow } from "./render";
+import { createBackupRow, createNoteRow, getBackupDisplayName } from "./render";
 import { formatDate } from "../../ui_utils";
 
 /**
@@ -28,6 +28,25 @@ describe("formatDate", () => {
     expect(formatted).toMatch(/^\d{2}\/\w{3}\/\d{4} \d{2}:\d{2}:\d{2} (AM|PM)$/);
     expect(formatted).toContain("2026");
     expect(formatted).toContain("Jan");
+  });
+
+  /**
+   * Requirement: a timestamp with a fraction of a second shows the same text as one without.
+   * Not redundant: the other case has no fraction, which the backend can now send.
+   */
+  it("ignores the fraction of a second", () => {
+    expect(formatDate("2026-01-09T03:04:08.999999900+08:00")).toBe(
+      formatDate("2026-01-09T03:04:08+08:00"),
+    );
+  });
+});
+
+describe("getBackupDisplayName", () => {
+  /**
+   * Verifies the display label for backup rows.
+   */
+  it("uses a game label for backups", () => {
+    expect(getBackupDisplayName(createBackup({ game_number: 1 }))).toBe("Game 2");
   });
 });
 

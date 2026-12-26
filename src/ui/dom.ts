@@ -37,9 +37,9 @@ const APP_TEMPLATE = `
       </header>
 
       <nav class="tab-nav" role="tablist">
-        <button id="tab-dashboard" class="tab-button active" data-tab="dashboard" role="tab" aria-selected="true" aria-controls="panel-dashboard">Dashboard</button>
-        <button id="tab-settings" class="tab-button" data-tab="settings" role="tab" aria-selected="false" aria-controls="panel-settings">Settings</button>
-        <button id="tab-log" class="tab-button" data-tab="log" role="tab" aria-selected="false" aria-controls="panel-log">Log</button>
+        <button id="tab-dashboard" class="tab-button active" data-tab="dashboard" role="tab" tabindex="0" aria-selected="true" aria-controls="panel-dashboard">Dashboard</button>
+        <button id="tab-settings" class="tab-button" data-tab="settings" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-settings">Settings</button>
+        <button id="tab-log" class="tab-button" data-tab="log" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-log">Log</button>
       </nav>
     </div>
     <div id="panel-dashboard" class="tab-panel active" data-tab-panel="dashboard" role="tabpanel" aria-labelledby="tab-dashboard">
@@ -87,10 +87,10 @@ const APP_TEMPLATE = `
       <section class="panel">
         <h2>Active Configuration</h2>
         <div class="input-group">
-          <input type="text" id="manual-path" placeholder="C:\\Path\\To\\Save\\Folder" spellcheck="false" />
+          <input type="text" id="manual-path" aria-label="Save folder path" placeholder="C:\\Path\\To\\Save\\Folder" spellcheck="false" />
           <button id="save-config" type="button">Set Path</button>
         </div>
-        <p id="config-status" class="status-text"></p>
+        <p id="config-status" class="status-text" role="status"></p>
       </section>
 
       <section class="panel">
@@ -119,9 +119,9 @@ const APP_TEMPLATE = `
     </div>
   </main>
 
-  <dialog id="master-delete-dialog" class="modal">
+  <dialog id="master-delete-dialog" class="modal" aria-labelledby="master-delete-title">
     <form id="master-delete-form" method="dialog">
-      <h2>Delete Backups</h2>
+      <h2 id="master-delete-title">Delete Backups</h2>
       
       <fieldset>
         <legend>Select Games</legend>
@@ -205,27 +205,53 @@ export function renderAppShell(): AppElements {
 }
 
 /**
- * Attaches click listeners to tab buttons for panel switching.
+ * Attaches click and key listeners to tab buttons for panel switching. Only the
+ * active tab stays in the tab order. Left and Right wrap at the ends.
  */
 export function setupTabNavigation(elements: AppElements): void {
-  elements.tabButtons.forEach((button) => {
-    button.addEventListener("click", () => {
-      const targetTab = button.dataset.tab;
-      if (!targetTab) return;
+  const tabs = Array.from(elements.tabButtons);
 
-      // Update button states
-      elements.tabButtons.forEach((btn) => {
-        const isActive = btn.dataset.tab === targetTab;
-        btn.classList.toggle("active", isActive);
-        btn.setAttribute("aria-selected", String(isActive));
-      });
+  /**
+   * Selects a tab, shows its panel, and makes it the only tab stop.
+   */
+  function activate(tab: HTMLButtonElement): void {
+    const targetTab = tab.dataset.tab;
+    if (!targetTab) return;
 
-      // Update panel visibility
-      elements.tabPanels.forEach((panel) => {
-        const isActive = panel.dataset.tabPanel === targetTab;
-        panel.classList.toggle("active", isActive);
-        panel.hidden = !isActive;
-      });
+    // Update button states
+    tabs.forEach((btn) => {
+      const isActive = btn.dataset.tab === targetTab;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", String(isActive));
+      btn.tabIndex = isActive ? 0 : -1;
+    });
+
+    // Update panel visibility
+    elements.tabPanels.forEach((panel) => {
+      const isActive = panel.dataset.tabPanel === targetTab;
+      panel.classList.toggle("active", isActive);
+      panel.hidden = !isActive;
+    });
+  }
+
+  tabs.forEach((button, index) => {
+    button.addEventListener("click", () => activate(button));
+    button.addEventListener("keydown", (event) => {
+      if (event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+
+      const targets: Record<string, number> = {
+        ArrowLeft: index - 1,
+        ArrowRight: index + 1,
+        Home: 0,
+        End: tabs.length - 1,
+      };
+      const target = targets[event.key];
+      if (target === undefined) return;
+
+      event.preventDefault();
+      const next = tabs[(target + tabs.length) % tabs.length];
+      next.focus();
+      activate(next);
     });
   });
 }
