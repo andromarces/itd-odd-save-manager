@@ -14,32 +14,55 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-/// Name prefix of a staging folder. The full name is `.staging-{process id}-{counter}`, which
-/// never parses as a backup folder name.
+/// Name prefix of a staging folder, which holds a backup that is being created or deleted. The
+/// full name is `.staging-{process id}-{counter}`, which never parses as a backup folder name.
 const STAGING_PREFIX: &str = ".staging-";
 
-/// Returns the process id in a name that `create_staging_dir` writes, or None for any other name.
+/// Returns the process id in a name that `claim_staging_name` builds, or None for any other name.
 fn staging_dir_process(name: &str) -> Option<&str> {
     let is_number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     let (process, counter) = name.strip_prefix(STAGING_PREFIX)?.split_once('-')?;
     (is_number(process) && is_number(counter)).then_some(process)
 }
 
+/// Calls `claim` with staging paths directly inside `backup_root` until it succeeds, and returns
+/// that path. `claim` returns `AlreadyExists` for a name in use.
+fn claim_staging_name(
+    backup_root: &Path,
+    mut claim: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    for counter in 1_u32.. {
+        let path = backup_root.join(format!("{STAGING_PREFIX}{}-{counter}", std::process::id()));
+        match retry_transient(|| claim(&path)) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("No free staging folder name"))
+}
+
 /// Creates a new, empty staging folder directly inside `backup_root`, so that the rename to the
 /// final name stays on one volume. A leftover folder is never reused.
 fn create_staging_dir(backup_root: &Path) -> Result<PathBuf, String> {
-    for counter in 1_u32.. {
-        let path = backup_root.join(format!("{STAGING_PREFIX}{}-{counter}", std::process::id()));
-        match retry_transient(|| fs::create_dir(&path)) {
-            Ok(()) => return Ok(path),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Err("No free staging folder name".to_string())
+    claim_staging_name(backup_root, |path| fs::create_dir(path)).map_err(|e| e.to_string())
 }
 
-/// Removes the staging folders that a crash left in `backup_root`. A failure is logged only.
+/// Renames `folder` to a free staging name in its parent folder, and returns the new path. An
+/// existing entry is never replaced.
+pub(super) fn rename_to_staging_dir(folder: &Path) -> io::Result<PathBuf> {
+    let parent = folder
+        .parent()
+        .ok_or_else(|| io::Error::other("Backup folder has no parent folder"))?;
+    claim_staging_name(parent, |path| match fs::symlink_metadata(path) {
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => fs::rename(folder, path),
+        Err(e) => Err(e),
+    })
+}
+
+/// Removes the staging folders that a crash or a failed delete left in `backup_root`. A failure is
+/// logged only.
 /// A folder of the current process is kept, so a folder that this process writes is never removed.
 /// Its name carries another process id at a later app start.
 pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
@@ -313,13 +336,7 @@ pub(crate) fn perform_backup_for_game_internal(
         })
         .cloned()
         .collect();
-    if let Err(e) = enforce_backup_limit(game_number, limit, &older, index) {
-        log::error!(
-            "Failed to enforce backup limit for game {}: {}",
-            game_number,
-            e
-        );
-    }
+    enforce_backup_limit(game_number, limit, &older, index);
     update_index_after_backup(index, game_number, hash, &source, folder_name);
 
     Ok(Some(target_dir))

@@ -108,11 +108,34 @@ export async function safeInvoke<T>(
 }
 
 /**
+ * Keeps the keyboard focus across a time in which a button is disabled. Call it before the button
+ * is disabled, and call the returned function after the button has its final state. That function
+ * gives the focus back to an enabled button that had it, unless another element received the focus
+ * in between, even one that lost it again. It also removes the focus listener.
+ */
+export function holdFocus(btn: HTMLButtonElement): () => void {
+  const hadFocus = document.activeElement === btn;
+  let focusMoved = false;
+  const trackFocus = (event: FocusEvent): void => {
+    if (event.target !== btn) focusMoved = true;
+  };
+  if (hadFocus) document.addEventListener("focusin", trackFocus, true);
+  return () => {
+    document.removeEventListener("focusin", trackFocus, true);
+    // A browser moves the focus from a disabled button to the body.
+    const active = document.activeElement;
+    const free = !active || active === document.body || active === btn;
+    if (hadFocus && !focusMoved && !btn.disabled && free) {
+      btn.focus({ preventScroll: true });
+    }
+  };
+}
+
+/**
  * Helper to manage button state during async operations.
  * Captures the current text, disables the button, sets busy text, runs the action,
  * and finally restores the original state. Returns the result of the action.
- * A button that had the focus gets it back, unless another element received the focus during the
- * action, even one that lost it again.
+ * The focus follows the rule of `holdFocus`.
  */
 export async function withBusyButton<T>(
   btn: HTMLButtonElement,
@@ -121,26 +144,15 @@ export async function withBusyButton<T>(
 ): Promise<T> {
   const originalText = btn.textContent;
   const wasDisabled = btn.disabled;
-  const hadFocus = document.activeElement === btn;
-  let focusMoved = false;
-  const trackFocus = (event: FocusEvent): void => {
-    if (event.target !== btn) focusMoved = true;
-  };
-  if (hadFocus) document.addEventListener("focusin", trackFocus, true);
+  const restoreFocus = holdFocus(btn);
   btn.disabled = true;
   btn.textContent = busyText;
   try {
     return await action();
   } finally {
-    document.removeEventListener("focusin", trackFocus, true);
     btn.disabled = wasDisabled;
     btn.textContent = originalText;
-    // A browser moves the focus from a disabled button to the body.
-    const active = document.activeElement;
-    const free = !active || active === document.body || active === btn;
-    if (hadFocus && !focusMoved && !btn.disabled && free) {
-      btn.focus({ preventScroll: true });
-    }
+    restoreFocus();
   }
 }
 

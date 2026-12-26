@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vite+ Git hooks, replacing manual git hooks.
 - `oxfmt` formatting for non-Rust files.
 - `ci-success` gate job as a stable required CI check.
+- CI runs the Rust checks on macOS as well as Windows, and checks that the macOS icon file holds ICNS data.
 - Dependabot configuration with package groups and Cargo support.
 - Handling of stale game-running state when the auto-close setting is disabled.
 - Clamping of the maximum backups setting to 0 or greater, with the normalized value shown in the input.
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Arrow, Home, and End keys move between the tabs.
 - Release builds write a local log at level `info`, capped at about 1 MB. It holds times, file and folder paths (which can include the Windows user name), and game settings values. It records what the app does, such as backups made, restored, or deleted, game launch, start, and exit, and errors. It does not hold note text, and it is not transmitted.
 - Weekly and manual `cargo audit` workflow that fails on a vulnerable Rust dependency.
+- CI runs Clippy on the release configuration of the Rust crate, so an error in release-only code fails `ci-success`.
 
 ### Changed
 
@@ -37,9 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The backup index and the settings file are not written again when their content is unchanged.
 - The content security policy is tighter: it no longer allows asset URLs or inline styles.
 - Dependencies are updated through Dependabot.
+- The CI workflow pins its third-party actions to commit SHAs.
 
 ### Fixed
 
+- When "Adjust for daylight saving time automatically" is off in Windows, the names of new backup folders follow the Windows clock.
 - The backup list keeps refreshing after the save path or the backup limit changes.
 - A backup limit change or a failed path change while the save folder is missing no longer clears the save path.
 - Starting the app with a missing save folder reports a watcher error instead of success.
@@ -50,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - False-positive suppression detection for regex literals and prose comments in the pre-push script.
 - A left click on the tray icon opens only the window, not also the menu.
 - Auto-close backs up the current saves before the app exits, a save made just before the game closed included.
+- A second start of the running app no longer reads or writes the settings file. The log names a missing backup index once for a backup run, and names the scan before auto-close apart from the scan at watcher start.
 - A save or `.bak` file that cannot be checked fails the backup of its game with a log entry, and is not treated as missing.
 - `rand` is updated to 0.9.3 and 0.8.6 in `Cargo.lock`.
 - Deleting a backup also removes its note row from the backup list.
@@ -73,9 +78,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The batch delete dialog always opens with "Delete all except latest" and "Exclude locked backups" selected.
 - A batch delete that cannot delete every backup shows an error with the number deleted and the number failed, and reloads the list.
 - Launch Game, Set Path, and Auto Detect Save Path keep the keyboard focus after their action, unless the focus moved to another control during the action. Launch Game shows "Launching..." and is disabled while the launch request runs.
+- Refresh Backups keeps the keyboard focus after a refresh, one started by a backup update included, unless the focus moved to another control during the refresh.
 - The Log tab opens at the newest entry.
 - A failure to watch for backup updates is written to the activity log.
 - An error in the configuration status keeps the normal status layout and changes only its color.
+- A backup folder that cannot be deleted, for example because one of its files is open, stays whole. A deleted backup whose files cannot all be removed leaves the list, and a later app start tries to remove the rest.
+- The backup limit continues with the other old backups when one of them cannot be deleted.
 
 ### Removed
 
