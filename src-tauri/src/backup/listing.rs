@@ -2,7 +2,7 @@ use super::common::{BACKUP_DIR_NAME, HASH_FILE_NAME, LOCKED_FILE_NAME};
 use super::data::BackupInfo;
 use super::index::BackupStore;
 use crate::filename_utils;
-use jiff::Timestamp;
+use jiff::{Timestamp, tz::TimeZone};
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fs;
@@ -152,6 +152,7 @@ pub(crate) fn backup_info_from_folder(
         base_name,
         info.timestamp,
         metadata.modified().ok(),
+        &TimeZone::system(),
     );
 
     let locked = path.join(LOCKED_FILE_NAME).exists();

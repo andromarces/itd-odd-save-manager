@@ -1,4 +1,5 @@
-use jiff::ZonedDateTime;
+use crate::filename_utils::folder_name_zone;
+use jiff::{Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -70,6 +71,8 @@ pub(crate) fn read_source_metadata(main_path: &Path) -> Result<SourceMetadata, S
     Ok(SourceMetadata {
         size: metadata.len(),
         modified_nanos,
-        modified_dt: ZonedDateTime::try_from(modified_time).map_err(|e| e.to_string())?,
+        modified_dt: Timestamp::try_from(modified_time)
+            .map_err(|e| e.to_string())?
+            .to_zoned_datetime(folder_name_zone()),
     })
 }
