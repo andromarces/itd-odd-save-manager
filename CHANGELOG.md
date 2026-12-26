@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backup file hashing is improved.
 - Linux support is removed. The application targets Windows only.
 - The backup index and the settings file are not written again when their content is unchanged.
+- The content security policy is tighter: it no longer allows asset URLs or inline styles.
 - Dependencies are updated through Dependabot.
 
 ### Fixed
@@ -73,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - Unused `save_config` function and the Vite icon reference.
+- Unused webview permissions for opening URLs and sending notifications.
 
 ## [1.0.0] - 2026-01-31
 

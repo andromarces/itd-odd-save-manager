@@ -68,7 +68,6 @@ fn ignore_tz_variable() {
 }
 
 /// Runs the Tauri application entry point.
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Check for wrapper mode (Steam Launch Options: "Manager.exe" %command%). First, so that the
     // wrapped game inherits the environment unchanged.
@@ -86,7 +85,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app, true);
+            show_main_window(app);
         }))
         .manage(ConfigState(std::sync::Mutex::new(initial_config.clone())))
         .manage(watcher)
