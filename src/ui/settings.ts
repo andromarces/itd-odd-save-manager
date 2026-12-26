@@ -22,22 +22,14 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
   let skippedLimit: string | null = null; // Backend limit that a restore left out for a draft.
 
   /**
-   * Shows the settings that the running backend uses, as `get_config` returns
-   * them, without a second alert or log entry. A save that fails can still change
-   * a part of them. A failed read leaves the controls unknown. A limit that is
-   * being typed stays.
+   * Shows `config` in the controls, or the unknown state for `null`. A limit that
+   * is being typed stays.
    */
-  async function showStoredSettings(): Promise<void> {
-    let config: AppConfig | null = null;
-    try {
-      config = await invoke<AppConfig>("get_config");
-    } catch (error) {
-      console.error("Failed to read the stored settings:", error);
-    }
-    // A save that was queued during the read holds newer control values.
+  function showControls(config: AppConfig | null): void {
+    // A task that was queued during the read holds newer control values.
     if (pendingSaves > 1) return;
     const limit = showSettings(elements, config);
-    // Without focus, a draft either fired `change`, which queued a save, or ended unchanged.
+    // Without focus, a draft either fired `change`, which queued a task, or ended unchanged.
     if (limitTyped && document.activeElement === elements.maxBackupsInput) {
       skippedLimit = limit;
     } else {
@@ -46,23 +38,64 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
   }
 
   /**
+   * Shows the settings that the running backend uses, as `get_config` returns
+   * them, without a second alert or log entry. A save that fails can still change
+   * a part of them.
+   */
+  async function showStoredSettings(): Promise<void> {
+    let config: AppConfig | null = null;
+    try {
+      config = await invoke<AppConfig>("get_config");
+    } catch (error) {
+      console.error("Failed to read the stored settings:", error);
+    }
+    showControls(config);
+  }
+
+  /**
+   * Reads the settings again for an edit of unknown controls. Nothing is saved:
+   * the controls hold no saved value to combine with the edit.
+   */
+  async function readUnknownSettings(): Promise<void> {
+    const config = await safeInvoke<AppConfig>("get_config", undefined, {
+      actionName: "save game settings",
+      alertOnError: true,
+    });
+    showControls(config ?? null);
+  }
+
+  /**
+   * Runs `task` after the earlier saves and reads.
+   */
+  function enqueue(task: () => Promise<void>): void {
+    pendingSaves++;
+    saveQueue = saveQueue.then(async () => {
+      await task();
+      pendingSaves--;
+    });
+  }
+
+  /**
    * Saves the game settings. Saves run one at a time in the order of the edits,
-   * and only the last pending save restores the controls after a failure.
+   * and only the last pending save restores the controls after a failure. Unknown
+   * controls are never saved.
    */
   function saveGameSettings(): void {
+    limitTyped = false;
+    skippedLimit = null;
+    if (elements.maxBackupsInput.hasAttribute("data-unknown")) {
+      enqueue(readUnknownSettings);
+      return;
+    }
+
     const autoLaunch = elements.autoLaunchCheck.checked;
     const autoClose = elements.autoCloseCheck.checked;
 
     const rawMax = Math.trunc(elements.maxBackupsInput.valueAsNumber);
     const maxBackups = isNaN(rawMax) ? 100 : Math.max(0, rawMax);
-    // An empty unknown limit stays empty, so that the fallback does not look saved.
-    const input = elements.maxBackupsInput;
-    if (input.value !== "" || !input.hasAttribute("data-unknown")) input.value = String(maxBackups);
-    limitTyped = false;
-    skippedLimit = null;
+    elements.maxBackupsInput.value = String(maxBackups);
 
-    pendingSaves++;
-    saveQueue = saveQueue.then(async () => {
+    enqueue(async () => {
       const success = await safeInvoke(
         "set_game_settings",
         {
@@ -77,7 +110,6 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
         },
       );
       if (success === undefined && pendingSaves === 1) await showStoredSettings();
-      pendingSaves--;
     });
   }
 

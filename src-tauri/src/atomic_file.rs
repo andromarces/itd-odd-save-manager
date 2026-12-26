@@ -130,16 +130,26 @@ fn write_atomic_with_stamp<T: DeserializeOwned>(
     result
 }
 
-/// Injects read failures into `load_json`, for one path on the current thread.
+/// Injects read failures for one path on the current thread, into `load_json` and the listing of
+/// `.backups`.
 #[cfg(test)]
 pub(crate) mod failing_reads {
     use std::cell::RefCell;
     use std::io;
     use std::path::{Path, PathBuf};
 
+    struct Failure {
+        path: PathBuf,
+        /// Reads that still pass.
+        pass: usize,
+        /// Reads that then fail.
+        fail: usize,
+        /// Whether each read after those finds no file.
+        then_missing: bool,
+    }
+
     thread_local! {
-        /// The path, the reads that still pass, and the reads that then fail.
-        static SEAM: RefCell<Option<(PathBuf, usize, usize)>> = const { RefCell::new(None) };
+        static SEAM: RefCell<Option<Failure>> = const { RefCell::new(None) };
     }
 
     /// Removes the failure on drop, so a panic cannot leak it to a later test.
@@ -154,19 +164,37 @@ pub(crate) mod failing_reads {
 
     /// After `pass` reads of `path`, the next `fail` reads of it fail with an injected error.
     pub(crate) fn inject(path: &Path, pass: usize, fail: usize) -> Guard {
-        SEAM.with(|seam| *seam.borrow_mut() = Some((path.to_path_buf(), pass, fail)));
+        set(path, pass, fail, false)
+    }
+
+    /// The next read of `path` fails with an injected error, and each later read finds no file.
+    pub(crate) fn inject_then_missing(path: &Path) -> Guard {
+        set(path, 0, 1, true)
+    }
+
+    fn set(path: &Path, pass: usize, fail: usize, then_missing: bool) -> Guard {
+        let failure = Failure {
+            path: path.to_path_buf(),
+            pass,
+            fail,
+            then_missing,
+        };
+        SEAM.with(|seam| *seam.borrow_mut() = Some(failure));
         Guard
     }
 
-    pub(super) fn check(path: &Path) -> io::Result<()> {
+    pub(crate) fn check(path: &Path) -> io::Result<()> {
         SEAM.with(|seam| match seam.borrow_mut().as_mut() {
-            Some((target, pass, _)) if target == path && *pass > 0 => {
-                *pass -= 1;
+            Some(failure) if failure.path == path => {
+                if failure.pass > 0 {
+                    failure.pass -= 1;
+                } else if failure.fail > 0 {
+                    failure.fail -= 1;
+                    return Err(io::Error::other("injected read failure"));
+                } else if failure.then_missing {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
                 Ok(())
-            }
-            Some((target, _, fail)) if target == path && *fail > 0 => {
-                *fail -= 1;
-                Err(io::Error::other("injected read failure"))
             }
             _ => Ok(()),
         })
@@ -179,23 +207,42 @@ fn read_json_file(path: &Path) -> io::Result<Vec<u8>> {
     fs::read(path)
 }
 
-/// Loads and parses a JSON file. Returns `Ok(None)` if the file is missing or damaged, and `Err`
-/// if it cannot be read, which is each read error other than not found.
+/// The result of `load_json` for a file that could be read or is not there.
+pub(crate) enum Loaded<T> {
+    Value(T),
+    Missing,
+    /// The file does not parse as `T`.
+    Damaged,
+}
+
+impl<T: Default> Loaded<T> {
+    /// Gives the default value for a missing or damaged file.
+    pub(crate) fn unwrap_or_default(self) -> T {
+        match self {
+            Self::Value(value) => value,
+            Self::Missing | Self::Damaged => T::default(),
+        }
+    }
+}
+
+/// Loads and parses a JSON file. Returns `Err` if it cannot be read, which is each read error other
+/// than not found.
 ///
-/// A damaged file (parse error or invalid UTF-8) is logged at error level and left in place. The
-/// next `write_atomic` preserves it before replacing it. A file that cannot be read is not logged
-/// here: the caller logs it, and must not save a value in its place.
-pub(crate) fn load_json<T: DeserializeOwned>(path: &Path, label: &str) -> io::Result<Option<T>> {
+/// A file is damaged when it does not parse as `T`, for example a truncated file or a file that is
+/// not valid UTF-8 where the data is read. It is logged at error level and left in place. The next
+/// `write_atomic` preserves it before replacing it. A file that cannot be read is not logged here:
+/// the caller logs it, and must not save a value in its place.
+pub(crate) fn load_json<T: DeserializeOwned>(path: &Path, label: &str) -> io::Result<Loaded<T>> {
     let bytes = match read_json_file(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             startup_log!(Info, "{} file not found at {:?}", label, path);
-            return Ok(None);
+            return Ok(Loaded::Missing);
         }
         Err(e) => return Err(e),
     };
     match serde_json::from_slice(&bytes) {
-        Ok(value) => Ok(Some(value)),
+        Ok(value) => Ok(Loaded::Value(value)),
         Err(e) => {
             // A data error quotes the unexpected value, which can be note text.
             let detail = if e.is_data() {
@@ -210,7 +257,7 @@ pub(crate) fn load_json<T: DeserializeOwned>(path: &Path, label: &str) -> io::Re
                 path,
                 detail
             );
-            Ok(None)
+            Ok(Loaded::Damaged)
         }
     }
 }
@@ -240,7 +287,12 @@ mod tests {
         let path = dir.path().join("data.json");
         write_atomic::<Value>(&path, br#"{"a":1}"#).unwrap();
         write_atomic::<Value>(&path, br#"{"a":2}"#).unwrap();
-        assert_eq!(load_json::<Value>(&path, "test").unwrap().unwrap()["a"], 2);
+        assert_eq!(
+            load_json::<Value>(&path, "test")
+                .unwrap()
+                .unwrap_or_default()["a"],
+            2
+        );
         assert_eq!(dir_entries(dir.path()), vec![path]);
     }
 
@@ -249,7 +301,7 @@ mod tests {
     fn test_load_json_missing() {
         let dir = tempdir().unwrap();
         let loaded = load_json::<Value>(&dir.path().join("data.json"), "test");
-        assert!(matches!(loaded, Ok(None)));
+        assert!(matches!(loaded, Ok(Loaded::Missing)));
         assert!(dir_entries(dir.path()).is_empty());
     }
 
@@ -309,7 +361,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("data.json");
         fs::write(&path, b"{trunc").unwrap();
-        assert!(matches!(load_json::<Value>(&path, "test"), Ok(None)));
+        assert!(matches!(
+            load_json::<Value>(&path, "test"),
+            Ok(Loaded::Damaged)
+        ));
         assert_eq!(fs::read(&path).unwrap(), b"{trunc");
         assert_eq!(dir_entries(dir.path()), vec![path]);
     }
@@ -320,7 +375,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("data.json");
         fs::write(&path, b"{trunc").unwrap();
-        assert!(matches!(load_json::<Value>(&path, "test"), Ok(None)));
+        assert!(matches!(
+            load_json::<Value>(&path, "test"),
+            Ok(Loaded::Damaged)
+        ));
 
         write_atomic::<Value>(&path, b"{}").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"{}");
@@ -335,7 +393,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("data.json");
         fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
-        assert!(matches!(load_json::<Value>(&path, "test"), Ok(None)));
+        assert!(matches!(
+            load_json::<Value>(&path, "test"),
+            Ok(Loaded::Damaged)
+        ));
 
         write_atomic::<Value>(&path, b"{}").unwrap();
         let preserved = others(dir.path(), &path);
@@ -382,7 +443,7 @@ mod tests {
             load_json::<HashMap<String, HashMap<String, String>>>(&path, "test")
         });
 
-        assert!(matches!(loaded, Ok(None)));
+        assert!(matches!(loaded, Ok(Loaded::Damaged)));
         assert!(
             matches!(&entries[..], [(log::Level::Error, m)] if !m.contains("private note")),
             "unexpected entries: {entries:#?}"

@@ -1,11 +1,12 @@
 // ITD ODD Save Manager by andromarces
 
 use crate::MonitorInvalidator;
-use crate::atomic_file::{load_json, write_atomic};
+use crate::atomic_file::{Loaded, load_json, write_atomic};
 use crate::commands::run_blocking;
 use crate::startup_log::startup_log;
 use crate::watcher::FileWatcher;
 use serde::{Deserialize, Serialize};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard};
@@ -95,19 +96,26 @@ fn config_path_for_exe(exe_path: &Path) -> PathBuf {
 
 /// Loads configuration from a specific file path. A missing or damaged file gives the defaults.
 ///
-/// A file that cannot be read is read again for a short time. If it still cannot be read, the
-/// defaults have `file_unreadable` set.
+/// A file that cannot be read is read again for a short time. A read in that time that finds no
+/// file does not count, because a sync client can be replacing it. If the file still cannot be
+/// read, the defaults have `file_unreadable` set.
 pub fn load_config_from_path(path: &Path) -> AppConfig {
     startup_log!(Info, "Loading configuration from: {:?}", path);
     let mut attempt = 1;
     loop {
-        match load_json(path, "Configuration") {
-            Ok(Some(config)) => {
+        let error = match load_json(path, "Configuration") {
+            Ok(Loaded::Value(config)) => {
                 startup_log!(Info, "Configuration loaded successfully");
                 return config;
             }
-            Ok(None) => return AppConfig::default(),
-            Err(e) if attempt < CONFIG_READ_ATTEMPTS => {
+            Ok(Loaded::Damaged) => return AppConfig::default(),
+            // Missing counts only at the first read. A later one follows a file that was there.
+            Ok(Loaded::Missing) if attempt == 1 => return AppConfig::default(),
+            Ok(Loaded::Missing) => io::ErrorKind::NotFound.into(),
+            Err(e) => e,
+        };
+        match error {
+            e if attempt < CONFIG_READ_ATTEMPTS => {
                 if attempt == 1 {
                     startup_log!(
                         Warn,
@@ -118,7 +126,7 @@ pub fn load_config_from_path(path: &Path) -> AppConfig {
                 attempt += 1;
                 thread::sleep(CONFIG_READ_RETRY_DELAY);
             }
-            Err(e) => {
+            e => {
                 startup_log!(
                     Error,
                     "Failed to read Configuration file {:?}: {}. Default settings are in use and \
@@ -313,35 +321,55 @@ pub async fn set_save_path(app: AppHandle, path: String) -> Result<String, Strin
     log::info!("Attempting to set save path to: {}", path);
 
     run_blocking(move || {
-        // Validate using the refined rule (path exists OR non-existent file with existing parent)
-        if !is_valid_path(&path) {
-            log::warn!("Validation failed: Path (or its parent) does not exist or is an invalid directory entry");
-            return Err(
-                "The provided path must exist, or be a new file path within an existing directory."
-                    .to_string(),
-            );
-        }
-
-        let path_buf = PathBuf::from(&path);
-
-        // Normalize to directory using shared helper
-        let final_path = crate::filename_utils::normalize_to_directory(&path_buf)
-            .map_err(|e| format!("Invalid path: {}", e))?;
-
-        let final_path_str = final_path.to_string_lossy().to_string();
-        log::info!("Normalized save path to: {}", final_path_str);
-
-        replace_watcher_path(
+        apply_save_path(
             &app.state::<ConfigState>(),
             &app.state::<FileWatcher>(),
-            final_path,
-            final_path_str.clone(),
             &get_config_path(),
-        )?;
-
-        Ok(final_path_str)
+            &path,
+        )
     })
     .await
+}
+
+/// Validates `path`, then watches and persists its folder. Returns the normalized folder.
+fn apply_save_path(
+    config_state: &ConfigState,
+    watcher: &FileWatcher,
+    config_path: &Path,
+    path: &str,
+) -> Result<String, String> {
+    // First, so that a settings file that was not read is the one cause, also for a mistyped path.
+    read_config(config_state)?;
+
+    // Validate using the refined rule (path exists OR non-existent file with existing parent)
+    if !is_valid_path(path) {
+        log::warn!(
+            "Validation failed: Path (or its parent) does not exist or is an invalid directory entry"
+        );
+        return Err(
+            "The provided path must exist, or be a new file path within an existing directory."
+                .to_string(),
+        );
+    }
+
+    let path_buf = PathBuf::from(path);
+
+    // Normalize to directory using shared helper
+    let final_path = crate::filename_utils::normalize_to_directory(&path_buf)
+        .map_err(|e| format!("Invalid path: {}", e))?;
+
+    let final_path_str = final_path.to_string_lossy().to_string();
+    log::info!("Normalized save path to: {}", final_path_str);
+
+    replace_watcher_path(
+        config_state,
+        watcher,
+        final_path,
+        final_path_str.clone(),
+        config_path,
+    )?;
+
+    Ok(final_path_str)
 }
 
 /// Signals the monitor invalidator when `auto_close` transitions from enabled to disabled.
@@ -985,8 +1013,8 @@ mod tests {
         assert!(!inv.0.load(Ordering::Relaxed));
     }
 
-    /// Requirement: a settings file that cannot be read at startup keeps its bytes, no watcher
-    /// starts, no limit is published, and each settings save returns an error.
+    /// Requirement: a settings file that cannot be read at startup, also when a later read finds no
+    /// file, keeps its bytes, no watcher starts, no limit is published, and each save is refused.
     /// Not redundant: the other tests load a file that can be read.
     #[test]
     fn test_unreadable_settings_at_startup_are_never_replaced() {
@@ -999,7 +1027,8 @@ mod tests {
         fs::write(chosen.join("gamesave_0.sav"), "data").unwrap();
 
         let config = {
-            let _fail = failing_reads::inject(&config_path, 0, usize::MAX);
+            // A sync client can hold the file and then replace it.
+            let _fail = failing_reads::inject_then_missing(&config_path);
             load_config_from_path(&config_path)
         };
         assert!(config.save_path.is_none());
@@ -1070,6 +1099,12 @@ mod tests {
         }
         // The page retries the watcher start on this text.
         assert!(!error.contains("window not yet visible"));
+        // A mistyped path gives the same cause, not a path error.
+        let config_path = Path::new("unused");
+        assert_eq!(
+            apply_save_path(&cs, &FileWatcher::new(100), config_path, "::invalid::??"),
+            Err(error.clone())
+        );
         assert_eq!(
             start_configured_watcher(&cs, &FileWatcher::new(100)),
             Err(error)

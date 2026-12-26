@@ -1399,3 +1399,61 @@ fn test_operations_with_unreadable_index_change_no_file() {
         assert_eq!(file_snapshot(save_dir), before, "{name}");
     }
 }
+
+/// Requirement: a failed check of `.backups` is an error, not an empty list or an empty batch
+/// delete.
+/// Not redundant: the other unreadable tests fail the index, not the folder.
+#[test]
+fn test_unreadable_backup_folder_is_not_empty() {
+    let dir = tempdir().unwrap();
+    // A NUL byte makes the check fail on every platform.
+    let save_dir = dir.path().join("bad\0name");
+
+    assert!(get_backups(&save_dir, false, None).is_err());
+    assert!(get_backups_for_games(&save_dir, false, &HashSet::from([0])).is_err());
+    assert!(delete_backups_batch(&save_dir, &[0], false, true).is_err());
+}
+
+/// Requirement: restore and delete save only an index that they read after the file work. When that
+/// read fails, the error says that the work was done and the index was not updated.
+/// Not redundant: the other unreadable tests fail the read before the file work.
+#[test]
+fn test_unreadable_index_after_file_work_is_not_saved() {
+    type Operation = fn(&Path, &Path) -> Result<(), String>;
+    type Done = fn(&Path, &Path) -> bool;
+    let operations: [(&str, Operation, Done); 2] = [
+        (
+            "restored",
+            |save_dir, folder| restore_backup(folder, save_dir),
+            |save_dir, _| fs::read_to_string(save_dir.join("gamesave_1.sav")).unwrap() == "v0\n",
+        ),
+        (
+            "deleted",
+            |save_dir, folder| delete_backup(save_dir, folder),
+            |_, folder| !folder.exists(),
+        ),
+    ];
+
+    for (done_word, operation, is_done) in operations {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let folders = noted_backups(save_dir, 0..2);
+        let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+        let before = fs::read(&index_path).unwrap();
+
+        let result = {
+            let _fail = failing_reads::inject(&index_path, 1, 1);
+            operation(save_dir, &folders[0])
+        };
+
+        let error = result.expect_err(done_word);
+        assert!(
+            error.contains(&format!(
+                "was {done_word}, but the backup index was not updated"
+            )) && !error.contains("again"),
+            "{error}"
+        );
+        assert!(is_done(save_dir, &folders[0]), "{done_word}");
+        assert_eq!(fs::read(&index_path).unwrap(), before, "{done_word}");
+    }
+}

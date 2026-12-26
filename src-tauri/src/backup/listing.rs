@@ -1,6 +1,6 @@
 use super::common::{BACKUP_DIR_NAME, HASH_FILE_NAME, LOCKED_FILE_NAME};
 use super::data::BackupInfo;
-use super::index::BackupStore;
+use super::index::{BackupStore, backup_root_exists};
 use crate::filename_utils;
 use jiff::Timestamp;
 use std::cmp::Reverse;
@@ -13,6 +13,23 @@ thread_local! {
     /// Games whose backup folders fail the metadata read, simulating a per-folder I/O error.
     pub(crate) static FAILING_GAMES: std::cell::RefCell<HashSet<u32>> =
         std::cell::RefCell::new(HashSet::new());
+}
+
+/// Why a listing failed.
+#[derive(Debug)]
+pub enum ListingError {
+    /// `.backups` itself could not be checked or read.
+    Root(String),
+    /// One backup folder in it could not be read.
+    Folder(String),
+}
+
+impl From<ListingError> for String {
+    fn from(error: ListingError) -> Self {
+        match error {
+            ListingError::Root(message) | ListingError::Folder(message) => message,
+        }
+    }
 }
 
 /// Lists all backups available in the .backups directory.
@@ -35,7 +52,7 @@ pub fn get_backups_for_games(
     save_dir: &Path,
     include_hash: bool,
     games: &HashSet<u32>,
-) -> Result<Vec<BackupInfo>, String> {
+) -> Result<Vec<BackupInfo>, ListingError> {
     list_folders(
         &save_dir.join(BACKUP_DIR_NAME),
         save_dir,
@@ -70,20 +87,25 @@ fn list_folders(
     save_dir: &Path,
     include_hash: bool,
     game_filter: Option<&HashSet<u32>>,
-) -> Result<Vec<BackupInfo>, String> {
+) -> Result<Vec<BackupInfo>, ListingError> {
     let mut backups = Vec::new();
-    if !backup_root.exists() {
+    if !backup_root_exists(backup_root).map_err(ListingError::Root)? {
         return Ok(backups);
     }
 
-    for entry in fs::read_dir(backup_root).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
+    let root_error = |e: std::io::Error| ListingError::Root(e.to_string());
+    #[cfg(test)]
+    crate::atomic_file::failing_reads::check(backup_root).map_err(root_error)?;
+
+    for entry in fs::read_dir(backup_root).map_err(root_error)? {
+        let entry = entry.map_err(root_error)?;
         let path = entry.path();
 
         if path.is_dir() {
             let folder_name = entry.file_name().to_string_lossy().to_string();
             if let Some(info) =
-                backup_info_from_folder(&path, &folder_name, save_dir, include_hash, game_filter)?
+                backup_info_from_folder(&path, &folder_name, save_dir, include_hash, game_filter)
+                    .map_err(ListingError::Folder)?
             {
                 backups.push(info);
             }

@@ -208,6 +208,39 @@ describe("setupSettingsFeature saving", () => {
     ]).toEqual([true, true, ""]);
   });
 
+  // Requirement: an edit of unknown controls saves nothing and shows the stored settings. Not
+  // redundant: the other unknown-state test can never read them.
+  it("saves nothing from unknown controls and shows the stored settings", async () => {
+    const elements = createElements();
+    let reads = 0;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "set_game_settings") return Promise.reject("write failed");
+      if (++reads === 1) return Promise.reject("read failed");
+      return Promise.resolve({
+        save_path: null,
+        auto_launch_game: true,
+        auto_close: false,
+        max_backups_per_game: 500,
+      });
+    });
+    setupSettingsFeature(elements);
+    const flush = () => new Promise((resolve) => setTimeout(resolve));
+    elements.autoCloseCheck.click();
+    await flush();
+    vi.mocked(invoke).mockClear();
+
+    elements.autoCloseCheck.click();
+    await flush();
+
+    expect(vi.mocked(invoke).mock.calls.map((call) => call[0])).toEqual(["get_config"]);
+    expect([
+      elements.autoLaunchCheck.indeterminate,
+      elements.autoLaunchCheck.checked,
+      elements.autoCloseCheck.checked,
+      elements.maxBackupsInput.value,
+    ]).toEqual([false, true, false, "500"]);
+  });
+
   // Requirement: a failed save puts the saved values back in all three controls.
   it.each(["autoLaunchCheck", "autoCloseCheck", "maxBackupsInput"] as const)(
     "restores the controls after a failed %s save",

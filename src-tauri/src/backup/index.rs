@@ -1,6 +1,6 @@
 use super::common::{BACKUP_DIR_NAME, INDEX_FILE_NAME};
 use super::data::SourceMetadata;
-use crate::atomic_file::{load_json, write_atomic};
+use crate::atomic_file::{Loaded, load_json, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -69,6 +69,13 @@ pub(crate) fn ensure_backup_root(save_dir: &Path) -> Result<PathBuf, String> {
     Ok(backup_root)
 }
 
+/// Returns whether `backup_root` exists. A failed check is an error, not a missing folder.
+pub(crate) fn backup_root_exists(backup_root: &Path) -> Result<bool, String> {
+    backup_root
+        .try_exists()
+        .map_err(|e| format!("The backup folder could not be read: {e}"))
+}
+
 /// Wrapper for backup index operations.
 pub(crate) struct BackupStore {
     pub(crate) root: PathBuf,
@@ -85,10 +92,11 @@ impl BackupStore {
     }
 
     /// Loads the backup store if the backup directory exists.
-    /// Does NOT create the directory if it's missing. An index that cannot be read is an error.
+    /// Does NOT create the directory if it's missing. A directory that cannot be checked, or an
+    /// index that cannot be read, is an error.
     pub(crate) fn load_if_exists(save_dir: &Path) -> Result<Option<Self>, String> {
         let root = save_dir.join(BACKUP_DIR_NAME);
-        if !root.exists() {
+        if !backup_root_exists(&root)? {
             return Ok(None);
         }
         let index = load_index(&root)?;
@@ -109,10 +117,10 @@ impl BackupStore {
 pub(crate) fn load_index(backup_root: &Path) -> Result<BackupIndex, String> {
     let path = backup_root.join(INDEX_FILE_NAME);
     load_json(&path, "Backup index")
-        .map(Option::unwrap_or_default)
+        .map(Loaded::unwrap_or_default)
         .map_err(|e| {
             log::error!("Failed to read Backup index file {:?}: {}", path, e);
-            format!("The backup index could not be read. Try again. ({e})")
+            format!("The backup index could not be read: {e}")
         })
 }
 
