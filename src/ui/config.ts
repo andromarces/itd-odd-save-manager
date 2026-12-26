@@ -48,6 +48,14 @@ export function createConfigFeature(
   }
 
   /**
+   * Shows the next step for a filled path. With unknown settings, the settings error stays,
+   * because the backend refuses Set Path.
+   */
+  function setPathHint(message: string): void {
+    if (!elements.maxBackupsInput.hasAttribute("data-unknown")) setStatus(message, "info");
+  }
+
+  /**
    * Updates the refresh availability based on the current input and valid path.
    */
   function updateRefreshAvailability(): void {
@@ -180,7 +188,7 @@ export function createConfigFeature(
           logActivity(`Detected ${paths.length} potential paths.`);
           if (!elements.manualInput.value) {
             elements.manualInput.value = paths[0];
-            setStatus('Path detected. Click "Set Path" to save.', "info");
+            setPathHint('Path detected. Click "Set Path" to save.');
             updateRefreshAvailability();
           }
         } else {
@@ -197,7 +205,7 @@ export function createConfigFeature(
     const path = (event.target as HTMLElement).closest("button")?.textContent;
     if (path) {
       elements.manualInput.value = path;
-      setStatus('Path selected from list. Click "Set Path" to save.', "info");
+      setPathHint('Path selected from list. Click "Set Path" to save.');
       updateRefreshAvailability();
     }
   }
