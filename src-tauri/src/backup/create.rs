@@ -9,13 +9,102 @@ use super::index::{BackupIndex, IndexEntry};
 use super::listing::get_backups;
 use crate::filename_utils;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-/// Creates the target backup directory and returns its path.
-fn create_target_dir(backup_root: &Path, folder_name: &str) -> Result<PathBuf, String> {
-    let target_dir = backup_root.join(folder_name);
-    fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
-    Ok(target_dir)
+/// Name prefix of a staging folder. The full name is `.staging-{process id}-{counter}`, which
+/// never parses as a backup folder name.
+const STAGING_PREFIX: &str = ".staging-";
+
+/// Returns true for a name that `create_staging_dir` writes.
+fn is_staging_dir_name(name: &str) -> bool {
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix(STAGING_PREFIX)
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(process, counter)| is_number(process) && is_number(counter))
+}
+
+/// Creates a new, empty staging folder directly inside `backup_root`, so that the rename to the
+/// final name stays on one volume. A leftover folder is never reused.
+fn create_staging_dir(backup_root: &Path) -> Result<PathBuf, String> {
+    for counter in 1_u32.. {
+        let path = backup_root.join(format!("{STAGING_PREFIX}{}-{counter}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("No free staging folder name".to_string())
+}
+
+/// Removes the staging folders that a crash left in `backup_root`. A failure is logged only.
+/// Must not run while a backup is being created.
+pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
+    let entries = match fs::read_dir(backup_root) {
+        Ok(entries) => entries,
+        Err(e) => {
+            log::warn!("Failed to look for leftover staging folders: {}", e);
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        // `file_type` does not follow a link, so a linked folder is left alone.
+        if entry.file_type().is_ok_and(|t| t.is_dir())
+            && is_staging_dir_name(&entry.file_name().to_string_lossy())
+        {
+            log::warn!("Removing leftover staging folder {:?}", entry.path());
+            remove_staging_dir(&entry.path());
+        }
+    }
+}
+
+/// Removes a staging folder and logs a failure.
+fn remove_staging_dir(path: &Path) {
+    if let Err(e) = fs::remove_dir_all(path) {
+        log::error!("Failed to remove staging folder {:?}: {}", path, e);
+    }
+}
+
+/// Renames the staging folder to `base_name`, or to `base_name (2)`, `(3)`, and so on, and returns
+/// the name used. An existing path is never replaced.
+fn publish_staging_dir(
+    backup_root: &Path,
+    staging: &Path,
+    base_name: &str,
+) -> Result<String, String> {
+    let mut name = base_name.to_string();
+    for suffix in 2_u32.. {
+        let target = backup_root.join(&name);
+        // `symlink_metadata` also reports a dangling link as an existing path.
+        match fs::symlink_metadata(&target) {
+            Ok(_) => name = format!("{base_name} ({suffix})"),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                fs::rename(staging, &target).map_err(|e| e.to_string())?;
+                return Ok(name);
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("No free backup folder name".to_string())
+}
+
+/// Creates a complete backup folder and returns its name. The files are staged first, so a failure
+/// leaves no partial backup folder.
+fn create_backup_folder(
+    paths: &SavePaths,
+    backup_root: &Path,
+    base_name: &str,
+    hash: &str,
+) -> Result<String, String> {
+    let staging = create_staging_dir(backup_root)?;
+    let result = copy_save_files(paths, &staging)
+        .and_then(|()| write_hash_file(&staging, hash))
+        .and_then(|()| publish_staging_dir(backup_root, &staging, base_name));
+    if result.is_err() {
+        remove_staging_dir(&staging);
+    }
+    result
 }
 
 /// Copies the relevant save files into the target directory.
@@ -178,19 +267,25 @@ pub(crate) fn perform_backup_for_game_internal(
         return Ok(None);
     }
 
-    // 3. Enforce limit
-    if let Err(e) = enforce_backup_limit(game_number, limit, backups, index) {
+    // 3. Create the backup
+    let base_name = filename_utils::format_backup_folder_name(game_number, source.modified_dt);
+    let folder_name = create_backup_folder(&paths, backup_root, &base_name, &hash)?;
+    let target_dir = backup_root.join(&folder_name);
+
+    // 4. Enforce the limit, only now that the new backup is complete. `backups` was listed before
+    // it existed, but can still name it when that folder was removed after the listing.
+    let older: Vec<BackupInfo> = backups
+        .iter()
+        .filter(|backup| backup.filename != folder_name)
+        .cloned()
+        .collect();
+    if let Err(e) = enforce_backup_limit(game_number, limit, &older, index) {
         log::error!(
             "Failed to enforce backup limit for game {}: {}",
             game_number,
             e
         );
     }
-
-    let folder_name = filename_utils::format_backup_folder_name(game_number, source.modified_dt);
-    let target_dir = create_target_dir(backup_root, &folder_name)?;
-    copy_save_files(&paths, &target_dir)?;
-    write_hash_file(&target_dir, &hash)?;
     update_index_after_backup(index, game_number, hash, &source, folder_name);
 
     Ok(Some(target_dir))

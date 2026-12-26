@@ -1,6 +1,9 @@
 // ITD ODD Save Manager by andromarces
 
-use crate::backup::{ensure_backup_root, load_index, perform_backup_for_game_internal, save_index};
+use crate::backup::{
+    ensure_backup_root, load_index, perform_backup_for_game_internal, remove_stale_staging_dirs,
+    save_index,
+};
 use crate::filename_utils;
 use log::{error, info, warn};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -152,6 +155,7 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
 
     let mut backups_created = false;
     if let Ok(backup_root) = ensure_backup_root(save_dir) {
+        remove_stale_staging_dirs(&backup_root);
         let mut index = load_index(&backup_root);
 
         // One enumeration for the whole batch. Each game only reads and prunes its own
@@ -335,6 +339,71 @@ mod tests {
         assert!(created);
         let game_0 = crate::backup::get_backups(save_dir, true, Some(0)).unwrap();
         assert_eq!(game_0.len(), 2, "limit must still prune the healthy game");
+    }
+
+    /// Requirement: a batch removes staging folders that a crash left behind, and nothing else.
+    /// Not redundant: no other test starts a batch with unrelated folders in `.backups`.
+    #[test]
+    fn test_batch_removes_only_leftover_staging_folders() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        std::fs::write(save_dir.join("gamesave_0.sav"), "data").unwrap();
+        let backup_root = ensure_backup_root(save_dir).unwrap();
+
+        let leftover = backup_root.join(".staging-4242-7");
+        let kept = [
+            "my folder",
+            ".staging-notes",
+            ".staging-1-",
+            ".staging--1",
+            ".staging-1-2 copy",
+        ]
+        .map(|name| backup_root.join(name));
+        for folder in kept.iter().chain([&leftover]) {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("gamesave_0.sav"), "partial").unwrap();
+        }
+        let file = backup_root.join(".staging-1-1");
+        std::fs::write(&file, "a file, not a folder").unwrap();
+
+        assert!(perform_batch_backups(save_dir, &HashSet::from([0]), 100));
+
+        assert!(
+            !leftover.exists(),
+            "leftover staging folder must be removed"
+        );
+        assert!(kept.iter().all(|folder| folder.exists()));
+        assert!(file.exists());
+    }
+
+    /// Requirement: a leftover that cannot be removed neither stops the batch nor mixes into the
+    /// new backup. Not redundant: only an open handle without sharing makes the removal fail.
+    #[cfg(windows)]
+    #[test]
+    fn test_batch_continues_when_a_leftover_cannot_be_removed() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        std::fs::write(save_dir.join("gamesave_0.sav"), "data").unwrap();
+        let backup_root = ensure_backup_root(save_dir).unwrap();
+
+        // The first staging name of this process, held open.
+        let leftover = backup_root.join(format!(".staging-{}-1", std::process::id()));
+        std::fs::create_dir_all(&leftover).unwrap();
+        std::fs::write(leftover.join("stray"), "old").unwrap();
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(leftover.join("stray"))
+            .unwrap();
+
+        assert!(perform_batch_backups(save_dir, &HashSet::from([0]), 100));
+
+        let backups = crate::backup::get_backups(save_dir, false, None).unwrap();
+        assert_eq!(backups.len(), 1);
+        assert!(!Path::new(&backups[0].path).join("stray").exists());
+        assert!(leftover.join("stray").exists());
     }
 
     /// Verifies that FileWatcher can start and stop without error.

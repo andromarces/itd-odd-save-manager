@@ -6,7 +6,7 @@
 mod tests {
     use crate::backup::cleanup::delete_backups_batch;
     use crate::backup::common::{BACKUP_DIR_NAME, INDEX_FILE_NAME};
-    use crate::backup::create::perform_backup_for_game;
+    use crate::backup::create::{perform_backup_for_game, perform_backup_for_game_internal};
     use crate::backup::data::{build_save_paths, BackupInfo};
     use crate::backup::hashing::calculate_hash;
     use crate::backup::index::BackupStore;
@@ -806,5 +806,190 @@ mod tests {
             result.is_err(),
             "restore should return Err when index cannot be written"
         );
+    }
+
+    /// Writes a file and gives it a fixed modified time.
+    fn write_at(path: &std::path::Path, content: &str, modified: std::time::SystemTime) {
+        fs::write(path, content).unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    }
+
+    /// Builds a modified time from seconds after the Unix epoch.
+    fn epoch(seconds: u64) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)
+    }
+
+    /// Returns the names of the entries in `.backups`, the index file excluded.
+    fn backup_root_entries(save_dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(save_dir.join(BACKUP_DIR_NAME))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != INDEX_FILE_NAME)
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Requirement: a backup never overwrites another one with the same modified second.
+    /// Not redundant: the other tests give each save its own second.
+    #[test]
+    fn test_same_second_saves_give_two_folders() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let main_sav = save_dir.join("gamesave_0.sav");
+
+        write_at(&main_sav, "first", epoch(1_700_000_000));
+        let first = perform_backup_for_game(save_dir, 0, 100).unwrap().unwrap();
+        set_backup_lock(&first, true).unwrap();
+
+        write_at(&main_sav, "second save", epoch(1_700_000_000));
+        let second = perform_backup_for_game(save_dir, 0, 100).unwrap().unwrap();
+        write_at(&main_sav, "the third save", epoch(1_700_000_000));
+        let third = perform_backup_for_game(save_dir, 0, 100).unwrap().unwrap();
+
+        let base = first.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(second, first.with_file_name(format!("{base} (2)")));
+        assert_eq!(third, first.with_file_name(format!("{base} (3)")));
+        assert_eq!(
+            fs::read_to_string(first.join("gamesave_0.sav")).unwrap(),
+            "first"
+        );
+        assert!(first.join(".locked").exists());
+        assert!(!second.join(".locked").exists());
+
+        let store = BackupStore::new(save_dir).unwrap();
+        assert_eq!(
+            store.index.games[&0].last_backup_path,
+            format!("{base} (3)")
+        );
+
+        let listed: Vec<String> = get_backups(save_dir, false, None)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.filename)
+            .collect();
+        assert_eq!(listed, [format!("{base} (3)"), format!("{base} (2)"), base]);
+    }
+
+    /// Requirement: a failed copy loses no old backup and leaves nothing behind.
+    /// Not redundant: no other test makes a backup fail part way.
+    #[test]
+    fn test_failed_copy_keeps_old_backup_and_leaves_no_folder() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let main_sav = save_dir.join("gamesave_0.sav");
+        let bak_sav = save_dir.join("gamesave_0.sav.bak");
+
+        write_at(&main_sav, "first", epoch(1_700_000_000));
+        let first = perform_backup_for_game(save_dir, 0, 1).unwrap().unwrap();
+        let before = backup_root_entries(save_dir);
+
+        // A directory in place of the .bak file fails the second copy after the main copy.
+        write_at(&main_sav, "second save", epoch(1_700_000_100));
+        fs::create_dir(&bak_sav).unwrap();
+        assert!(perform_backup_for_game(save_dir, 0, 1).is_err());
+
+        assert_eq!(
+            fs::read_to_string(first.join("gamesave_0.sav")).unwrap(),
+            "first"
+        );
+        assert_eq!(backup_root_entries(save_dir), before);
+
+        fs::remove_dir(&bak_sav).unwrap();
+        let second = perform_backup_for_game(save_dir, 0, 1).unwrap().unwrap();
+        assert_eq!(
+            backup_root_entries(save_dir),
+            [second.file_name().unwrap().to_string_lossy().into_owned()]
+        );
+    }
+
+    /// Requirement: pruning never removes the backup that was just created, or its index entry.
+    /// Not redundant: only a stale listing can name the new folder as a pruning candidate.
+    #[test]
+    fn test_prune_keeps_new_backup_named_by_stale_listing() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let main_sav = save_dir.join("gamesave_0.sav");
+
+        write_at(&main_sav, "first", epoch(1_700_000_000));
+        let first = perform_backup_for_game(save_dir, 0, 1).unwrap().unwrap();
+        let stale = get_backups(save_dir, true, Some(0)).unwrap();
+        fs::remove_dir_all(&first).unwrap();
+
+        write_at(&main_sav, "second save", epoch(1_700_000_000));
+        let mut store = BackupStore::new(save_dir).unwrap();
+        let second =
+            perform_backup_for_game_internal(save_dir, &store.root, 0, &mut store.index, 1, &stale)
+                .unwrap()
+                .unwrap();
+
+        assert_eq!(second, first, "the free name is reused");
+        assert!(second.join("gamesave_0.sav").exists());
+        assert_eq!(
+            store.index.games[&0].last_backup_path,
+            second.file_name().unwrap().to_string_lossy()
+        );
+    }
+
+    /// Requirement: a folder with a suffix works like any other backup.
+    /// Not redundant: covers the suffixed name through list, note, lock, restore, and delete.
+    #[test]
+    fn test_suffixed_backup_lists_locks_notes_restores_and_deletes() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let name = "Game 1 - 01-Jan-2024 10-00-00 AM (2)";
+        let folder = save_dir.join(BACKUP_DIR_NAME).join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("gamesave_0.sav"), "suffixed").unwrap();
+
+        set_backup_note(save_dir, name, Some("kept".to_string())).unwrap();
+        set_backup_lock(&folder, true).unwrap();
+        let listed = get_backups(save_dir, false, None).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].filename, name);
+        assert_eq!(listed[0].note.as_deref(), Some("kept"));
+        assert!(listed[0].locked);
+
+        restore_backup(&folder, save_dir).unwrap();
+        assert_eq!(
+            fs::read_to_string(save_dir.join("gamesave_0.sav")).unwrap(),
+            "suffixed"
+        );
+
+        assert_eq!(
+            delete_backups_batch(save_dir, &[0], false, true).unwrap(),
+            1
+        );
+        assert!(!folder.exists());
+        assert!(BackupStore::new(save_dir).unwrap().index.notes.is_empty());
+    }
+
+    /// Requirement: backups with an equal instant are ordered by suffix as a number.
+    /// Not redundant: a text order puts ` (9)` above ` (10)`.
+    #[test]
+    fn test_equal_instants_order_by_numeric_suffix() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let base = "Game 1 - 01-Jan-2024 10-00-00 AM";
+        for suffix in ["", " (9)", " (10)", " (2)"] {
+            let folder = save_dir
+                .join(BACKUP_DIR_NAME)
+                .join(format!("{base}{suffix}"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("gamesave_0.sav"), "data").unwrap();
+        }
+
+        let listed: Vec<String> = get_backups(save_dir, false, None)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.filename)
+            .collect();
+        let expected = [" (10)", " (9)", " (2)", ""].map(|s| format!("{base}{s}"));
+        assert_eq!(listed, expected);
     }
 }

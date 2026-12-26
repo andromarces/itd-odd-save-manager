@@ -2,6 +2,8 @@ use super::common::{HASH_FILE_NAME, LOCKED_FILE_NAME};
 use super::data::BackupInfo;
 use super::index::BackupStore;
 use crate::filename_utils;
+use chrono::DateTime;
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
@@ -65,10 +67,21 @@ fn list_backups(
         }
     }
 
-    // Sort by modified desc
-    backups.sort_by(|a, b| b.modified.cmp(&a.modified));
+    sort_newest_first(&mut backups);
 
     Ok(backups)
+}
+
+/// Orders backups newest first, by instant and not by the text of `modified`. Equal instants are
+/// ordered by folder suffix as a number, then by folder name.
+pub(crate) fn sort_newest_first(backups: &mut [BackupInfo]) {
+    backups.sort_by_cached_key(|backup| {
+        Reverse((
+            DateTime::parse_from_rfc3339(&backup.modified).ok(),
+            filename_utils::split_backup_suffix(&backup.filename).map(|(_, suffix)| suffix),
+            backup.filename.clone(),
+        ))
+    });
 }
 
 /// Builds a BackupInfo from a backup folder if it matches the naming contract.
@@ -104,9 +117,15 @@ pub(crate) fn backup_info_from_folder(
         return Err(format!("injected metadata failure for {:?}", path));
     }
 
-    let size = fs::metadata(&main_file_path)
-        .map_err(|e| e.to_string())?
-        .len();
+    let metadata = fs::metadata(&main_file_path).map_err(|e| e.to_string())?;
+    let base_name =
+        filename_utils::split_backup_suffix(folder_name).map_or(folder_name, |(base, _)| base);
+    let instant = filename_utils::resolve_backup_instant(
+        info.game_number,
+        base_name,
+        info.timestamp,
+        metadata.modified().ok(),
+    );
 
     let locked = path.join(LOCKED_FILE_NAME).exists();
     let hash = if include_hash {
@@ -122,8 +141,8 @@ pub(crate) fn backup_info_from_folder(
         filename: folder_name.to_string(),
         original_filename: main_filename.clone(),
         original_path: save_dir.join(&main_filename).to_string_lossy().to_string(),
-        size,
-        modified: info.timestamp.to_rfc3339(),
+        size: metadata.len(),
+        modified: instant.to_rfc3339(),
         game_number: info.game_number,
         locked,
         hash,
