@@ -112,6 +112,7 @@ describe("setupSettingsFeature saving", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    document.body.innerHTML = "";
   });
 
   type Settings = {
@@ -134,6 +135,7 @@ describe("setupSettingsFeature saving", () => {
     const { invoke } = await import("@tauri-apps/api/core");
     const { setupSettingsFeature } = await import("./settings");
     const elements = createElements();
+    document.body.append(...Object.values(elements)); // Focus needs attached elements.
     elements.maxBackupsInput.value = String(initial.max_backups_per_game);
 
     let stored: Settings = { ...initial };
@@ -165,6 +167,13 @@ describe("setupSettingsFeature saving", () => {
       input.dispatchEvent(new Event("change"));
     }
 
+    /** Types in the limit field as a user does: focus, then an input event. */
+    function typeLimit(value: string): void {
+      elements.maxBackupsInput.focus();
+      elements.maxBackupsInput.value = value;
+      elements.maxBackupsInput.dispatchEvent(new Event("input"));
+    }
+
     /** Settles the oldest pending save and flushes its continuations. */
     async function settle(outcome: "stored" | "rejected" | "stored-then-failed") {
       await vi.waitFor(() => expect(saves.length).toBeGreaterThan(0));
@@ -188,7 +197,7 @@ describe("setupSettingsFeature saving", () => {
       return release;
     }
 
-    return { elements, change, settle, shown, holdRead, stored: () => stored };
+    return { elements, change, typeLimit, settle, shown, holdRead, stored: () => stored };
   }
 
   // Requirement: exponent notation saves its full value; the other limit tests use plain digits.
@@ -256,18 +265,69 @@ describe("setupSettingsFeature saving", () => {
   it.each(["save", "settings read"])(
     "keeps a limit that is typed while the failed %s runs",
     async (during) => {
-      const { elements, change, settle, holdRead } = await setupFeature();
+      const { elements, change, typeLimit, settle, holdRead } = await setupFeature();
       const releaseRead = during === "settings read" ? holdRead() : () => {};
 
       change(elements.autoCloseCheck, true);
-      if (during === "save") elements.maxBackupsInput.value = "25";
+      if (during === "save") typeLimit("25");
       await settle("rejected");
-      if (during === "settings read") elements.maxBackupsInput.value = "25";
+      if (during === "settings read") typeLimit("25");
       releaseRead();
       await new Promise((resolve) => setTimeout(resolve));
 
       expect(elements.maxBackupsInput.value).toBe("25");
       expect(elements.autoCloseCheck.checked).toBe(false);
+    },
+  );
+
+  // Requirement: a draft that reads like the failed value is still a draft; the other drafts differ from it.
+  it("keeps a draft that passes through the text of the failed save", async () => {
+    const { elements, change, typeLimit, settle, holdRead, stored } = await setupFeature();
+    const releaseRead = holdRead();
+
+    typeLimit("10");
+    change(elements.maxBackupsInput, "10");
+    await settle("rejected");
+    typeLimit("1");
+    typeLimit("10"); // On the way to 101.
+    releaseRead();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(elements.maxBackupsInput.value).toBe("10");
+
+    typeLimit("101");
+    change(elements.maxBackupsInput, "101");
+    await settle("stored");
+    expect(stored().max_backups_per_game).toBe(101);
+    expect(elements.maxBackupsInput.value).toBe("101");
+  });
+
+  // Requirement: a draft that ends with no change event leaves no unsaved limit; no other test ends a draft so.
+  it.each(["before", "after"])(
+    "shows the backend limit when a draft is undone and left %s the settings read",
+    async (when) => {
+      const { elements, change, typeLimit, settle, holdRead } = await setupFeature();
+      const { invoke } = await import("@tauri-apps/api/core");
+      const releaseRead = holdRead();
+
+      typeLimit("10");
+      change(elements.maxBackupsInput, "10");
+      await settle("rejected");
+      typeLimit("101");
+      typeLimit("10"); // Back to the committed text, so a browser fires no change event.
+      if (when === "before") elements.maxBackupsInput.blur();
+      releaseRead();
+      await new Promise((resolve) => setTimeout(resolve));
+      const requests = vi.mocked(invoke).mock.calls.length;
+
+      if (when === "after") {
+        // A window that loses focus fires blur and keeps the field focused.
+        elements.maxBackupsInput.dispatchEvent(new Event("blur"));
+        expect(elements.maxBackupsInput.value).toBe("10");
+        elements.maxBackupsInput.blur();
+      }
+
+      expect(elements.maxBackupsInput.value).toBe("100");
+      expect(vi.mocked(invoke).mock.calls.length).toBe(requests);
     },
   );
 });

@@ -42,8 +42,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   let loadInFlight: Promise<void> | null = null;
   let loadGeneration = 0;
   let pendingRefresh = false;
-  let activeLoadCount = 0;
-  let capturedButtonText: string | null = null;
+  let idleButtonText: string | null = null; // Set while the refresh button shows busy.
   let buttonShouldBeEnabled = !elements.refreshBackupsButton.disabled;
 
   const masterDelete = new MasterDeleteController(elements, () => loadBackups(true));
@@ -92,30 +91,24 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   }
 
   /**
-   * Disables the refresh button when the first concurrent load begins.
-   * Captures the pre-load text only once so overlapping loads share it.
-   * The disabled state is not snapshotted here; releaseRefreshButton uses
-   * buttonShouldBeEnabled, which setRefreshAvailability keeps current throughout.
+   * Shows the refresh button as busy. The idle text is captured only on the
+   * change from idle, so a load that replaces another one keeps it.
    */
-  function acquireRefreshButton(): void {
-    if (activeLoadCount === 0) {
-      capturedButtonText = elements.refreshBackupsButton.textContent;
-      elements.refreshBackupsButton.disabled = true;
-      elements.refreshBackupsButton.textContent = "Refreshing...";
-    }
-    activeLoadCount++;
+  function showRefreshBusy(): void {
+    if (idleButtonText !== null) return;
+    idleButtonText = elements.refreshBackupsButton.textContent;
+    elements.refreshBackupsButton.disabled = true;
+    elements.refreshBackupsButton.textContent = "Refreshing...";
   }
 
   /**
-   * Re-enables the refresh button only after all concurrent loads have finished,
-   * applying the current buttonShouldBeEnabled value rather than a pre-load snapshot.
+   * Restores the refresh button with the current availability, which
+   * setRefreshAvailability can change during a load.
    */
-  function releaseRefreshButton(): void {
-    activeLoadCount = Math.max(0, activeLoadCount - 1);
-    if (activeLoadCount === 0) {
-      elements.refreshBackupsButton.disabled = !buttonShouldBeEnabled;
-      elements.refreshBackupsButton.textContent = capturedButtonText;
-    }
+  function showRefreshIdle(): void {
+    elements.refreshBackupsButton.disabled = !buttonShouldBeEnabled;
+    elements.refreshBackupsButton.textContent = idleButtonText;
+    idleButtonText = null;
   }
 
   /**
@@ -128,12 +121,9 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
    * fetch is scheduled once the current load completes.
    *
    * The closed-over promise reference in .finally() ensures only the currently
-   * active load clears shared state, preventing an abandoned request's cleanup
-   * from clobbering a newer in-flight promise.
-   *
-   * The follow-up loadBackups() call in .finally() runs before releaseRefreshButton()
-   * so its acquireRefreshButton() increments the count before the release decrements
-   * it, keeping the button in the busy state for the full duration.
+   * active load changes shared state, so an abandoned request's cleanup changes
+   * nothing. The refresh button is busy while a load is current, a queued
+   * follow-up included.
    */
   function loadBackups(force = false): Promise<void> {
     if (force) {
@@ -148,7 +138,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     }
 
     const generation = ++loadGeneration;
-    acquireRefreshButton();
+    showRefreshBusy();
 
     const promise: Promise<void> = (async () => {
       const backups = await invokeAction<BackupInfo[]>(
@@ -175,14 +165,14 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
       // After the render, so that no click on a stale row passes.
       awaitingReload.clear();
     })().finally(() => {
-      if (loadInFlight === promise) {
-        loadInFlight = null;
-        if (pendingRefresh) {
-          pendingRefresh = false;
-          void loadBackups(); // acquireRefreshButton() runs before releaseRefreshButton() below
-        }
+      if (loadInFlight !== promise) return;
+      loadInFlight = null;
+      if (pendingRefresh) {
+        pendingRefresh = false;
+        void loadBackups(); // The button stays busy for the follow-up.
+      } else {
+        showRefreshIdle();
       }
-      releaseRefreshButton();
     });
 
     loadInFlight = promise;
@@ -191,12 +181,12 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
 
   /**
    * Updates whether the refresh button is enabled for a valid save path.
-   * Defers the DOM update when a load is active so the busy state is not
-   * overridden; the value is applied by releaseRefreshButton on completion.
+   * Defers the DOM update when a load is current so the busy state is not
+   * overridden; the value is applied when the current load settles.
    */
   function setRefreshAvailability(isEnabled: boolean): void {
     buttonShouldBeEnabled = isEnabled;
-    if (activeLoadCount === 0) {
+    if (!loadInFlight) {
       elements.refreshBackupsButton.disabled = !isEnabled;
     }
   }

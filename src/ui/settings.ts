@@ -18,22 +18,27 @@ export interface SettingsFeature {
 export function setupSettingsFeature(elements: SettingsElements): SettingsFeature {
   let saveQueue = Promise.resolve();
   let pendingSaves = 0;
+  let limitTyped = false; // Text was typed in the limit field after the last save started.
+  let skippedLimit: string | null = null; // Backend limit that a restore left out for a draft.
 
   /**
    * Shows the settings that the running backend uses, as `get_config` returns
    * them, without a second alert or log entry. A save that fails can still change
-   * a part of them. A limit that differs from the submitted one is being typed,
-   * so it stays, and its change event saves it.
+   * a part of them. A limit that is being typed stays.
    */
-  async function showStoredSettings(submittedLimit: string): Promise<void> {
+  async function showStoredSettings(): Promise<void> {
     try {
       const config = await invoke<AppConfig>("get_config");
       // A save that was queued during the read holds newer control values.
       if (pendingSaves > 1) return;
       elements.autoLaunchCheck.checked = config.auto_launch_game;
       elements.autoCloseCheck.checked = config.auto_close;
-      if (elements.maxBackupsInput.value === submittedLimit) {
-        elements.maxBackupsInput.value = String(config.max_backups_per_game);
+      const limit = String(config.max_backups_per_game);
+      // Without focus, a draft either fired `change`, which queued a save, or ended unchanged.
+      if (limitTyped && document.activeElement === elements.maxBackupsInput) {
+        skippedLimit = limit;
+      } else {
+        elements.maxBackupsInput.value = limit;
       }
     } catch (error) {
       console.error("Failed to read the stored settings:", error);
@@ -50,8 +55,9 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
 
     const rawMax = Math.trunc(elements.maxBackupsInput.valueAsNumber);
     const maxBackups = isNaN(rawMax) ? 100 : Math.max(0, rawMax);
-    const submittedLimit = String(maxBackups);
-    elements.maxBackupsInput.value = submittedLimit;
+    elements.maxBackupsInput.value = String(maxBackups);
+    limitTyped = false;
+    skippedLimit = null;
 
     pendingSaves++;
     saveQueue = saveQueue.then(async () => {
@@ -68,9 +74,26 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
           alertOnError: true,
         },
       );
-      if (success === undefined && pendingSaves === 1) await showStoredSettings(submittedLimit);
+      if (success === undefined && pendingSaves === 1) await showStoredSettings();
       pendingSaves--;
     });
+  }
+
+  /**
+   * Marks the limit field as holding typed text.
+   */
+  function handleLimitInput(): void {
+    limitTyped = true;
+  }
+
+  /**
+   * Ends a draft that fired no `change` event, which a browser fires before
+   * `blur`. A window that loses focus keeps the field focused, and the draft.
+   */
+  function handleLimitBlur(): void {
+    if (skippedLimit === null || document.activeElement === elements.maxBackupsInput) return;
+    elements.maxBackupsInput.value = skippedLimit;
+    skippedLimit = null;
   }
 
   /**
@@ -96,6 +119,8 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
   elements.autoLaunchCheck.addEventListener("change", saveGameSettings);
   elements.autoCloseCheck.addEventListener("change", saveGameSettings);
   elements.maxBackupsInput.addEventListener("change", saveGameSettings);
+  elements.maxBackupsInput.addEventListener("input", handleLimitInput);
+  elements.maxBackupsInput.addEventListener("blur", handleLimitBlur);
 
   return {
     destroy: () => {
@@ -103,6 +128,8 @@ export function setupSettingsFeature(elements: SettingsElements): SettingsFeatur
       elements.autoLaunchCheck.removeEventListener("change", saveGameSettings);
       elements.autoCloseCheck.removeEventListener("change", saveGameSettings);
       elements.maxBackupsInput.removeEventListener("change", saveGameSettings);
+      elements.maxBackupsInput.removeEventListener("input", handleLimitInput);
+      elements.maxBackupsInput.removeEventListener("blur", handleLimitBlur);
     },
   };
 }

@@ -482,6 +482,44 @@ describe("createBackupsFeature - refresh button state", () => {
     feature.destroy();
   });
 
+  // Requirement: only the current load keeps Refresh busy; the other force test settles the older load first.
+  it("frees the button when the current load settles, whatever a superseded load does", async () => {
+    const elements = setupDom();
+    elements.refreshBackupsButton.textContent = "Refresh";
+    elements.refreshBackupsButton.disabled = false;
+
+    const { invokeAction } = await import("../ui_utils");
+    const { createBackupsFeature } = await import("./backups");
+
+    const settle: ((v: BackupInfo[]) => void)[] = [];
+    vi.mocked(invokeAction).mockImplementation(
+      () => new Promise((res) => settle.push(res as (v: unknown) => void)),
+    );
+
+    const feature = createBackupsFeature(elements);
+    const older = feature.loadBackups();
+    const forced = feature.loadBackups(true);
+    settle[1]([]);
+    await forced;
+
+    expect(elements.refreshBackupsButton.disabled).toBe(false);
+    expect(elements.refreshBackupsButton.textContent).toBe("Refresh");
+
+    const next = feature.loadBackups();
+    settle[0]([]);
+    await older;
+
+    expect(elements.refreshBackupsButton.disabled).toBe(true);
+    expect(elements.refreshBackupsButton.textContent).toBe("Refreshing...");
+
+    settle[2]([]);
+    await next;
+
+    expect(elements.refreshBackupsButton.textContent).toBe("Refresh");
+
+    feature.destroy();
+  });
+
   /**
    * Verifies that setRefreshAvailability called during a load is honored on
    * completion rather than being overwritten by a stale pre-load snapshot.
