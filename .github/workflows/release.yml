@@ -95,8 +95,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path artifacts
           # The class lists what Windows forbids in a file name, independent of the runner platform,
           # and all non-ASCII characters, which the ASCII SHA256SUMS.txt cannot hold. -creplace is
-          # required: a case-insensitive match of this range also replaces the ASCII letters k and s,
-          # whose case equivalents include U+212A (Kelvin sign) and U+017F (long s).
+          # required: the case-insensitive -replace would also replace the ASCII letters i and k.
           $version = $env:GITHUB_REF_NAME -creplace '^v(?=[0-9])','' -creplace '[<>:"/\\|?*\x00-\x1F\u0080-\uFFFF]','-'
 
           # SilentlyContinue: an absent bundle directory reaches the throw that names the artifact.
