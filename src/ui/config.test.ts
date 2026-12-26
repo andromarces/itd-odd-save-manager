@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createConfigFeature } from "./config";
 import { renderAppShell, type AppElements } from "./dom";
+import type { AppConfig } from "./types";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -175,7 +176,19 @@ describe("config refresh availability", () => {
 
 describe("config auto-detection availability", () => {
   it("hides auto-detection when unsupported", async () => {
-    vi.mocked(invoke).mockResolvedValue(false);
+    const config: AppConfig = {
+      save_path: null,
+      auto_launch_game: false,
+      auto_close: false,
+      max_backups_per_game: 100,
+    };
+    const responses: Record<string, unknown> = {
+      get_config: config,
+      set_save_path: "C:\\Saves",
+      detect_steam_save_paths: [],
+      is_auto_detection_supported: false,
+    };
+    vi.mocked(invoke).mockImplementation((command: string) => Promise.resolve(responses[command]));
     const feature = createConfigFeature(createElements(), {
       loadBackups: vi.fn().mockResolvedValue(undefined),
       setRefreshAvailability: vi.fn(),

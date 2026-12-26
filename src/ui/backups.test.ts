@@ -9,7 +9,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 vi.mock("../ui_utils", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../ui_utils")>()),
+  getElement: (await importOriginal<typeof import("../ui_utils")>()).getElement,
   invokeAction: vi.fn(),
   logActivity: vi.fn(),
   formatDate: vi.fn((d: string) => d),
@@ -58,7 +58,8 @@ describe("createBackupsFeature - loadBackups serialization", () => {
 
   /**
    * Verifies that a second overlapping loadBackups call does not immediately
-   * issue a concurrent backend request — it joins the in-flight promise.
+   * issue a concurrent backend request — it joins the in-flight load, and its
+   * promise settles only once the shared result is in the table.
    */
   it("does not issue a concurrent second backend call when two loads overlap", async () => {
     const elements = setupDom();
@@ -67,33 +68,42 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     const deferred = new Promise<BackupInfo[]>((res) => {
       resolve = res;
     });
-    vi.mocked(invokeAction).mockReturnValue(deferred);
+    vi.mocked(invokeAction)
+      .mockReturnValueOnce(deferred)
+      // The follow-up load stays pending, so only the first load can fill the table
+      .mockReturnValue(new Promise(() => {}));
+    // A macrotask boundary, which runs after every queued microtask
+    const drainMicrotasks = () => new Promise<void>((done) => setTimeout(done, 0));
 
     const feature = createBackupsFeature(elements);
 
     feature.loadBackups();
-    const joined = feature.loadBackups(); // Joins in-flight — must not start a second request
-    let joinedSettled = false;
+    const joined = feature.loadBackups(); // Joins in-flight — must not start a second concurrent request
+    let tableWhenJoinedSettled: string | undefined;
     void joined.then(() => {
-      joinedSettled = true;
+      tableWhenJoinedSettled = elements.backupsList.innerHTML;
     });
-    await Promise.resolve();
+    await drainMicrotasks();
 
-    expect(joinedSettled).toBe(false);
+    expect(tableWhenJoinedSettled).toBeUndefined();
 
     // Before the deferred resolves: only one backend call should have been issued
     expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(1);
 
     resolve([makeBackup({ filename: "once.sav", path: "/b/once.sav" })]);
-    await joined; // Let the shared load settle
+    await deferred; // Let the first load settle
 
     expect(elements.backupsList.innerHTML).toContain("once.sav");
+
+    await drainMicrotasks();
+    expect(tableWhenJoinedSettled).toContain("once.sav");
 
     feature.destroy();
   });
 
   /**
-   * Verifies that a subsequent load after completion issues a new backend request.
+   * Verifies that a single load applies its result, and that a subsequent load
+   * after completion issues a new backend request.
    */
   it("issues a new backend call after the previous load completes", async () => {
     const elements = setupDom();
@@ -104,6 +114,9 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     const feature = createBackupsFeature(elements);
 
     await feature.loadBackups();
+
+    expect(elements.backupsList.innerHTML).toContain("seq.sav");
+
     await feature.loadBackups();
 
     expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(2);
