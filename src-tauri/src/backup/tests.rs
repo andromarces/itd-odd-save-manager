@@ -653,7 +653,8 @@ fn test_persist_failure_propagates_from_backup() {
     );
 }
 
-/// Tests that batch deletion returns an error when the index file cannot be written.
+/// Tests that batch deletion returns an error with both counts and the save error when the index
+/// file cannot be written.
 ///
 /// Uses OS-level read-only enforcement. On Unix this is ineffective when the process
 /// runs as root, so the test is skipped on that platform to avoid a false green.
@@ -693,6 +694,149 @@ fn test_persist_failure_propagates_from_batch_delete() {
         result.is_err(),
         "batch delete should return Err when index cannot be written"
     );
+    let error = result.unwrap_err();
+    let save_error = error
+        .strip_prefix(
+            "Deleted 1 backup. 0 backups could not be deleted. \
+             The backup index could not be saved: ",
+        )
+        .unwrap_or_else(|| panic!("unexpected error: {error}"));
+    assert!(!save_error.is_empty());
+}
+
+/// Creates one backup of game 1 for each offset, each with a note, and returns the folders oldest
+/// first.
+fn noted_backups(save_dir: &Path, offsets: std::ops::Range<u64>) -> Vec<PathBuf> {
+    offsets
+        .map(|offset| {
+            write_save(
+                &save_dir.join("gamesave_1.sav"),
+                &format!("v{offset}"),
+                offset,
+            );
+            let folder = perform_backup_for_game(save_dir, 1, 100).unwrap().unwrap();
+            set_backup_note(
+                save_dir,
+                &folder.file_name().unwrap().to_string_lossy(),
+                Some(format!("note {offset}")),
+            )
+            .unwrap();
+            folder
+        })
+        .collect()
+}
+
+/// Opens the save copy of a backup folder without sharing, so that the folder cannot be removed.
+#[cfg(windows)]
+fn hold_backup(folder: &Path) -> File {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(folder.join("gamesave_1.sav"))
+        .unwrap()
+}
+
+/// Requirement: a batch delete continues after a failed folder, prunes only the deleted backups,
+/// and returns both counts.
+/// Not redundant: proves that the deletion continues past a failed folder and that the resulting
+/// index is saved.
+#[cfg(windows)]
+#[test]
+fn test_batch_delete_reports_a_folder_that_cannot_be_deleted() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folders = noted_backups(save_dir, 0..3);
+    // Newest first: one folder is deleted before the held one and one after it.
+    let held = hold_backup(&folders[1]);
+
+    let result = delete_backups_batch(save_dir, &[1], false, false);
+    drop(held);
+
+    assert_eq!(
+        result,
+        Err("Deleted 2 backups. 1 backup could not be deleted.".to_string())
+    );
+    assert!(!folders[0].exists() && !folders[2].exists());
+    assert!(folders[1].exists());
+    let index = BackupStore::new(save_dir).unwrap().index;
+    let kept = folders[1]
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    assert_eq!(index.notes.keys().collect::<Vec<_>>(), [&kept]);
+    assert!(index.games.is_empty(), "the newest backup was deleted");
+}
+
+/// Requirement: a failed index save does not hide the counts of a partly failed batch delete.
+/// Not redundant: combines a failed folder with a failed index save.
+#[cfg(windows)]
+#[test]
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "test cleanup restores write access before assertions; Windows-only test"
+)]
+fn test_batch_delete_reports_counts_and_index_save_error() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folders = noted_backups(save_dir, 0..2);
+    let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+    let mut perms = fs::metadata(&index_path).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&index_path, perms.clone()).unwrap();
+    let held = hold_backup(&folders[0]);
+
+    let result = delete_backups_batch(save_dir, &[1], false, false);
+    drop(held);
+    perms.set_readonly(false);
+    fs::set_permissions(&index_path, perms).unwrap();
+
+    let error = result.unwrap_err();
+    let save_error = error
+        .strip_prefix(
+            "Deleted 1 backup. 1 backup could not be deleted. \
+             The backup index could not be saved: ",
+        )
+        .unwrap_or_else(|| panic!("unexpected error: {error}"));
+    assert!(!save_error.is_empty());
+}
+
+/// Requirement: a batch delete that deletes no backup does not write the index.
+/// Not redundant: covers a batch in which every candidate fails.
+#[cfg(windows)]
+#[test]
+fn test_batch_delete_with_no_deleted_backup_writes_no_index() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let folders = noted_backups(save_dir, 0..1);
+    let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+    fs::remove_file(&index_path).unwrap();
+    let held = hold_backup(&folders[0]);
+
+    let result = delete_backups_batch(save_dir, &[1], false, false);
+    drop(held);
+
+    assert_eq!(
+        result,
+        Err("Deleted 0 backups. 1 backup could not be deleted.".to_string())
+    );
+    assert!(!index_path.exists());
+}
+
+/// Requirement: a batch delete that matches no backup does not write the index.
+/// Not redundant: needs no held file, so it runs on every platform.
+#[test]
+fn test_batch_delete_that_matches_nothing_writes_no_index() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    noted_backups(save_dir, 0..1);
+    let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+    fs::remove_file(&index_path).unwrap();
+
+    assert_eq!(delete_backups_batch(save_dir, &[2], false, false), Ok(0));
+    assert!(!index_path.exists());
 }
 
 /// Tests that restore returns an error when the index file cannot be written.

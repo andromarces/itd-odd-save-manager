@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A note edit no longer creates the `.backups` folder.
 - A note edit checks that the backup folder exists. When the check does not find it, for example after a delete, the edit returns an error and stores nothing.
 - The batch delete dialog always opens with "Delete all except latest" and "Exclude locked backups" selected.
+- A batch delete that cannot delete every backup shows an error with the number deleted and the number failed, and reloads the list.
 
 ### Removed
 
