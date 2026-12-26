@@ -40,6 +40,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   let loadInFlight: Promise<void> | null = null;
   let loadInFlightLogs = false; // Whether the load in flight logs when it succeeds.
   let loadGeneration = 0;
+  let tableHasTemplate = true; // The first load replaces the "No backups found." template row.
   let pendingRefresh = false;
   let idleButtonText: string | null = null; // Set while the refresh button shows busy.
   let restoreRefreshFocus = (): void => {}; // Set with idleButtonText.
@@ -155,6 +156,11 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     const generation = ++loadGeneration;
     loadInFlightLogs = logLoaded;
     showRefreshBusy();
+    if (tableHasTemplate) {
+      tableHasTemplate = false;
+      elements.backupsList.innerHTML =
+        '<tr><td colspan="3" class="empty">Loading backups...</td></tr>';
+    }
 
     const promise: Promise<void> = (async () => {
       const list = await safeInvoke<BackupList>("get_backups_command", undefined, {

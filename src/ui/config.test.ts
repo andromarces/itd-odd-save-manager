@@ -1,12 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { createBackupsFeature } from "./backups";
 import { createConfigFeature } from "./config";
 import { renderAppShell, type AppElements } from "./dom";
 import type { AppConfig } from "./types";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(() => Promise.resolve(() => {})),
 }));
 
 /**
@@ -306,6 +311,80 @@ describe("config load failure", () => {
 
     expect(shown()).toEqual([false, false, "7"]);
     expect(elements.autoLaunchCheck.checked).toBe(true);
+  });
+
+  // Requirement: when the startup alert opens, the page behind it already shows the error status,
+  // the unknown controls, and a loading or failed backup list. Not redundant: the other tests read
+  // the page after the alert, and use a stand-in for the backup list.
+  it("sets the page before the startup alert opens", async () => {
+    vi.mocked(invoke).mockImplementation((command: string) =>
+      // The backup list load does not end, so the alert cannot see its result.
+      command === "get_config" ? Promise.reject(cause) : new Promise(() => {}),
+    );
+    const elements = createElements();
+    const backups = createBackupsFeature(elements);
+    const feature = createConfigFeature(elements, {
+      loadBackups: backups.loadBackups,
+      setRefreshAvailability: backups.setRefreshAvailability,
+    });
+    let shownAtAlert: unknown;
+    vi.mocked(alert).mockImplementation(() => {
+      shownAtAlert = {
+        status: elements.configStatus.textContent,
+        error: elements.configStatus.classList.contains("error"),
+        indeterminate: [
+          elements.autoLaunchCheck.indeterminate,
+          elements.autoCloseCheck.indeterminate,
+        ],
+        limit: elements.maxBackupsInput.value,
+        list: elements.backupsList.textContent?.trim(),
+      };
+    });
+
+    await feature.loadConfig();
+
+    expect(shownAtAlert).toEqual({
+      status: cause,
+      error: true,
+      indeterminate: [true, true],
+      limit: "",
+      list: "Loading backups...",
+    });
+    backups.destroy();
+  });
+
+  // Requirement: with unknown settings, a detected path fills the field and the settings error
+  // stays in the status line. Not redundant: the other path hint test has readable settings.
+  it("keeps the cause in the status line when a detected path fills the field", async () => {
+    vi.mocked(invoke).mockImplementation((command: string) =>
+      command === "get_config"
+        ? Promise.reject(cause)
+        : Promise.resolve(["C:\\Saves", "C:\\Other"]),
+    );
+    const elements = createElements();
+    const setRefreshAvailability = vi.fn();
+    const feature = createConfigFeature(elements, {
+      loadBackups: vi.fn().mockResolvedValue(undefined),
+      setRefreshAvailability,
+    });
+    const shown = () => [
+      elements.manualInput.value,
+      elements.configStatus.textContent,
+      elements.configStatus.classList.contains("error"),
+    ];
+    await feature.loadConfig();
+    setRefreshAvailability.mockClear();
+
+    elements.detectButton.click();
+    await vi.waitFor(() => expect(elements.detectButton.disabled).toBe(false));
+
+    expect(shown()).toEqual(["C:\\Saves", cause, true]);
+    expect(setRefreshAvailability).toHaveBeenCalledOnce();
+
+    elements.pathsList.querySelectorAll("button")[1].click();
+
+    expect(shown()).toEqual(["C:\\Other", cause, true]);
+    expect(setRefreshAvailability).toHaveBeenCalledTimes(2);
   });
 
   // Requirement: with unknown settings, Set Path with an empty or blank field shows the backend

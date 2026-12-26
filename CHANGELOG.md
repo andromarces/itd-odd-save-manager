@@ -87,6 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A backup index that exists but cannot be read is no longer replaced by an empty one, which lost all backup notes. Listing, note edits, lock changes, restores, and deletes show an error and change nothing. If the index becomes unreadable during a restore or a delete, the error says that the index was not updated. Automatic backups wait for the next save change.
 - A backup folder that cannot be read is no longer treated as empty.
 - A settings file that exists but cannot be read at startup is no longer replaced by default settings. The app says so at startup and in each refused settings save, shows no default value as saved, shows an error in place of the backup list, and makes no automatic backup until it is quit from the tray and started again.
+- The startup alert for a settings file that cannot be read opens after the page shows the error, and Auto Detect or a detected path no longer replaces that error in the status line.
 
 ### Removed
 
