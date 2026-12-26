@@ -1,18 +1,11 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   checkForbiddenPaths,
   checkGitignoreSanity,
-  checkRustfmt,
   checkRustSuppressions,
   checkSuppressionComments,
   classifyFiles,
-  findMissingDocComments,
   getAddedLines,
   getChangedFiles,
   hasSecretPattern,
@@ -211,102 +204,13 @@ describe("runEnforce diff reads", () => {
 
 describe("classifyFiles", () => {
   it("separates the JS/TS/framework and Rust files that the policy scans read", () => {
-    // Req: the suppression and doc-comment scans read JS/TS and Rust files, not prose or styles.
+    // Req: the suppression scan and the Rust steps read JS/TS and Rust files, not prose or styles.
     const files = ["src/a.ts", "src/lib.rs", "README.md", "styles.css", "app.vue", "b.mjs"];
     expect(classifyFiles(files)).toEqual({
       jsTs: ["src/a.ts", "app.vue", "b.mjs"],
       rust: ["src/lib.rs"],
     });
   });
-});
-
-describe("checkRustfmt", () => {
-  const files = Array.from({ length: 600 }, (_, i) => `src-tauri/src/generated/module_${i}.rs`);
-
-  it("checks every file in command lines below 8000 characters", () => {
-    // Req: a push of several hundred Rust files must not exceed the Windows command-line limit.
-    const run = vi.fn(() => ({ status: 0 }));
-
-    expect(checkRustfmt(files, run)).toBe(0);
-
-    const checked = [];
-    for (const [command, args] of run.mock.calls) {
-      expect([command, ...args].join(" ").length).toBeLessThan(8000);
-      expect(args.slice(0, 4)).toEqual(["--check", "--edition", "2021", "--"]);
-      checked.push(...args.slice(4));
-    }
-    expect(checked).toEqual(files);
-  });
-
-  it("fails when any batch fails and still checks the later batches", () => {
-    // Req: splitting the file list must not hide a format error or later diffs.
-    const run = vi.fn(() => ({ status: 0 })).mockReturnValueOnce({ status: 1 });
-
-    expect(checkRustfmt(files, run)).toBe(1);
-    expect(run.mock.calls.length).toBeGreaterThan(1);
-    expect(run.mock.calls.at(-1)[1].at(-1)).toBe(files.at(-1));
-  });
-
-  it("passes a path with a space to rustfmt as one argument, without a shell", () => {
-    // Req: a shell splits an unquoted path, which blocks a push of a formatted file.
-    const run = vi.fn(() => ({ status: 0 }));
-
-    checkRustfmt(["src-tauri/sp ace/a.rs"], run);
-
-    expect(run).toHaveBeenCalledWith(
-      "rustfmt",
-      expect.arrayContaining(["src-tauri/sp ace/a.rs"]),
-      expect.not.objectContaining({ shell: true }),
-    );
-  });
-
-  it("reports why rustfmt cannot start", () => {
-    // Req: without a shell, nothing else prints the reason for a rustfmt that cannot start.
-    const report = vi.spyOn(console, "error").mockImplementation(() => {});
-    const run = vi.fn(() => ({ status: null, error: new Error("spawnSync rustfmt ENOENT") }));
-
-    expect(checkRustfmt(["src-tauri/src/lib.rs"], run)).toBe(1);
-    expect(report).toHaveBeenCalledWith(expect.stringContaining("spawnSync rustfmt ENOENT"));
-    report.mockRestore();
-  });
-
-  // A cold start of rustfmt on a Windows runner can come close to the default timeout of 5 seconds.
-  it(
-    "checks a path that starts with a dash as a file, not as an option",
-    { timeout: 30_000 },
-    () => {
-      // Req: a formatted dash-led file passes and an unformatted one blocks the push; the fake runs of
-      // the other tests cannot show how rustfmt parses an argument.
-      // Starts real rustfmt processes, because the parsing of rustfmt is the behavior under test.
-      const cwd = mkdtempSync(path.join(tmpdir(), "rustfmt-dash-"));
-      let stdout = "";
-      let rustfmt = "rustfmt";
-      const run = (command, args) => {
-        expect(command).toBe("rustfmt");
-        const result = spawnSync(rustfmt, args, { cwd, encoding: "utf8" });
-        stdout = result.stdout;
-        return result;
-      };
-      try {
-        // With no rustfmt selected outside the checkout, the one that the checkout selects runs.
-        if (spawnSync("rustfmt", ["--version"], { cwd }).status !== 0) {
-          const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-          const found = spawnSync("rustup", ["which", "rustfmt"], { cwd: root, encoding: "utf8" });
-          rustfmt = found.stdout.trim();
-        }
-        // An empty configuration keeps rustfmt from using one of a parent or user directory.
-        writeFileSync(path.join(cwd, "rustfmt.toml"), "");
-        writeFileSync(path.join(cwd, "-ok.rs"), "fn main() {}\n");
-        writeFileSync(path.join(cwd, "-bad.rs"), "fn  main ( ) { }\n");
-
-        expect(checkRustfmt(["-ok.rs"], run)).toBe(0);
-        expect(checkRustfmt(["-bad.rs"], run)).not.toBe(0);
-        expect(stdout).toMatch(/Diff in .*-bad\.rs/);
-      } finally {
-        rmSync(cwd, { recursive: true, force: true });
-      }
-    },
-  );
 });
 
 describe("isForbiddenPath", () => {
@@ -392,57 +296,6 @@ describe("isSuppressed", () => {
   it("does not treat partial word matches as suppression markers", () => {
     // Req: the marker must appear as a whole word to avoid accidental suppression on unrelated identifiers.
     expect(isSuppressed("+  const noscanResult = true;")).toBe(false);
-  });
-});
-
-describe("findMissingDocComments", () => {
-  it("reports no violation for a named JS function preceded by a JSDoc block", () => {
-    // Req: named functions with JSDoc above them satisfy the documentation requirement.
-    const content =
-      "/**\n * Computes something.\n * @param {number} x Input.\n * @returns {number} Result.\n */\nfunction compute(x) {\n  return x * 2;\n}\n";
-    expect(findMissingDocComments(["src/compute.js"], () => content)).toEqual([]);
-  });
-
-  it("reports a violation for a named JS function with no documentation comment", () => {
-    // Req: named functions without any preceding comment are flagged.
-    const content = "function compute(x) {\n  return x * 2;\n}\n";
-    const violations = findMissingDocComments(["src/compute.js"], () => content);
-    expect(violations).toHaveLength(1);
-    expect(violations[0]).toMatchObject({ file: "src/compute.js", name: "compute" });
-  });
-
-  it("reports no violation for an exported const arrow function with JSDoc", () => {
-    // Req: exported arrow functions documented with JSDoc pass the check.
-    const content = "/**\n * Formats a string.\n */\nexport const format = (s) => s.trim();\n";
-    expect(findMissingDocComments(["src/format.ts"], () => content)).toEqual([]);
-  });
-
-  it("reports a violation for an exported const arrow function without JSDoc", () => {
-    // Req: exported arrow functions missing JSDoc are flagged.
-    const content = "export const format = (s) => s.trim();\n";
-    const violations = findMissingDocComments(["src/format.ts"], () => content);
-    expect(violations).toHaveLength(1);
-    expect(violations[0]).toMatchObject({ file: "src/format.ts", name: "format" });
-  });
-
-  it("reports no violation for a Rust pub fn preceded by a doc comment", () => {
-    // Req: Rust public functions with /// doc comments satisfy the documentation requirement.
-    const content = "/// Processes an item.\npub fn process(x: i32) -> i32 {\n    x\n}\n";
-    expect(findMissingDocComments(["src/lib.rs"], () => content)).toEqual([]);
-  });
-
-  it("reports a violation for a Rust pub fn without a preceding doc comment", () => {
-    // Req: Rust public functions without /// comments are flagged.
-    const content = "pub fn process(x: i32) -> i32 {\n    x\n}\n";
-    const violations = findMissingDocComments(["src/lib.rs"], () => content);
-    expect(violations).toHaveLength(1);
-    expect(violations[0]).toMatchObject({ file: "src/lib.rs", name: "process" });
-  });
-
-  it("does not flag anonymous callbacks as doc-comment violations", () => {
-    // Req: anonymous functions are out of scope to avoid false positives on callbacks.
-    const content = "const result = arr.map(function(x) { return x; });\n";
-    expect(findMissingDocComments(["src/utils.js"], () => content)).toEqual([]);
   });
 });
 
@@ -606,17 +459,29 @@ describe("runEnforce", () => {
     expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile: soundGitignore })).toBe(1);
   });
 
-  it.each([...REPO_WIDE_CHECKS, "rustfmt"])(
+  it.each([...REPO_WIDE_CHECKS, "pnpm run format:rust:check"])(
     "blocks a push when `%s` cannot start",
     (unstartable) => {
       // Req: a format or lint step without an exit status must not pass the push.
       const run = fakeRun({ changed: "src-tauri/src/lib.rs\0", unstartable });
-      const report = vi.spyOn(console, "error").mockImplementation(() => {});
 
       expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile: soundGitignore })).toBe(1);
-      report.mockRestore();
     },
   );
+
+  it.each([
+    ["blocks a push that changes a Rust file", "src-tauri/src/lib.rs\0", 1],
+    ["is not run when no Rust file changed", "src/a.ts\0", 0],
+  ])("a failing Rust format check %s", (_, changed, code) => {
+    // Req: the crate-wide Rust format check gates exactly the pushes that change a Rust file; no
+    // other test fails that script.
+    const failing = "pnpm run format:rust:check";
+    const run = fakeRun({ changed, failing });
+
+    expect(runEnforce({ run, log: vi.fn(), error: vi.fn(), readFile: soundGitignore })).toBe(code);
+    const ran = run.mock.calls.some(([command, args]) => [command, ...args].join(" ") === failing);
+    expect(ran).toBe(code === 1);
+  });
 
   it("skips only the diff-scoped checks and passes when no base can be resolved", () => {
     // Req: without a base, the diff-scoped checks are skipped and a sound checkout passes.
@@ -644,7 +509,7 @@ describe("runEnforce", () => {
     expect(exitCode).toBe(1);
     expect(run).toHaveBeenCalledTimes(2); // resolveBase + getChangedFiles only
     expect(readFile).not.toHaveBeenCalled(); // gitignore check was not reached
-    expect(error).toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith("Forbidden paths in the pushed changes: .env");
   });
 
   it("returns 0 when there are no changed files and the gitignore is sound", () => {
@@ -698,7 +563,7 @@ describe("runEnforce", () => {
     const exitCode = runEnforce({ run, log: vi.fn(), error, readFile });
 
     expect(exitCode).toBe(1);
-    expect(run).toHaveBeenCalledTimes(3); // no rustfmt or clippy invocations
+    expect(run).toHaveBeenCalledTimes(3); // no format or clippy invocations
     expect(error).toHaveBeenCalledWith(expect.stringContaining("suppression"));
   });
 

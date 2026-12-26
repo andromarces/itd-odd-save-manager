@@ -35,7 +35,7 @@ This document outlines how to build the ITD ODD Save Manager from source.
 
 ## Git Hooks
 
-Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) hook dispatcher and run automatically after `pnpm install`. The `prepare` script runs `scripts/install-hooks.mjs`, which clears a local `core.hooksPath` of exactly `.husky/_` and then runs `vp config --no-agent`. Project-owned hook scripts live in `.vite-hooks/`.
+Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) hook dispatcher and run automatically after `pnpm install`. The `prepare` script runs `vp config --no-agent`, which installs the dispatcher and sets `core.hooksPath` to `.vite-hooks/_`. Project-owned hook scripts live in `.vite-hooks/`.
 
 ### pre-commit
 
@@ -73,20 +73,20 @@ Steps run in this order, and the first failed step stops the hook:
    `eslint-disable-line`, or the `oxlint` form, and name the rule. A block comment is rejected. In
    Rust, use `#[expect(<lint>, reason = "...")]` on the item.
 5. **oxfmt format check**: runs `pnpm run format:oxfmt:check` on the whole checkout.
-6. **Rust format check**: runs `rustfmt --check` on the changed `.rs` files and the modules that they
-   declare.
+6. **Rust format check**: when a changed file is a `.rs` file, runs `pnpm run format:rust:check`,
+   which checks the format of the whole `src-tauri/` crate with `cargo fmt`.
 7. **oxlint**: runs `pnpm run lint` on the whole checkout. A warning fails the step. To suppress a
    false positive, use the JS/TS form in step 4.
-8. **Doc comment heuristic**: requires a comment before the function declarations that the script
-   matches, in the changed JS/TS/framework and Rust files. Class methods and private Rust functions
-   are manual review only.
-9. **Cargo clippy**: when a changed file is a `.rs` file, runs `cargo clippy` on the `src-tauri/`
+8. **Cargo clippy**: when a changed file is a `.rs` file, runs `cargo clippy` on the `src-tauri/`
    crate with warnings as errors. To suppress a false positive, use the Rust form in step 4.
 
 Accepted limits:
 
 - An `oxfmt` or `oxlint` error in an unchanged, uncommitted, or untracked non-ignored file blocks
   the push.
+- When a `.rs` file changed, a Rust format error in an unchanged or uncommitted file of the crate
+  also blocks the push.
+- A changed `.rs` file outside the module tree of the crate is not format-checked.
 - The Git submodule settings still apply, such as `diff.submodule`, `diff.ignoreSubmodules`, and
   `ignore` in `.gitmodules`. With `diff.submodule=diff`, the other diff settings also apply to the
   files of a submodule.
@@ -96,22 +96,6 @@ Accepted limits:
   hold `noscan` on the same line as the match.
 - The hook also runs on a branch deletion.
 - An error that exists only on a branch that is not checked out passes the hook.
-
-**Automated enforcement coverage:**
-
-| Check                                                 | Automated          |
-| ----------------------------------------------------- | ------------------ |
-| Formatting (JS/TS/markup/config/Rust)                 | Yes                |
-| Lint correctness (JS/TS/framework)                    | Yes                |
-| Rust lint (when Rust changed)                         | Yes                |
-| .env committed                                        | Yes                |
-| .gitignore protection                                 | Yes                |
-| Obvious secret leakage                                | Yes (heuristic)    |
-| Doc comment presence (matched function declarations)  | Yes (heuristic)    |
-| Doc comment presence (class methods, private Rust fn) | Manual review only |
-| KISS / YAGNI / DRY / SOLID                            | Manual review only |
-| TDD discipline / test organization                    | Manual review only |
-| Logging completeness                                  | Manual review only |
 
 3. **Build Frontend**
 
@@ -176,18 +160,6 @@ cargo --config "resolver.incompatible-rust-versions='fallback'" update -p tauri 
 ```
 
 The `fallback` setting makes Cargo prefer crate versions that support the version of the active toolchain, which `rust-toolchain.toml` selects. Cargo uses that version because `src-tauri/Cargo.toml` sets no `rust-version`. Without it, the update can lock a crate that needs a newer Rust. Cargo still picks a newer one when no other version matches. In its output, `(requires Rust ...)` without `available` marks a selected version that needs a newer Rust: look for this case. `(available: ..., requires Rust ...)` names a newer version that Cargo did not select, which is a safe result.
-
-## Migrating an Existing Clone
-
-Run these steps in a clone that used the previous Husky hooks:
-
-1. Pull the change: `git pull`.
-2. Remove the old installed tooling and the old Husky dispatcher.
-   - Windows (PowerShell): `Remove-Item -Recurse -Force node_modules, .husky`
-   - macOS: `rm -rf node_modules .husky`
-3. Reinstall: `pnpm install --frozen-lockfile`. The `prepare` script clears a local `core.hooksPath` of exactly `.husky/_`, then runs `vp config --no-agent`.
-4. Check the hooks: `git config core.hooksPath` must print `.vite-hooks/_`. A clone with another custom `core.hooksPath` keeps that value, and the Vite+ hooks stay inactive. To use them, remove the custom value, then run `pnpm exec vp hooks enable`.
-5. Verify the tools: `pnpm exec vp --version`, `pnpm run test:run`, `pnpm run lint`, `pnpm run build`.
 
 ## Verifying Reproducibility
 

@@ -18,7 +18,7 @@
     "format:oxfmt:check": "oxfmt --check",
     "format:rust": "cd src-tauri && cargo fmt",
     "format:rust:check": "cd src-tauri && cargo fmt --all -- --check",
-    "prepare": "node ./scripts/install-hooks.mjs"
+    "prepare": "vp config --no-agent"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0"
