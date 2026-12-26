@@ -79,12 +79,7 @@ jobs:
       - name: Report the leg
         id: leg
         shell: bash
-        run: |
-          case "$RUNNER_OS-${{ github.run_attempt }}" in
-            macOS-1) exit 0 ;;
-            macOS-2) exit 1 ;;
-          esac
-          echo "${{ matrix.platform }}=true" >> "$GITHUB_OUTPUT"
+        run: echo "${{ matrix.platform }}=true" >> "$GITHUB_OUTPUT"
 
   frontend-build:
     name: frontend-build
