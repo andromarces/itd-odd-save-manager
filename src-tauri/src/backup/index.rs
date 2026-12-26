@@ -22,7 +22,7 @@ pub(crate) fn lock_store() -> MutexGuard<'static, ()> {
     STORE_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 pub(crate) struct BackupIndex {
     // Sorted maps give equal indexes equal bytes, so an unchanged index is not written again.
     pub(crate) games: BTreeMap<u32, IndexEntry>,
@@ -39,7 +39,7 @@ impl BackupIndex {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub(crate) struct IndexEntry {
     pub(crate) last_hash: String,
     pub(crate) last_source_size: u64,
