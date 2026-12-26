@@ -146,9 +146,12 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
 
     let _store_lock = lock_store();
     let mut backups_created = false;
-    let backup_root = ensure_backup_root(save_dir)
-        .inspect_err(|e| error!("Failed to create the backup folder: {}", e));
-    if let Ok(backup_root) = backup_root {
+    if let Ok(backup_root) = ensure_backup_root(save_dir).inspect_err(|e| {
+        error!(
+            "Failed to create the backup folder in {:?}: {}",
+            save_dir, e
+        )
+    }) {
         remove_stale_staging_dirs(&backup_root);
         let mut index = load_index(&backup_root);
         let loaded = index.clone();
@@ -205,9 +208,9 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
 /// Returns `true` if at least one backup was successfully created during the scan.
 pub(crate) fn scan_and_backup_existing(save_dir: &Path, limit: usize) -> bool {
     info!("Performing initial scan of {:?}", save_dir);
-    let entries =
-        std::fs::read_dir(save_dir).inspect_err(|e| error!("Failed to scan {:?}: {}", save_dir, e));
-    if let Ok(entries) = entries {
+    if let Ok(entries) = std::fs::read_dir(save_dir)
+        .inspect_err(|e| error!("Failed to read the save folder {:?}: {}", save_dir, e))
+    {
         let mut pending_games = HashSet::new();
         let entries = entries.filter_map(|entry| {
             entry
@@ -644,6 +647,46 @@ mod tests {
             elapsed < std::time::Duration::from_secs(2),
             "Initial scan should happen promptly, but took {:?}",
             elapsed
+        );
+    }
+
+    /// Requirement: a failed creation of the backup folder gives one error entry.
+    /// Not redundant: no other test makes `ensure_backup_root` fail in a batch.
+    #[test]
+    fn test_batch_logs_backup_root_failure() {
+        let dir = tempdir().unwrap();
+        let not_a_folder = dir.path().join("file");
+        std::fs::write(&not_a_folder, "data").unwrap();
+
+        let (created, entries) = crate::test_log::capture(|| {
+            perform_batch_backups(&not_a_folder, &HashSet::from([0]), 100)
+        });
+
+        assert!(!created);
+        assert!(
+            matches!(&entries[..], [(log::Level::Error, m)] if m.starts_with("Failed to create the backup folder")),
+            "unexpected entries: {entries:#?}"
+        );
+    }
+
+    /// Requirement: a failed read of the save folder gives one error entry.
+    /// Not redundant: no other test scans a folder that cannot be read.
+    #[test]
+    fn test_scan_logs_read_dir_failure() {
+        let dir = tempdir().unwrap();
+
+        let (created, entries) =
+            crate::test_log::capture(|| scan_and_backup_existing(&dir.path().join("missing"), 100));
+
+        assert!(!created);
+        assert!(
+            entries
+                .iter()
+                .filter(|(level, m)| *level == log::Level::Error
+                    && m.starts_with("Failed to read the save folder"))
+                .count()
+                == 1,
+            "unexpected entries: {entries:#?}"
         );
     }
 }

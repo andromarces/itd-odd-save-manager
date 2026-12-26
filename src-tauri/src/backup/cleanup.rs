@@ -153,7 +153,7 @@ pub(crate) fn enforce_backup_limit(
             for backup in to_delete {
                 let path = PathBuf::from(&backup.path);
                 if path.exists() {
-                    fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+                    delete_backup_folder(&path)?;
                     index.prune_deleted(&backup.filename);
                 }
             }

@@ -299,6 +299,7 @@ pub(crate) fn perform_backup_for_game_internal(
     let base_name = filename_utils::format_backup_folder_name(game_number, source.modified_dt);
     let folder_name = create_backup_folder(&paths, backup_root, &base_name, &hash)?;
     let target_dir = backup_root.join(&folder_name);
+    log::info!("Created backup for game {}: {:?}", game_number, target_dir);
 
     // 4. Enforce the limit, only now that the new backup is complete. `backups` was listed before
     // the copy: it can name the new folder when that folder was removed after the listing, and a

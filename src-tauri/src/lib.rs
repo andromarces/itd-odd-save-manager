@@ -6,13 +6,18 @@ mod commands;
 mod config;
 pub mod filename_utils;
 mod game_manager;
+mod logger;
 mod save_paths;
+mod startup_log;
+#[cfg(test)]
+mod test_log;
 mod tray;
 mod watcher;
 mod window;
 mod wrapper_launch;
 
 use config::{AppConfig, ConfigState};
+use startup_log::startup_log;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -29,33 +34,37 @@ use window::show_main_window;
 pub struct MonitorInvalidator(pub Arc<AtomicBool>);
 
 /// Initializes the configuration, performing auto-detection if necessary.
-fn bootstrap_config(config_path: &Path) -> AppConfig {
-    #[cfg(target_os = "windows")]
-    let mut config = config::load_config_from_path(config_path);
-    #[cfg(not(target_os = "windows"))]
-    let config = config::load_config_from_path(config_path);
+///
+/// Runs before the logger exists, so it returns its log messages for `startup_log::replay`.
+fn bootstrap_config(config_path: &Path) -> (AppConfig, Vec<startup_log::Message>) {
+    startup_log::capture(|| {
+        #[cfg(target_os = "windows")]
+        let mut config = config::load_config_from_path(config_path);
+        #[cfg(not(target_os = "windows"))]
+        let config = config::load_config_from_path(config_path);
 
-    // Auto-detect save path if not set (Windows only)
-    #[cfg(target_os = "windows")]
-    if config.save_path.is_none() {
-        if let Some(path) = save_paths::detect_windows_local_save_path() {
-            let path_str = path.to_string_lossy().to_string();
-            log::info!("Auto-detected save path: {}", path_str);
-            config.save_path = Some(path_str);
-            if let Err(e) = config::save_config_to_path(&config, config_path) {
-                log::error!("Failed to save auto-detected config: {}", e);
+        // Auto-detect save path if not set (Windows only)
+        #[cfg(target_os = "windows")]
+        if config.save_path.is_none() {
+            if let Some(path) = save_paths::detect_windows_local_save_path() {
+                let path_str = path.to_string_lossy().to_string();
+                startup_log!(Info, "Auto-detected save path: {}", path_str);
+                config.save_path = Some(path_str);
+                if let Err(e) = config::save_config_to_path(&config, config_path) {
+                    startup_log!(Error, "Failed to save auto-detected config: {}", e);
+                }
             }
         }
-    }
 
-    config
+        config
+    })
 }
 
 /// Runs the Tauri application entry point.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let config_path = config::get_config_path();
-    let initial_config = bootstrap_config(&config_path);
+    let (initial_config, startup_messages) = bootstrap_config(&config_path);
     let watcher = FileWatcher::new(initial_config.max_backups_per_game);
 
     // Check for wrapper mode (Steam Launch Options: "Manager.exe" %command%)
@@ -71,14 +80,11 @@ pub fn run() {
         .manage(watcher)
         .manage(MonitorInvalidator(Arc::new(AtomicBool::new(false))))
         .setup(move |app| {
-            // Logger setup
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
+            // Logger setup. A log that cannot be created must not stop the app.
+            if let Err(e) = logger::register(app.handle()) {
+                wrapper_launch::debug_output(&format!("Failed to set up the log: {e}"));
             }
+            startup_log::replay(startup_messages);
 
             // Set before the frontend can start the watcher.
             let app_handle = app.handle().clone();
@@ -99,7 +105,9 @@ pub fn run() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(1));
-                    let _ = async_runtime::block_on(game_manager::launch_game(handle));
+                    if let Err(e) = async_runtime::block_on(game_manager::launch_game(handle)) {
+                        log::warn!("Failed to auto-launch the game: {}", e);
+                    }
                 });
             }
 
@@ -111,13 +119,16 @@ pub fn run() {
 
                 match window.hide() {
                     Ok(_) => {
-                        let _ = window
+                        if let Err(e) = window
                             .app_handle()
                             .notification()
                             .builder()
                             .title("ITD ODD Save Manager")
                             .body("App minimized into the tray")
-                            .show();
+                            .show()
+                        {
+                            log::warn!("Failed to show the tray notification: {}", e);
+                        }
                     }
                     Err(e) => {
                         log::error!("Failed to hide window: {}", e);
@@ -164,7 +175,7 @@ mod tests {
             .join("IntoTheDeadOurDarkestDays");
         fs::create_dir_all(&expected_save_path).expect("failed to create mock save dir");
 
-        let config = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
+        let (config, _) = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
 
         assert_eq!(
             config.save_path,
@@ -196,8 +207,93 @@ mod tests {
         let detected_path = mock_profile.join("AppData/LocalLow/PikPok/IntoTheDeadOurDarkestDays");
         fs::create_dir_all(&detected_path).expect("failed to create mock save dir");
 
-        let config = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
+        let (config, _) = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
 
         assert_eq!(config.save_path, Some("C:\\Custom\\Path".to_string()));
+    }
+
+    /// Returns whether `entries` holds exactly the expected levels and message prefixes, in order.
+    fn assert_entries(entries: &[(log::Level, String)], expected: &[(log::Level, &str)]) {
+        assert!(
+            entries.len() == expected.len()
+                && entries
+                    .iter()
+                    .zip(expected)
+                    .all(|((level, message), (want, prefix))| {
+                        level == want && message.starts_with(prefix)
+                    }),
+            "unexpected entries: {entries:#?}"
+        );
+    }
+
+    /// Requirement: a damaged settings file gives an error entry after the logger exists, also when
+    /// auto-detection then rewrites the file, and each startup message reaches the log once.
+    /// Not redundant: the other bootstrap tests do not observe the messages.
+    #[test]
+    fn bootstrap_config_returns_each_message_of_a_damaged_file_once() {
+        use log::Level::{Error, Info};
+
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let mock_profile = temp_dir.path().join("UserProfile");
+        let config_path = temp_dir.path().join("config.json");
+        std::fs::create_dir_all(
+            mock_profile.join("AppData/LocalLow/PikPok/IntoTheDeadOurDarkestDays"),
+        )
+        .expect("failed to create mock save dir");
+        std::fs::write(&config_path, "{trunc").expect("failed to write damaged config");
+
+        let ((_, messages), early) = test_log::capture(|| {
+            with_userprofile(&mock_profile, || bootstrap_config(&config_path))
+        });
+        assert!(
+            early.is_empty(),
+            "nothing can be logged before the logger: {early:#?}"
+        );
+
+        let ((), entries) = test_log::capture(|| startup_log::replay(messages));
+        assert_entries(
+            &entries,
+            &[
+                (Info, "Loading configuration from:"),
+                (Error, "Failed to parse Configuration file"),
+                (Info, "Auto-detected save path:"),
+                (Error, "Damaged file"),
+                (Info, "Configuration is up to date"),
+            ],
+        );
+        assert!(entries[3].1.contains("preserved at"));
+    }
+
+    /// Requirement: a read error of the settings file and a failed save of the detected path are
+    /// returned as errors.
+    /// Not redundant: the damaged-file test covers only a successful save.
+    #[test]
+    fn bootstrap_config_returns_read_and_save_errors() {
+        use log::Level::{Error, Info};
+
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let mock_profile = temp_dir.path().join("UserProfile");
+        // A folder at the settings path can be neither read nor replaced.
+        let config_path = temp_dir.path().join("config.json");
+        std::fs::create_dir(&config_path).expect("failed to create folder");
+        std::fs::create_dir_all(
+            mock_profile.join("AppData/LocalLow/PikPok/IntoTheDeadOurDarkestDays"),
+        )
+        .expect("failed to create mock save dir");
+
+        let (_, messages) = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
+
+        let ((), entries) = test_log::capture(|| startup_log::replay(messages));
+        assert_entries(
+            &entries,
+            &[
+                (Info, "Loading configuration from:"),
+                (Error, "Failed to read Configuration file"),
+                (Info, "Auto-detected save path:"),
+                (Error, "Failed to read"),
+                (Error, "Failed to write config file:"),
+                (Error, "Failed to save auto-detected config:"),
+            ],
+        );
     }
 }

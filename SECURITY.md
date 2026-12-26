@@ -28,4 +28,4 @@ All official releases are built via GitHub Actions. The integrity of the downloa
 This application is designed to be local-first. It does not send analytics or telemetry.
 
 - **Updates**: Automatic updates are not currently implemented.
-- **Cloud Sync**: No cloud sync is currently implemented. All files remain on the local disk.
+- **Cloud Sync**: No cloud sync is currently implemented. The app uploads nothing.

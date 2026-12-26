@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SHA-256 hex validation test for backup file hashing.
 - `.gitattributes` file.
 - Arrow, Home, and End keys move between the tabs.
+- Release builds write a local log at level `info`, capped at about 1 MB. It holds times, file and folder paths (which can include the Windows user name), and game settings values. It records what the app does, such as backups made, restored, or deleted, game launch, start, and exit, and errors. It does not hold note text, and it is not transmitted.
 
 ### Changed
 

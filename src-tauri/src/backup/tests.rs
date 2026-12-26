@@ -1252,3 +1252,66 @@ fn test_note_edit_for_deleted_backup_fails() {
         assert_eq!(index_modified(save_dir), aged);
     }
 }
+
+/// Returns the number of info entries that name `folder`, and fails if any entry holds `note`.
+fn info_entries_naming(entries: &[(log::Level, String)], folder: &str, note: &str) -> usize {
+    assert!(
+        entries.iter().all(|(_, message)| !message.contains(note)),
+        "note text was logged: {entries:#?}"
+    );
+    entries
+        .iter()
+        .filter(|(level, message)| *level == log::Level::Info && message.contains(folder))
+        .count()
+}
+
+/// Returns the folder name of a backup path.
+fn folder_name(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// Requirement: each created backup, and each backup that the limit deletes, gives one info entry
+/// without note text.
+/// Not redundant: no other test observes the log of a creation or of a limit deletion.
+#[test]
+fn test_creation_and_limit_deletion_log_each_backup_once() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let save = save_dir.join("gamesave_0.sav");
+    let create =
+        || crate::test_log::capture(|| perform_backup_for_game(save_dir, 0, 1).unwrap().unwrap());
+
+    write_save(&save, "one", 0);
+    let (first, entries) = create();
+    let first = folder_name(&first);
+    assert_eq!(info_entries_naming(&entries, &first, "private note"), 1);
+
+    set_backup_note(save_dir, &first, Some("private note".to_string())).unwrap();
+    write_save(&save, "two", 10);
+    let (second, entries) = create();
+    assert_eq!(
+        info_entries_naming(&entries, &folder_name(&second), "private note"),
+        1
+    );
+    assert_eq!(info_entries_naming(&entries, &first, "private note"), 1);
+}
+
+/// Requirement: a restore and a single deletion each give one info entry without note text.
+/// Not redundant: the restore and delete tests do not observe the log.
+#[test]
+fn test_restore_and_deletion_log_the_backup_once() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    write_save(&save_dir.join("gamesave_0.sav"), "one", 0);
+    let backup = perform_backup_for_game(save_dir, 0, 100).unwrap().unwrap();
+    let name = folder_name(&backup);
+    set_backup_note(save_dir, &name, Some("private note".to_string())).unwrap();
+
+    let (result, entries) = crate::test_log::capture(|| restore_backup(&backup, save_dir));
+    result.unwrap();
+    assert_eq!(info_entries_naming(&entries, &name, "private note"), 1);
+
+    let (result, entries) = crate::test_log::capture(|| delete_backup(save_dir, &backup));
+    result.unwrap();
+    assert_eq!(info_entries_naming(&entries, &name, "private note"), 1);
+}
