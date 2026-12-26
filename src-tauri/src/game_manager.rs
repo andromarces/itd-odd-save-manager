@@ -1,11 +1,10 @@
 // ITD ODD Save Manager by andromarces
 
-use crate::MonitorInvalidator;
 use crate::config::ConfigState;
 use crate::watcher::{FileWatcher, resolve_watch_target, scan_and_backup_existing};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
@@ -18,15 +17,44 @@ const GAME_APP_ID: &str = "2239710";
 // or differs significantly, detection will fail.
 const PROCESS_NAME_PART: &str = "intothedead"; // Lowercase match
 
+/// Signals the process monitor to invalidate its game-running state, and wakes it.
+///
+/// The flag is written to `true` by `set_game_settings` when `auto_close` transitions from
+/// enabled to disabled. Read and cleared atomically by the monitor loop after each process scan,
+/// before the scan result is applied, so `game_was_running` is never stale across a disable event.
+/// The other fields hold a wake that no wait has used yet.
+#[derive(Default)]
+pub struct MonitorInvalidator(pub Arc<AtomicBool>, Mutex<bool>, Condvar);
+
+impl MonitorInvalidator {
+    /// Ends the current `wait`, or the next one if none runs.
+    pub(crate) fn wake(&self) {
+        let Self(_, woken, signal) = self;
+        *woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        signal.notify_one();
+    }
+
+    /// Blocks until a `wake`, at most for `timeout`, and uses up that wake.
+    pub(crate) fn wait(&self, timeout: Duration) {
+        let Self(_, woken, signal) = self;
+        let guard = woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut guard, _) = signal
+            .wait_timeout_while(guard, timeout, |woken| !*woken)
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = false;
+    }
+}
+
 /// Checks if the process name matches the game we are looking for.
 ///
 /// This is a heuristic that checks if the process name contains the target string (case-insensitive).
 fn is_game_process(name: &str) -> bool {
-    name.to_ascii_lowercase().contains(PROCESS_NAME_PART)
+    name.as_bytes()
+        .windows(PROCESS_NAME_PART.len())
+        .any(|part| part.eq_ignore_ascii_case(PROCESS_NAME_PART.as_bytes()))
 }
 
 /// Initiates game launch via Steam protocol.
-#[tauri::command(rename_all = "snake_case")]
 pub async fn launch_game<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     log::info!("Launching game via Steam...");
     match app
@@ -122,12 +150,12 @@ pub(crate) fn back_up_before_exit(config_state: &ConfigState, watcher: &FileWatc
 /// Initiates the background process monitor.
 ///
 /// The process scan only executes when `auto_close` is enabled. When disabled,
-/// the thread sleeps at a reduced rate without incurring scan cost.
+/// the thread waits without incurring scan cost, until `auto_close` is enabled.
 ///
 /// `game_was_running` is cleared atomically whenever `set_game_settings` disables
 /// `auto_close`, including fast disable/re-enable cycles that complete entirely
 /// within the 5-second sleep. The signal is written by the config path and read
-/// via `MonitorInvalidator` at the start of each enabled iteration.
+/// via `MonitorInvalidator` after the process scan of each enabled iteration.
 pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
     log::info!("Starting game process monitor...");
     let invalidator: Arc<_> = {
@@ -182,7 +210,8 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
                 thread::sleep(Duration::from_secs(5));
             } else {
                 game_was_running = false;
-                thread::sleep(Duration::from_secs(30));
+                app.state::<MonitorInvalidator>()
+                    .wait(Duration::from_secs(30));
             }
         }
     });
@@ -190,14 +219,15 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MonitorAction, apply_monitor_tick, back_up_before_exit, is_game_process};
-    use crate::MonitorInvalidator;
-    use crate::config::{AppConfig, ConfigState, signal_invalidator_if_disabled};
+    use super::{
+        MonitorAction, MonitorInvalidator, apply_monitor_tick, back_up_before_exit, is_game_process,
+    };
+    use crate::config::{AppConfig, ConfigState, signal_monitor};
     use crate::watcher::FileWatcher;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc::channel;
-    use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
     use tempfile::tempdir;
 
@@ -307,7 +337,37 @@ mod tests {
     }
 
     fn make_inv() -> MonitorInvalidator {
-        MonitorInvalidator(Arc::new(AtomicBool::new(false)))
+        MonitorInvalidator::default()
+    }
+
+    /// Requirement: turning auto-close on wakes the monitor, also before it waits, and only once.
+    /// Saving settings that do not turn it on wakes nothing.
+    /// Not redundant: no other test waits on the monitor signal.
+    #[test]
+    fn test_enabling_auto_close_wakes_the_monitor_once() {
+        const SHORT: Duration = Duration::from_millis(50);
+        const LONG: Duration = Duration::from_secs(5);
+        let inv = make_inv();
+        let waited = |timeout| {
+            let start = std::time::Instant::now();
+            inv.wait(timeout);
+            start.elapsed()
+        };
+
+        for (was, now) in [(false, false), (true, true), (true, false)] {
+            signal_monitor(was, now, &inv);
+            assert!(waited(SHORT) >= SHORT, "{was} to {now} must not wake");
+        }
+
+        signal_monitor(false, true, &inv);
+        assert!(waited(LONG) < LONG, "a wake before the wait was lost");
+        assert!(waited(SHORT) >= SHORT, "a wake must be used once");
+
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| waited(LONG));
+            signal_monitor(false, true, &inv);
+            assert!(waiter.join().unwrap() < LONG, "no wake during the wait");
+        });
     }
 
     /// Tests that process matching is case-insensitive.
@@ -371,7 +431,7 @@ mod tests {
         let mut gwr = true;
 
         // Config setter disables auto_close (true -> false transition)
-        signal_invalidator_if_disabled(true, false, &inv);
+        signal_monitor(true, false, &inv);
 
         // Monitor tick: game is no longer running, but invalidation signal must clear
         // gwr before the exit check, so the result must be NoChange not GameExited.
@@ -400,7 +460,7 @@ mod tests {
         let mut gwr = false;
 
         // Disable signal fired, then auto_close re-enabled
-        signal_invalidator_if_disabled(true, false, &inv);
+        signal_monitor(true, false, &inv);
 
         // First tick: game still running, signal consumed and clears gwr (was already false)
         apply_monitor_tick(&mut gwr, true, &inv.0);

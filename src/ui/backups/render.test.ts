@@ -11,8 +11,6 @@ function createBackup(overrides: Partial<BackupInfo> = {}): BackupInfo {
     path: "C:\\Backups\\gamesave_1.sav",
     filename: "gamesave_1.sav",
     original_filename: "gamesave_1.sav",
-    original_path: "C:\\Saves\\gamesave_1.sav",
-    size: 1024,
     modified: "2026-01-09T03:04:08",
     game_number: 0,
     locked: false,

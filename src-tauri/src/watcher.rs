@@ -1,9 +1,8 @@
 // ITD ODD Save Manager by andromarces
 
-use crate::backup::common::BACKUP_DIR_NAME;
 use crate::backup::{
-    ListingError, ensure_backup_root, load_index, lock_store, perform_backup_for_game_internal,
-    remove_stale_staging_dirs, save_index,
+    BACKUP_DIR_NAME, ListingError, ensure_backup_root, load_index, lock_store,
+    perform_backup_for_game_internal, remove_stale_staging_dirs, save_index,
 };
 use crate::filename_utils;
 use log::{error, info, warn};
@@ -265,12 +264,6 @@ fn scan_into(save_dir: &Path, limit: usize, pending_games: &mut HashSet<u32>) ->
                 .ok()
         });
         for entry in entries {
-            if let Some(name) = entry.file_name().to_str()
-                && !name.starts_with("gamesave_")
-            {
-                continue;
-            }
-
             if let Some(info) = filename_utils::parse_path(&entry.path())
                 && !info.is_bak
             {
@@ -364,7 +357,7 @@ mod tests {
     struct ClearFailingGames;
     impl Drop for ClearFailingGames {
         fn drop(&mut self) {
-            crate::backup::listing::FAILING_GAMES.with(|games| games.borrow_mut().clear());
+            crate::backup::FAILING_GAMES.with(|games| games.borrow_mut().clear());
         }
     }
 
@@ -373,7 +366,7 @@ mod tests {
     /// Not redundant: no other test combines a failing folder with a multi-game batch.
     #[test]
     fn test_batch_listing_error_in_one_game_keeps_other_game_limit() {
-        use crate::backup::listing::FAILING_GAMES;
+        use crate::backup::FAILING_GAMES;
         use jiff::{civil::date, tz::TimeZone};
 
         let dir = tempdir().unwrap();
@@ -778,7 +771,7 @@ mod tests {
     /// normal listing path and on the per-game fallback path.
     #[test]
     fn test_scan_logs_missing_index_once() {
-        use crate::backup::listing::FAILING_GAMES;
+        use crate::backup::FAILING_GAMES;
 
         let _reset = ClearFailingGames;
         for failing_listing in [false, true] {
@@ -995,7 +988,7 @@ mod tests {
     /// Not redundant: the other listing test fails one backup folder, not `.backups`.
     #[test]
     fn test_batch_with_unreadable_backup_folder_keeps_games() {
-        use crate::backup::listing::FAILING_GAMES;
+        use crate::backup::FAILING_GAMES;
 
         let _reset = ClearFailingGames;
 

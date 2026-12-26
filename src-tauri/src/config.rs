@@ -1,8 +1,7 @@
 // ITD ODD Save Manager by andromarces
 
-use crate::MonitorInvalidator;
 use crate::atomic_file::{Loaded, load_json, write_atomic};
-use crate::commands::run_blocking;
+use crate::game_manager::MonitorInvalidator;
 use crate::startup_log::startup_log;
 use crate::watcher::FileWatcher;
 use serde::{Deserialize, Serialize};
@@ -12,7 +11,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State};
 
 /// Configuration structure for the application.
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -141,37 +139,6 @@ pub fn load_config_from_path(path: &Path) -> AppConfig {
             }
         }
     }
-}
-
-/// Validates if the provided string is a valid path (file or directory).
-///
-/// If the path itself does not exist, it only accepts it if it looks like a file
-/// (has an extension) and its parent directory exists.
-fn is_valid_path(path: &str) -> bool {
-    let p = Path::new(path);
-    if p.exists() {
-        return true;
-    }
-    // Only accept non-existent file paths if parent exists
-    if let Some(parent) = p.parent()
-        && parent.exists()
-    {
-        // Heuristic: if it has an extension, treat as file path
-        return p.extension().is_some();
-    }
-    false
-}
-
-/// Retrieves the current application configuration. An error if the settings file was not read
-/// at startup.
-///
-/// # Returns
-///
-/// * `Result<AppConfig, String>` - The current configuration or an error message.
-#[tauri::command(rename_all = "snake_case")]
-pub async fn get_config(state: State<'_, ConfigState>) -> Result<AppConfig, String> {
-    log::info!("Retrieving configuration");
-    read_config(&state)
 }
 
 /// Returns a copy of the configuration that the running app uses.
@@ -304,35 +271,8 @@ pub(crate) fn apply_game_settings(
     Ok(auto_close_was_enabled)
 }
 
-/// Sets the save path in the configuration, persists it, and updates the watcher.
-///
-/// Normalizes the input path to a directory. If a file path is provided,
-/// its parent directory is used.
-///
-/// # Arguments
-///
-/// * `path` - The user-provided path string.
-///
-/// # Returns
-///
-/// * `Result<String, String>` - The normalized path string on success, or an error message.
-#[tauri::command(rename_all = "snake_case")]
-pub async fn set_save_path(app: AppHandle, path: String) -> Result<String, String> {
-    log::info!("Attempting to set save path to: {}", path);
-
-    run_blocking(move || {
-        apply_save_path(
-            &app.state::<ConfigState>(),
-            &app.state::<FileWatcher>(),
-            &get_config_path(),
-            &path,
-        )
-    })
-    .await
-}
-
 /// Validates `path`, then watches and persists its folder. Returns the normalized folder.
-fn apply_save_path(
+pub(crate) fn apply_save_path(
     config_state: &ConfigState,
     watcher: &FileWatcher,
     config_path: &Path,
@@ -341,8 +281,11 @@ fn apply_save_path(
     // First, so that a settings file that was not read is the one cause, also for a mistyped path.
     read_config(config_state)?;
 
-    // Validate using the refined rule (path exists OR non-existent file with existing parent)
-    if !is_valid_path(path) {
+    // A folder that exists is accepted, and so is a file that exists or can be created in one.
+    let Some(final_path) = crate::filename_utils::normalize_to_directory(Path::new(path))
+        .ok()
+        .filter(|folder| folder.exists())
+    else {
         log::warn!(
             "Validation failed: Path (or its parent) does not exist or is an invalid directory entry"
         );
@@ -350,13 +293,7 @@ fn apply_save_path(
             "The provided path must exist, or be a new file path within an existing directory."
                 .to_string(),
         );
-    }
-
-    let path_buf = PathBuf::from(path);
-
-    // Normalize to directory using shared helper
-    let final_path = crate::filename_utils::normalize_to_directory(&path_buf)
-        .map_err(|e| format!("Invalid path: {}", e))?;
+    };
 
     let final_path_str = final_path.to_string_lossy().to_string();
     log::info!("Normalized save path to: {}", final_path_str);
@@ -372,60 +309,20 @@ fn apply_save_path(
     Ok(final_path_str)
 }
 
-/// Signals the monitor invalidator when `auto_close` transitions from enabled to disabled.
+/// Signals the monitor when `auto_close` changes: a change to disabled invalidates its
+/// game-running state, and a change to enabled wakes it.
 ///
-/// No-op for all other transition combinations (`false→false`, `false→true`, `true→true`).
-pub(crate) fn signal_invalidator_if_disabled(
+/// No-op without a change (`false→false`, `true→true`).
+pub(crate) fn signal_monitor(
     was_enabled: bool,
     now_enabled: bool,
     invalidator: &MonitorInvalidator,
 ) {
     if was_enabled && !now_enabled {
         invalidator.0.store(true, Ordering::Relaxed);
+    } else if !was_enabled && now_enabled {
+        invalidator.wake();
     }
-}
-
-/// Sets the game launch and auto-close settings.
-///
-/// When `auto_close` transitions from enabled to disabled, signals the process
-/// monitor via `MonitorInvalidator` to clear any stale game-running state.
-///
-/// # Arguments
-///
-/// * `auto_launch_game` - Enable/disable auto-launch.
-/// * `auto_close` - Enable/disable auto-close.
-/// * `max_backups_per_game` - The limit for backups per game.
-#[tauri::command(rename_all = "snake_case")]
-pub async fn set_game_settings(
-    app: AppHandle,
-    auto_launch_game: bool,
-    auto_close: bool,
-    max_backups_per_game: usize,
-) -> Result<(), String> {
-    log::info!(
-        "Setting game settings: auto_launch={}, auto_close={}, max_backups={}",
-        auto_launch_game,
-        auto_close,
-        max_backups_per_game
-    );
-
-    run_blocking(move || {
-        let auto_close_was_enabled = apply_game_settings(
-            &app.state::<ConfigState>(),
-            &app.state::<FileWatcher>(),
-            &get_config_path(),
-            auto_launch_game,
-            auto_close,
-            max_backups_per_game,
-        )?;
-        signal_invalidator_if_disabled(
-            auto_close_was_enabled,
-            auto_close,
-            &app.state::<MonitorInvalidator>(),
-        );
-        Ok(())
-    })
-    .await
 }
 
 /// Serializes and writes the configuration to a specific path. A file that already holds the
@@ -476,47 +373,51 @@ mod tests {
         assert_eq!(config.max_backups_per_game, 100);
     }
 
-    /// Tests that an invalid path string returns false.
+    /// Requirement: Set Path accepts an existing folder or file and a new file name in an existing
+    /// folder, and rejects every other input with one message, a bare file name included.
+    /// Not redundant: no other test sends these input classes through the path validation.
     #[test]
-    fn test_validate_path_invalid() {
-        assert!(!is_valid_path("::invalid::path::??"));
-    }
+    fn test_save_path_validation_by_input_class() {
+        let temp = tempdir().unwrap();
+        let folder = temp.path().to_string_lossy().to_string();
+        let file = temp.path().join("test.sav");
+        File::create(&file).unwrap();
+        let config_path = temp.path().join("config.json");
+        let cs = make_config_state(None);
+        let watcher = FileWatcher::new(100);
+        let apply = |path: &str| apply_save_path(&cs, &watcher, &config_path, path);
 
-    /// Tests that a valid directory path returns true.
-    #[test]
-    fn test_validate_path_valid_dir() {
-        let temp_dir = tempdir().expect("failed to create temp dir");
-        let path_str = temp_dir.path().to_string_lossy().to_string();
-        assert!(is_valid_path(&path_str));
-    }
+        for accepted in [
+            temp.path().to_path_buf(),
+            file,
+            temp.path().join("future.sav"),
+        ] {
+            let accepted = accepted.to_string_lossy();
+            assert_eq!(apply(&accepted), Ok(folder.clone()), "{accepted}");
+        }
+        watcher.stop();
 
-    /// Tests that a non-existent file path with an existing parent returns true.
-    #[test]
-    fn test_validate_path_non_existent_file_with_parent() {
-        let temp_dir = tempdir().expect("failed to create temp dir");
-        let future_file = temp_dir.path().join("future.sav");
-        let path_str = future_file.to_string_lossy().to_string();
-        assert!(is_valid_path(&path_str));
-    }
-
-    /// Tests that a non-existent directory path returns false.
-    #[test]
-    fn test_validate_path_non_existent_dir_with_parent() {
-        let temp_dir = tempdir().expect("failed to create temp dir");
-        let future_dir = temp_dir.path().join("future_dir");
-        // No extension, should be treated as directory
-        let path_str = future_dir.to_string_lossy().to_string();
-        assert!(!is_valid_path(&path_str));
-    }
-
-    /// Tests that a valid file path returns true.
-    #[test]
-    fn test_validate_path_valid_file() {
-        let temp_dir = tempdir().expect("failed to create temp dir");
-        let file_path = temp_dir.path().join("test.sav");
-        File::create(&file_path).unwrap();
-        let path_str = file_path.to_string_lossy().to_string();
-        assert!(is_valid_path(&path_str));
+        let missing_folder = temp.path().join("future_dir");
+        let missing_parent = temp.path().join("missing").join("future.sav");
+        for rejected in [
+            missing_folder.to_string_lossy().as_ref(),
+            missing_parent.to_string_lossy().as_ref(),
+            "::invalid::path::??",
+            "",
+            "future.sav",
+            // A file in the working folder of the test run.
+            "Cargo.toml",
+        ] {
+            assert_eq!(
+                apply(rejected),
+                Err(
+                    "The provided path must exist, or be a new file path within an existing \
+                     directory."
+                        .to_string()
+                ),
+                "{rejected:?}"
+            );
+        }
     }
 
     /// Tests loading configuration from an existing file.
@@ -968,48 +869,44 @@ mod tests {
     /// Verifies the invalidator is signaled when auto_close transitions true to false.
     #[test]
     fn test_signal_invalidator_set_on_disable() {
-        use crate::MonitorInvalidator;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use crate::game_manager::MonitorInvalidator;
+        use std::sync::atomic::Ordering;
 
-        let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
-        signal_invalidator_if_disabled(true, false, &inv);
+        let inv = MonitorInvalidator::default();
+        signal_monitor(true, false, &inv);
         assert!(inv.0.load(Ordering::Relaxed));
     }
 
     /// Verifies the invalidator is not signaled when auto_close was already disabled.
     #[test]
     fn test_signal_invalidator_no_op_false_to_false() {
-        use crate::MonitorInvalidator;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use crate::game_manager::MonitorInvalidator;
+        use std::sync::atomic::Ordering;
 
-        let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
-        signal_invalidator_if_disabled(false, false, &inv);
+        let inv = MonitorInvalidator::default();
+        signal_monitor(false, false, &inv);
         assert!(!inv.0.load(Ordering::Relaxed));
     }
 
     /// Verifies the invalidator is not signaled when auto_close is being enabled.
     #[test]
     fn test_signal_invalidator_no_op_false_to_true() {
-        use crate::MonitorInvalidator;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use crate::game_manager::MonitorInvalidator;
+        use std::sync::atomic::Ordering;
 
-        let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
-        signal_invalidator_if_disabled(false, true, &inv);
+        let inv = MonitorInvalidator::default();
+        signal_monitor(false, true, &inv);
         assert!(!inv.0.load(Ordering::Relaxed));
     }
 
     /// Verifies the invalidator is not signaled when auto_close remains enabled.
     #[test]
     fn test_signal_invalidator_no_op_true_to_true() {
-        use crate::MonitorInvalidator;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use crate::game_manager::MonitorInvalidator;
+        use std::sync::atomic::Ordering;
 
-        let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
-        signal_invalidator_if_disabled(true, true, &inv);
+        let inv = MonitorInvalidator::default();
+        signal_monitor(true, true, &inv);
         assert!(!inv.0.load(Ordering::Relaxed));
     }
 

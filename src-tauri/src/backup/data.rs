@@ -1,12 +1,12 @@
-use crate::filename_utils::folder_name_zone;
+use crate::filename_utils::{BAK_FILE_EXTENSION, folder_name_zone, save_file_name};
 use jiff::{Timestamp, ZonedDateTime};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Represents metadata for a backup entry.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Clone)]
 pub struct BackupInfo {
     /// The absolute path to the backup folder.
     pub path: String,
@@ -14,17 +14,14 @@ pub struct BackupInfo {
     pub filename: String,
     /// The name of the original save file (e.g., "gamesave_0.sav").
     pub original_filename: String,
-    /// The original path where the save file resides.
-    pub original_path: String,
-    /// The size of the save file in bytes.
-    pub size: u64,
     /// The instant of the backup (RFC 3339, local offset, with a fraction of a second if known).
     pub modified: String,
     /// The game number (0-based for internal logic).
     pub game_number: u32,
     /// Whether the backup is locked (preventing auto-deletion).
     pub locked: bool,
-    /// The SHA-256 hash of the main save file.
+    /// The SHA-256 hash of the main save file. Empty when the listing was asked for no hashes, or
+    /// when the hash file of the folder cannot be read.
     pub hash: String,
     /// An optional user-provided note.
     pub note: Option<String>,
@@ -41,8 +38,8 @@ pub(crate) struct SavePaths {
 
 /// Builds the conventional save file paths for a game slot.
 pub(crate) fn build_save_paths(save_dir: &Path, game_number: u32) -> SavePaths {
-    let main_filename = format!("gamesave_{}.sav", game_number);
-    let bak_filename = format!("gamesave_{}.sav.bak", game_number);
+    let main_filename = save_file_name(game_number);
+    let bak_filename = format!("{main_filename}{BAK_FILE_EXTENSION}");
     SavePaths {
         main_path: save_dir.join(&main_filename),
         bak_path: save_dir.join(&bak_filename),

@@ -9,8 +9,6 @@ export interface BackupInfo {
   path: string;
   filename: string;
   original_filename: string;
-  original_path: string;
-  size: number;
   modified: string;
   game_number: number;
   locked: boolean;

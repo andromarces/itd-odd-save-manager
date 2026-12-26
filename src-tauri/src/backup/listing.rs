@@ -32,7 +32,8 @@ impl From<ListingError> for String {
     }
 }
 
-/// Lists all backups available in the .backups directory.
+/// Lists all backups available in the .backups directory, newest first. The backup limit and the
+/// batch delete depend on this order.
 pub fn get_backups(
     save_dir: &Path,
     include_hash: bool,
@@ -42,7 +43,8 @@ pub fn get_backups(
     list_backups(save_dir, include_hash, games.as_ref())
 }
 
-/// Lists backups of the given games with a single enumeration of the .backups directory.
+/// Lists backups of the given games, newest first, with a single enumeration of the .backups
+/// directory.
 ///
 /// Each entry still gets a directory check. Folders of other games are then rejected before the
 /// per-folder reads: main-save existence check, metadata read, locked-marker check, and hash read.
@@ -53,12 +55,7 @@ pub fn get_backups_for_games(
     include_hash: bool,
     games: &HashSet<u32>,
 ) -> Result<Vec<BackupInfo>, ListingError> {
-    list_folders(
-        &save_dir.join(BACKUP_DIR_NAME),
-        save_dir,
-        include_hash,
-        Some(games),
-    )
+    list_folders(&save_dir.join(BACKUP_DIR_NAME), include_hash, Some(games))
 }
 
 /// Shared listing with notes; `None` lists every game. An index that cannot be read is an error.
@@ -72,7 +69,7 @@ fn list_backups(
         None => return Ok(Vec::new()),
     };
 
-    let mut backups = list_folders(&store.root, save_dir, include_hash, game_filter)?;
+    let mut backups = list_folders(&store.root, include_hash, game_filter)?;
     for info in &mut backups {
         info.note = store.index.notes.get(&info.filename).cloned();
     }
@@ -82,9 +79,8 @@ fn list_backups(
 
 /// Lists the backup folders of `backup_root`, newest first and without notes. A missing root is an
 /// error.
-fn list_folders(
+pub(super) fn list_folders(
     backup_root: &Path,
-    save_dir: &Path,
     include_hash: bool,
     game_filter: Option<&HashSet<u32>>,
 ) -> Result<Vec<BackupInfo>, ListingError> {
@@ -101,7 +97,7 @@ fn list_folders(
         if path.is_dir() {
             let folder_name = entry.file_name().to_string_lossy().to_string();
             if let Some(info) =
-                backup_info_from_folder(&path, &folder_name, save_dir, include_hash, game_filter)
+                backup_info_from_folder(&path, &folder_name, include_hash, game_filter)
                     .map_err(ListingError::Folder)?
             {
                 backups.push(info);
@@ -134,7 +130,6 @@ pub(crate) fn sort_newest_first(backups: &mut [BackupInfo]) {
 pub(crate) fn backup_info_from_folder(
     path: &Path,
     folder_name: &str,
-    save_dir: &Path,
     include_hash: bool,
     game_filter: Option<&HashSet<u32>>,
 ) -> Result<Option<BackupInfo>, String> {
@@ -148,7 +143,7 @@ pub(crate) fn backup_info_from_folder(
         return Ok(None);
     }
 
-    let main_filename = format!("gamesave_{}.sav", info.game_number);
+    let main_filename = filename_utils::save_file_name(info.game_number);
     let main_file_path = path.join(&main_filename);
     if !main_file_path.exists() {
         log::warn!(
@@ -186,9 +181,7 @@ pub(crate) fn backup_info_from_folder(
     Ok(Some(BackupInfo {
         path: path.to_string_lossy().to_string(),
         filename: folder_name.to_string(),
-        original_filename: main_filename.clone(),
-        original_path: save_dir.join(&main_filename).to_string_lossy().to_string(),
-        size: metadata.len(),
+        original_filename: main_filename,
         modified: filename_utils::format_modified(&instant),
         game_number: info.game_number,
         locked,

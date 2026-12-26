@@ -1,9 +1,11 @@
 use crate::backup::{self, BackupInfo, verify_backup_path};
-use crate::config::{ConfigState, read_config, start_configured_watcher};
+use crate::config::{self, AppConfig, ConfigState, read_config, start_configured_watcher};
+use crate::game_manager::{self, MonitorInvalidator};
+use crate::save_paths;
 use crate::watcher::FileWatcher;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use tauri::{Manager, State, async_runtime};
+use tauri::{AppHandle, Manager, Runtime, State, async_runtime};
 
 /// Extracts the configured save path without holding the mutex across blocking work.
 fn extract_save_path(state: &ConfigState) -> Result<Option<PathBuf>, String> {
@@ -109,11 +111,7 @@ pub async fn delete_backup_command(
     let save_path =
         extract_save_path(&state)?.ok_or_else(|| "Save path not configured".to_string())?;
 
-    run_blocking(move || {
-        let verified_path = verify_backup_path(&save_path, Path::new(&backup_path))?;
-        backup::delete_backup(&save_path, &verified_path)
-    })
-    .await
+    run_blocking(move || backup::delete_verified_backup(&save_path, Path::new(&backup_path))).await
 }
 
 /// Tauri command to batch delete backups.
@@ -172,10 +170,110 @@ pub async fn init_watcher(app: tauri::AppHandle) -> Result<(), String> {
     .await
 }
 
+/// Detects the save directory for the game and returns it as a string.
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn detect_steam_save_paths() -> Vec<String> {
+    save_paths::detect_steam_save_paths().await
+}
+
+/// Reports whether auto-detection is supported on this platform.
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) fn is_auto_detection_supported() -> bool {
+    save_paths::is_auto_detection_supported()
+}
+
+/// Retrieves the current application configuration. An error if the settings file was not read
+/// at startup.
+///
+/// # Returns
+///
+/// * `Result<AppConfig, String>` - The current configuration or an error message.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_config(state: State<'_, ConfigState>) -> Result<AppConfig, String> {
+    log::info!("Retrieving configuration");
+    config::read_config(&state)
+}
+
+/// Sets the save path in the configuration, persists it, and updates the watcher.
+///
+/// Normalizes the input path to a directory. If a file path is provided,
+/// its parent directory is used.
+///
+/// # Arguments
+///
+/// * `path` - The user-provided path string.
+///
+/// # Returns
+///
+/// * `Result<String, String>` - The normalized path string on success, or an error message.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_save_path(app: AppHandle, path: String) -> Result<String, String> {
+    log::info!("Attempting to set save path to: {}", path);
+
+    run_blocking(move || {
+        config::apply_save_path(
+            &app.state::<ConfigState>(),
+            &app.state::<FileWatcher>(),
+            &config::get_config_path(),
+            &path,
+        )
+    })
+    .await
+}
+
+/// Sets the game launch and auto-close settings.
+///
+/// A change of `auto_close` signals the process monitor via `MonitorInvalidator`: a change to
+/// disabled clears any stale game-running state, and a change to enabled wakes the monitor.
+///
+/// # Arguments
+///
+/// * `auto_launch_game` - Enable/disable auto-launch.
+/// * `auto_close` - Enable/disable auto-close.
+/// * `max_backups_per_game` - The limit for backups per game.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_game_settings(
+    app: AppHandle,
+    auto_launch_game: bool,
+    auto_close: bool,
+    max_backups_per_game: usize,
+) -> Result<(), String> {
+    log::info!(
+        "Setting game settings: auto_launch={}, auto_close={}, max_backups={}",
+        auto_launch_game,
+        auto_close,
+        max_backups_per_game
+    );
+
+    run_blocking(move || {
+        let auto_close_was_enabled = config::apply_game_settings(
+            &app.state::<ConfigState>(),
+            &app.state::<FileWatcher>(),
+            &config::get_config_path(),
+            auto_launch_game,
+            auto_close,
+            max_backups_per_game,
+        )?;
+        config::signal_monitor(
+            auto_close_was_enabled,
+            auto_close,
+            &app.state::<MonitorInvalidator>(),
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// Initiates game launch via Steam protocol.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn launch_game<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    game_manager::launch_game(app).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backup::common::BACKUP_DIR_NAME;
+    use crate::backup::BACKUP_DIR_NAME;
     use std::thread;
 
     /// Verifies that blocking work is dispatched to a different thread than the caller.
