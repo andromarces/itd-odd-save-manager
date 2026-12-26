@@ -184,7 +184,7 @@ fn test_restore() {
     assert_eq!(content_bak.trim(), "original bak");
 }
 
-/// Tests that the hash file contains only the hex digest.
+/// Tests that the hash of a file is its lowercase SHA-256 hex digest.
 #[test]
 fn test_calculate_hash_matches_expected_sha256_hex() {
     let dir = tempdir().unwrap();

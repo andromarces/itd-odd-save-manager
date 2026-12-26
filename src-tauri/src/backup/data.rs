@@ -20,7 +20,8 @@ pub struct BackupInfo {
     pub game_number: u32,
     /// Whether the backup is locked (preventing auto-deletion).
     pub locked: bool,
-    /// The SHA-256 hash of the main save file.
+    /// The SHA-256 hash of the main save file. Empty when the listing was asked for no hashes, or
+    /// when the hash file of the folder cannot be read.
     pub hash: String,
     /// An optional user-provided note.
     pub note: Option<String>,

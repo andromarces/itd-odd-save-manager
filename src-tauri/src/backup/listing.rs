@@ -32,7 +32,8 @@ impl From<ListingError> for String {
     }
 }
 
-/// Lists all backups available in the .backups directory.
+/// Lists all backups available in the .backups directory, newest first. The backup limit and the
+/// batch delete depend on this order.
 pub fn get_backups(
     save_dir: &Path,
     include_hash: bool,
@@ -42,7 +43,8 @@ pub fn get_backups(
     list_backups(save_dir, include_hash, games.as_ref())
 }
 
-/// Lists backups of the given games with a single enumeration of the .backups directory.
+/// Lists backups of the given games, newest first, with a single enumeration of the .backups
+/// directory.
 ///
 /// Each entry still gets a directory check. Folders of other games are then rejected before the
 /// per-folder reads: main-save existence check, metadata read, locked-marker check, and hash read.

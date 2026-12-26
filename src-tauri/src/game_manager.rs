@@ -20,8 +20,8 @@ const PROCESS_NAME_PART: &str = "intothedead"; // Lowercase match
 /// Signals the process monitor to invalidate its game-running state, and wakes it.
 ///
 /// The flag is written to `true` by `set_game_settings` when `auto_close` transitions from
-/// enabled to disabled. Read and cleared atomically by the monitor loop before
-/// each scan, ensuring `game_was_running` is never stale across a disable event.
+/// enabled to disabled. Read and cleared atomically by the monitor loop after each process scan,
+/// before the scan result is applied, so `game_was_running` is never stale across a disable event.
 /// The other fields hold a wake that no wait has used yet.
 #[derive(Default)]
 pub struct MonitorInvalidator(pub Arc<AtomicBool>, Mutex<bool>, Condvar);
@@ -155,7 +155,7 @@ pub(crate) fn back_up_before_exit(config_state: &ConfigState, watcher: &FileWatc
 /// `game_was_running` is cleared atomically whenever `set_game_settings` disables
 /// `auto_close`, including fast disable/re-enable cycles that complete entirely
 /// within the 5-second sleep. The signal is written by the config path and read
-/// via `MonitorInvalidator` at the start of each enabled iteration.
+/// via `MonitorInvalidator` after the process scan of each enabled iteration.
 pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
     log::info!("Starting game process monitor...");
     let invalidator: Arc<_> = {
