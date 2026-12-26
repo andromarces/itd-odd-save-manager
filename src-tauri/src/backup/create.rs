@@ -1,6 +1,6 @@
 use super::cleanup::enforce_backup_limit;
 use super::common::{HASH_FILE_NAME, LOCKED_FILE_NAME};
-use super::data::{build_save_paths, read_source_metadata, BackupInfo, SavePaths, SourceMetadata};
+use super::data::{BackupInfo, SavePaths, SourceMetadata, build_save_paths, read_source_metadata};
 use super::hashing::calculate_hash;
 #[cfg(test)]
 use super::index::BackupStore;

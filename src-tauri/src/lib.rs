@@ -14,9 +14,9 @@ mod wrapper_launch;
 
 use config::{AppConfig, ConfigState};
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use tauri::{async_runtime, Emitter, Manager};
+use std::sync::atomic::AtomicBool;
+use tauri::{Emitter, Manager, async_runtime};
 use tauri_plugin_notification::NotificationExt;
 use watcher::FileWatcher;
 use window::show_main_window;

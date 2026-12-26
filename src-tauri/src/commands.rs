@@ -1,11 +1,11 @@
 use crate::backup::common::BACKUP_DIR_NAME;
 use crate::backup::index::BackupStore;
 use crate::backup::{self, BackupInfo};
-use crate::config::{start_configured_watcher, ConfigState};
+use crate::config::{ConfigState, start_configured_watcher};
 use crate::watcher::FileWatcher;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use tauri::{async_runtime, Manager, State};
+use tauri::{Manager, State, async_runtime};
 
 /// Extracts the configured save path without holding the mutex across blocking work.
 fn extract_save_path(state: &State<'_, ConfigState>) -> Result<Option<PathBuf>, String> {

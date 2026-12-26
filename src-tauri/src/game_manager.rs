@@ -1,9 +1,9 @@
 // ITD ODD Save Manager by andromarces
 
-use crate::config::ConfigState;
 use crate::MonitorInvalidator;
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::config::ConfigState;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
@@ -149,11 +149,11 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_monitor_tick, is_game_process, MonitorAction};
-    use crate::config::signal_invalidator_if_disabled;
+    use super::{MonitorAction, apply_monitor_tick, is_game_process};
     use crate::MonitorInvalidator;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use crate::config::signal_invalidator_if_disabled;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn make_inv() -> MonitorInvalidator {
         MonitorInvalidator(Arc::new(AtomicBool::new(false)))

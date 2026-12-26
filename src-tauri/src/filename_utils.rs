@@ -186,8 +186,8 @@ pub fn parse_backup_folder_name(folder_name: &str) -> Option<BackupFolderInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backup::listing::sort_newest_first;
     use crate::backup::BackupInfo;
+    use crate::backup::listing::sort_newest_first;
     use chrono::LocalResult;
     use std::fs::File;
     use tempfile::tempdir;

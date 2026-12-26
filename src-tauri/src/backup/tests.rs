@@ -1,7 +1,7 @@
 use crate::backup::cleanup::delete_backups_batch;
 use crate::backup::common::{BACKUP_DIR_NAME, INDEX_FILE_NAME};
 use crate::backup::create::{perform_backup_for_game, perform_backup_for_game_internal};
-use crate::backup::data::{build_save_paths, BackupInfo};
+use crate::backup::data::{BackupInfo, build_save_paths};
 use crate::backup::hashing::calculate_hash;
 use crate::backup::index::BackupStore;
 use crate::backup::listing::{backup_info_from_folder, get_backups, get_backups_for_games};

@@ -1,9 +1,9 @@
 // ITD ODD Save Manager by andromarces
 
+use crate::MonitorInvalidator;
 use crate::atomic_file::{load_json, write_atomic};
 use crate::commands::run_blocking;
 use crate::watcher::FileWatcher;
-use crate::MonitorInvalidator;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -361,8 +361,8 @@ mod tests {
     use std::fs;
     use std::fs::File;
     use std::io::Write;
-    use std::sync::mpsc::{channel, Receiver};
     use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, channel};
     use std::time::{Duration, UNIX_EPOCH};
     use tempfile::tempdir;
 
@@ -518,11 +518,13 @@ mod tests {
             assert!(loaded.auto_close);
             assert_eq!(loaded.max_backups_per_game, 50);
         }
-        assert!(!fs::read_dir(temp_dir.path()).unwrap().any(|entry| entry
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .ends_with(".tmp")));
+        assert!(!fs::read_dir(temp_dir.path()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        }));
     }
 
     /// Tests that the config path mirrors the executable name.
@@ -872,8 +874,8 @@ mod tests {
     #[test]
     fn test_signal_invalidator_set_on_disable() {
         use crate::MonitorInvalidator;
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
         signal_invalidator_if_disabled(true, false, &inv);
@@ -884,8 +886,8 @@ mod tests {
     #[test]
     fn test_signal_invalidator_no_op_false_to_false() {
         use crate::MonitorInvalidator;
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
         signal_invalidator_if_disabled(false, false, &inv);
@@ -896,8 +898,8 @@ mod tests {
     #[test]
     fn test_signal_invalidator_no_op_false_to_true() {
         use crate::MonitorInvalidator;
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
         signal_invalidator_if_disabled(false, true, &inv);
@@ -908,8 +910,8 @@ mod tests {
     #[test]
     fn test_signal_invalidator_no_op_true_to_true() {
         use crate::MonitorInvalidator;
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
         signal_invalidator_if_disabled(true, true, &inv);

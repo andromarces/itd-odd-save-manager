@@ -19,11 +19,7 @@ fn local_save_path_from_profile(user_profile: &Path) -> PathBuf {
 pub(crate) fn detect_windows_local_save_path() -> Option<PathBuf> {
     let user_profile = PathBuf::from(env::var_os("USERPROFILE")?);
     let path = local_save_path_from_profile(&user_profile);
-    if path.is_dir() {
-        Some(path)
-    } else {
-        None
-    }
+    if path.is_dir() { Some(path) } else { None }
 }
 
 /// Detects the save directory for the game and returns it as a string.
