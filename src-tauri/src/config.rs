@@ -208,13 +208,9 @@ pub(crate) fn start_configured_watcher(
     let Some(path) = save_path.map(PathBuf::from) else {
         return Ok(());
     };
-    // `start` maps a missing path with an extension to its parent, so check the path itself.
-    if !path.exists() {
-        let message = format!("Save path does not exist: {}", path.display());
-        log::warn!("{}", message);
-        return Err(message);
-    }
-    watcher.start(path)
+    watcher
+        .start(path)
+        .inspect_err(|e| log::warn!("Failed to start the watcher: {}", e))
 }
 
 /// Persists the game settings and publishes the backup limit to the watcher, without starting,

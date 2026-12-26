@@ -59,7 +59,8 @@ impl FileWatcher {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts watching the specified path, after stopping any current watcher.
+    /// Starts watching the specified path, after stopping any current watcher. A file path
+    /// watches its folder. A missing or unreadable path is an error.
     pub fn start(&self, path: PathBuf) -> Result<(), String> {
         self.stop();
 
@@ -70,12 +71,8 @@ impl FileWatcher {
         })
         .map_err(|e| e.to_string())?;
 
-        let watch_target = crate::filename_utils::normalize_to_directory(&path)
-            .map_err(|e| format!("Invalid watch target: {}", e))?;
-
-        if !watch_target.exists() {
-            return Err(format!("Watch target does not exist: {:?}", watch_target));
-        }
+        // Resolved after `stop`, so a path that vanished during the join is an error.
+        let watch_target = resolve_watch_target(&path)?;
 
         if let Err(e) = watcher.watch(&watch_target, RecursiveMode::NonRecursive) {
             return Err(format!("Failed to watch path: {}", e));
@@ -100,7 +97,7 @@ impl FileWatcher {
     /// Stops the current watcher, if active, and waits for the debounce thread to exit.
     ///
     /// Dropping the watcher disconnects the event channel, which ends the debounce loop. The
-    /// join therefore completes promptly unless a backup is mid-flight.
+    /// join waits for a batch that runs, or that starts before the channel closes.
     pub fn stop(&self) {
         let active = self.lock_active().take();
         if let Some((watcher, handle)) = active {
@@ -116,6 +113,21 @@ impl FileWatcher {
     fn lock_active(&self) -> MutexGuard<'_, Option<(RecommendedWatcher, thread::JoinHandle<()>)>> {
         self.active.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Returns the folder to watch for `path`, from one read of its metadata. A missing path is an
+/// error and never resolves to its parent.
+fn resolve_watch_target(path: &Path) -> Result<PathBuf, String> {
+    let metadata = std::fs::metadata(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("Save path does not exist: {}", path.display()),
+        _ => format!("Cannot read save path {}: {}", path.display(), e),
+    })?;
+    if metadata.is_dir() {
+        return Ok(path.to_path_buf());
+    }
+    path.parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| format!("Save path has no parent folder: {}", path.display()))
 }
 
 /// Executes backups for a set of games with a shared index load and save.
@@ -316,6 +328,23 @@ mod tests {
         watcher.stop();
         assert!(watcher.start(dir.path().to_path_buf()).is_ok());
         watcher.stop();
+    }
+
+    /// Requirement: a start on a missing path fails and never falls back to the parent folder.
+    /// Not redundant: the initialization test checks the path before any folder can vanish, not
+    /// what `start` does with a missing path.
+    #[test]
+    fn test_start_on_missing_path_does_not_fall_back_to_parent() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("gamesave_1.sav"), "data").unwrap();
+        let watcher = FileWatcher::new(100);
+
+        let result = watcher.start(dir.path().join("saves.v2"));
+        // Joins the debounce thread, so an initial scan of the parent has finished.
+        watcher.stop();
+
+        assert!(result.is_err(), "a missing path must be an error");
+        assert!(!dir.path().join(".backups").exists());
     }
 
     /// Validates that filename parsing correctly identifies save files and backup files.
