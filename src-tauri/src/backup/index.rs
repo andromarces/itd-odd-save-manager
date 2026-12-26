@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 pub(crate) struct BackupIndex {
     pub(crate) games: HashMap<u32, IndexEntry>,
     #[serde(default)]
@@ -22,7 +22,7 @@ impl BackupIndex {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub(crate) struct IndexEntry {
     pub(crate) last_hash: String,
     pub(crate) last_source_size: u64,

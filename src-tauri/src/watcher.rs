@@ -120,7 +120,7 @@ impl FileWatcher {
 
 /// Returns the folder to watch for `path`, from one read of its metadata. A missing path is an
 /// error and never resolves to its parent.
-fn resolve_watch_target(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn resolve_watch_target(path: &Path) -> Result<PathBuf, String> {
     let metadata = std::fs::metadata(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("Save path does not exist: {}", path.display()),
         _ => format!("Cannot read save path {}: {}", path.display(), e),
@@ -142,9 +142,12 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
     }
 
     let mut backups_created = false;
-    if let Ok(backup_root) = ensure_backup_root(save_dir) {
+    let backup_root = ensure_backup_root(save_dir)
+        .inspect_err(|e| error!("Failed to create the backup folder: {}", e));
+    if let Ok(backup_root) = backup_root {
         remove_stale_staging_dirs(&backup_root);
         let mut index = load_index(&backup_root);
+        let loaded = index.clone();
 
         // One enumeration for the whole batch. Each game only reads and prunes its own
         // backups, so the shared list stays valid across iterations.
@@ -181,8 +184,10 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
                 Err(e) => error!("Backup failed for game {}: {}", game_number, e),
             }
         }
-        if let Err(e) = save_index(&backup_root, &index) {
-            error!("Failed to persist backup index: {}", e);
+        if index != loaded {
+            if let Err(e) = save_index(&backup_root, &index) {
+                error!("Failed to persist backup index: {}", e);
+            }
         }
     }
     backups_created
@@ -193,7 +198,9 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
 /// Returns `true` if at least one backup was successfully created during the scan.
 pub(crate) fn scan_and_backup_existing(save_dir: &Path, limit: usize) -> bool {
     info!("Performing initial scan of {:?}", save_dir);
-    if let Ok(entries) = std::fs::read_dir(save_dir) {
+    let entries =
+        std::fs::read_dir(save_dir).inspect_err(|e| error!("Failed to scan {:?}: {}", save_dir, e));
+    if let Ok(entries) = entries {
         let mut pending_games = HashSet::new();
         for entry in entries.flatten() {
             if let Some(name) = entry.file_name().to_str() {

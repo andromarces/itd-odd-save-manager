@@ -1,9 +1,11 @@
 // ITD ODD Save Manager by andromarces
 
 use crate::config::ConfigState;
+use crate::watcher::{resolve_watch_target, scan_and_backup_existing, FileWatcher};
 use crate::MonitorInvalidator;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::thread;
 use std::time::Duration;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
@@ -82,6 +84,39 @@ pub(crate) fn apply_monitor_tick(
     }
 }
 
+/// Stops the watcher and backs up the saves of the configured save path once, so that a save
+/// still in the debounce wait is not lost at exit. A failure is logged and never returned.
+///
+/// Holds the watcher path-change lock throughout, so no other caller can restart the watcher.
+fn back_up_before_exit(config_state: &ConfigState, watcher: &FileWatcher) {
+    log::info!("Starting the backup before exit...");
+    let _path_change = watcher.lock_path_changes();
+    // A poisoned config still holds the last saved values. The guard drops with this statement.
+    let (save_path, limit) = {
+        let config = config_state
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (config.save_path.clone(), config.max_backups_per_game)
+    };
+    watcher.stop();
+
+    let Some(save_path) = save_path else {
+        log::info!("No save path is configured. Skipping the backup before exit.");
+        return;
+    };
+    match resolve_watch_target(Path::new(&save_path)) {
+        Ok(save_dir) => {
+            let created = scan_and_backup_existing(&save_dir, limit);
+            log::info!(
+                "Backup before exit finished. New backup created: {}",
+                created
+            );
+        }
+        Err(e) => log::error!("Backup before exit failed: {}", e),
+    }
+}
+
 /// Initiates the background process monitor.
 ///
 /// The process scan only executes when `auto_close` is enabled. When disabled,
@@ -132,6 +167,10 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
                     MonitorAction::GameExited => {
                         log::info!("Game process exited.");
                         log::info!("Auto-close enabled. Exiting application.");
+                        back_up_before_exit(
+                            &app.state::<ConfigState>(),
+                            &app.state::<FileWatcher>(),
+                        );
                         app.exit(0);
                         break;
                     }
@@ -149,11 +188,116 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_monitor_tick, is_game_process, MonitorAction};
-    use crate::config::signal_invalidator_if_disabled;
+    use super::{apply_monitor_tick, back_up_before_exit, is_game_process, MonitorAction};
+    use crate::config::{signal_invalidator_if_disabled, AppConfig, ConfigState};
+    use crate::watcher::FileWatcher;
     use crate::MonitorInvalidator;
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
+    use tempfile::tempdir;
+
+    fn config_for(save_path: Option<&Path>) -> ConfigState {
+        ConfigState(Mutex::new(AppConfig {
+            save_path: save_path.map(|p| p.to_string_lossy().into_owned()),
+            ..Default::default()
+        }))
+    }
+
+    /// Returns the content of the game 1 save in each backup of `save_dir`.
+    fn backed_up_saves(save_dir: &Path) -> Vec<String> {
+        crate::backup::get_backups(save_dir, true, None)
+            .unwrap()
+            .iter()
+            .map(|b| std::fs::read_to_string(Path::new(&b.path).join("gamesave_1.sav")).unwrap())
+            .collect()
+    }
+
+    /// Requirement: a save made inside the debounce wait is backed up by the shutdown step.
+    /// Not redundant: no other test ends a running watcher with a change still pending.
+    #[test]
+    fn test_shutdown_backs_up_save_inside_debounce_wait() {
+        let dir = tempdir().unwrap();
+        let save = dir.path().join("gamesave_1.sav");
+        std::fs::write(&save, "old").unwrap();
+        let watcher = FileWatcher::new(100);
+        let (scanned_tx, scanned_rx) = channel();
+        watcher.set_on_backup(move || {
+            let _ = scanned_tx.send(());
+        });
+        watcher.start(dir.path().to_path_buf()).unwrap();
+        scanned_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        std::fs::write(&save, "newer data").unwrap();
+        back_up_before_exit(&config_for(Some(dir.path())), &watcher);
+
+        assert!(backed_up_saves(dir.path()).contains(&"newer data".to_string()));
+    }
+
+    /// Requirement: a shutdown step with unchanged saves makes no backup and does not write the
+    /// index.
+    /// Not redundant: no other test runs a second scan and checks the index file.
+    #[test]
+    fn test_shutdown_with_unchanged_saves_writes_nothing() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("gamesave_1.sav"), "data").unwrap();
+        let config = config_for(Some(dir.path()));
+        let watcher = FileWatcher::new(100);
+        back_up_before_exit(&config, &watcher);
+
+        let index = dir.path().join(".backups").join("index.json");
+        let marker = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&index)
+            .unwrap()
+            .set_modified(marker)
+            .unwrap();
+        back_up_before_exit(&config, &watcher);
+
+        assert_eq!(backed_up_saves(dir.path()), ["data"]);
+        assert_eq!(
+            std::fs::metadata(&index).unwrap().modified().unwrap(),
+            marker
+        );
+    }
+
+    /// Requirement: a configured file path, as the watcher accepts it, is backed up at exit.
+    /// Not redundant: the other shutdown tests configure a folder.
+    #[test]
+    fn test_shutdown_backs_up_configured_file_path() {
+        let dir = tempdir().unwrap();
+        let save = dir.path().join("gamesave_1.sav");
+        std::fs::write(&save, "data").unwrap();
+
+        back_up_before_exit(&config_for(Some(&save)), &FileWatcher::new(100));
+
+        assert_eq!(backed_up_saves(dir.path()), ["data"]);
+    }
+
+    /// Requirement: a poisoned config lock or a missing save folder does not stop the exit, and no
+    /// folder is created.
+    /// Not redundant: no other test runs the shutdown step on a failure.
+    #[test]
+    fn test_shutdown_survives_poisoned_config_and_missing_folder() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let config = config_for(Some(&missing));
+        std::thread::scope(|scope| {
+            let poisoner = scope.spawn(|| {
+                let _guard = config.0.lock().unwrap();
+                panic!("poison the config lock");
+            });
+            assert!(poisoner.join().is_err());
+        });
+
+        back_up_before_exit(&config, &FileWatcher::new(100));
+        back_up_before_exit(&config_for(None), &FileWatcher::new(100));
+
+        assert!(!missing.exists());
+    }
 
     fn make_inv() -> MonitorInvalidator {
         MonitorInvalidator(Arc::new(AtomicBool::new(false)))
