@@ -30,8 +30,6 @@ function makeBackup(overrides: Partial<BackupInfo> = {}): BackupInfo {
     path: "/backups/save_1.sav",
     filename: "save_1.sav",
     original_filename: "save_1.sav",
-    original_path: "/saves/save_1.sav",
-    size: 1024,
     modified: "2025-01-01T12:00:00Z",
     game_number: 0,
     locked: false,

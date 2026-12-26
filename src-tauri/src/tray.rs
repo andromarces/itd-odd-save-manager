@@ -2,13 +2,7 @@ use crate::game_manager;
 use crate::window::show_main_window;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime, async_runtime};
-
-// Store tray icon to prevent it from being dropped
-pub struct TrayState<R: Runtime>(
-    #[expect(dead_code, reason = "held so that the tray icon stays alive")]
-    pub  tauri::tray::TrayIcon<R>,
-);
+use tauri::{AppHandle, Runtime, async_runtime};
 
 /// Determines whether a tray icon event should show and focus the main window.
 fn should_show_main_window_from_tray_event(event: &TrayIconEvent) -> bool {
@@ -36,7 +30,8 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let launch_i = MenuItem::with_id(app, "launch", "Launch Game", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&status_i, &open_i, &launch_i, &quit_i])?;
 
-    let tray = TrayIconBuilder::new()
+    // Tauri keeps its own reference to the icon, so the icon stays without one here.
+    TrayIconBuilder::new()
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app: &AppHandle<R>, event: tauri::menu::MenuEvent| {
@@ -67,7 +62,6 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .tooltip(tray_tooltip_text(app.config().product_name.as_deref()))
         .build(app)?;
 
-    app.manage(TrayState(tray));
     Ok(())
 }
 

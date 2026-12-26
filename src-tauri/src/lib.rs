@@ -4,7 +4,7 @@ mod atomic_file;
 mod backup;
 mod commands;
 mod config;
-pub mod filename_utils;
+mod filename_utils;
 mod game_manager;
 mod logger;
 mod save_paths;
@@ -17,22 +17,15 @@ mod window;
 mod wrapper_launch;
 
 use config::{AppConfig, ConfigState};
+use game_manager::MonitorInvalidator;
 #[cfg(target_os = "windows")]
 use startup_log::startup_log;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 use tauri::{Emitter, Manager, async_runtime};
 use tauri_plugin_notification::NotificationExt;
 use watcher::FileWatcher;
 use window::show_main_window;
-
-/// Signals the process monitor to invalidate its game-running state.
-///
-/// Written to `true` by `set_game_settings` when `auto_close` transitions from
-/// enabled to disabled. Read and cleared atomically by the monitor loop before
-/// each scan, ensuring `game_was_running` is never stale across a disable event.
-pub struct MonitorInvalidator(pub Arc<AtomicBool>);
 
 /// Initializes the configuration, performing auto-detection if necessary.
 ///
@@ -88,7 +81,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
-        .manage(MonitorInvalidator(Arc::new(AtomicBool::new(false))))
+        .manage(MonitorInvalidator::default())
         .setup(move |app| {
             // Logger setup. A log that cannot be created must not stop the app.
             if let Err(e) = logger::register(app.handle()) {
@@ -115,7 +108,7 @@ pub fn run() {
             if auto_launch_game && !launched_via_wrapper {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    std::thread::sleep(Duration::from_secs(1));
                     if let Err(e) = async_runtime::block_on(game_manager::launch_game(handle)) {
                         log::warn!("Failed to auto-launch the game: {}", e);
                     }
@@ -148,11 +141,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            save_paths::detect_steam_save_paths,
-            save_paths::is_auto_detection_supported,
-            config::get_config,
-            config::set_save_path,
-            config::set_game_settings,
+            commands::detect_steam_save_paths,
+            commands::is_auto_detection_supported,
+            commands::get_config,
+            commands::set_save_path,
+            commands::set_game_settings,
             commands::get_backups_command,
             commands::restore_backup_command,
             commands::toggle_backup_lock_command,
@@ -160,7 +153,7 @@ pub fn run() {
             commands::delete_backup_command,
             commands::batch_delete_backups_command,
             commands::init_watcher,
-            game_manager::launch_game
+            commands::launch_game
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");

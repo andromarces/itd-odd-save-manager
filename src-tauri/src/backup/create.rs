@@ -194,7 +194,7 @@ fn resolve_hash(
     game_number: u32,
     source: &SourceMetadata,
     main_path: &Path,
-) -> Result<(String, bool), String> {
+) -> Result<String, String> {
     if let Some(entry) = index.games.get(&game_number)
         && entry.last_source_size == source.size
         && entry.last_source_modified == source.modified_nanos
@@ -203,11 +203,10 @@ fn resolve_hash(
             "Metadata match for game {}: skipping hash calculation.",
             game_number
         );
-        return Ok((entry.last_hash.clone(), false));
+        return Ok(entry.last_hash.clone());
     }
 
-    let hash = calculate_hash(main_path)?;
-    Ok((hash, true))
+    calculate_hash(main_path)
 }
 
 /// Checks if the current save matches the index metadata (fast deduplication).
@@ -216,7 +215,6 @@ fn is_duplicate_by_index(
     backup_root: &Path,
     game_number: u32,
     hash: &str,
-    calculated: bool,
     source: &SourceMetadata,
 ) -> bool {
     if let Some(entry) = index.games.get(&game_number).cloned()
@@ -224,9 +222,8 @@ fn is_duplicate_by_index(
     {
         let last_backup_full_path = backup_root.join(&entry.last_backup_path);
         if last_backup_full_path.exists() {
-            if calculated
-                && (entry.last_source_size != source.size
-                    || entry.last_source_modified != source.modified_nanos)
+            if entry.last_source_size != source.size
+                || entry.last_source_modified != source.modified_nanos
             {
                 index.games.insert(
                     game_number,
@@ -306,10 +303,10 @@ pub(crate) fn perform_backup_for_game_internal(
     }
 
     let source = read_source_metadata(&paths.main_path)?;
-    let (hash, calculated) = resolve_hash(index, game_number, &source, &paths.main_path)?;
+    let hash = resolve_hash(index, game_number, &source, &paths.main_path)?;
 
     // 1. Optimistic duplicate check (Index only)
-    if is_duplicate_by_index(index, backup_root, game_number, &hash, calculated, &source) {
+    if is_duplicate_by_index(index, backup_root, game_number, &hash, &source) {
         return Ok(None);
     }
 
