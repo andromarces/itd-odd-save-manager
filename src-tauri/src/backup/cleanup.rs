@@ -34,7 +34,7 @@ pub fn delete_backups_batch(
     let mut store_opt = BackupStore::load_if_exists(save_dir)?;
 
     // Group backups by game number
-    // backups are already sorted by modified desc (newest first)
+    // backups are already sorted newest first
     let mut games_backups: HashMap<u32, Vec<BackupInfo>> = HashMap::new();
     for backup in backups.drain(..) {
         games_backups

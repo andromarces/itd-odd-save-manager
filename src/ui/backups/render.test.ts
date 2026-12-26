@@ -29,6 +29,16 @@ describe("formatDate", () => {
     expect(formatted).toContain("2026");
     expect(formatted).toContain("Jan");
   });
+
+  /**
+   * Requirement: a timestamp with a fraction of a second shows the same text as one without.
+   * Not redundant: the other case has no fraction, which the backend can now send.
+   */
+  it("ignores the fraction of a second", () => {
+    expect(formatDate("2026-01-09T03:04:08.999999900+08:00")).toBe(
+      formatDate("2026-01-09T03:04:08+08:00"),
+    );
+  });
 });
 
 describe("createBackupRow", () => {

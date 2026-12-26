@@ -311,6 +311,20 @@ mod tests {
         assert!(!save_path.join("gamesave_0.sav").exists());
     }
 
+    /// Requirement: the command path check accepts a backup folder with a suffix.
+    /// Not redundant: delete, lock, and restore commands reject a name the parser rejects.
+    #[test]
+    fn test_verify_backup_path_accepts_suffixed_folder() {
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let folder = temp_dir
+            .path()
+            .join(BACKUP_DIR_NAME)
+            .join(format!("{VALID_FOLDER} (2)"));
+        std::fs::create_dir_all(&folder).expect("failed to create backup dir");
+
+        assert!(verify_backup_path(temp_dir.path(), &folder).is_ok());
+    }
+
     /// Verifies the security logic of the verify_backup_path helper.
     #[test]
     fn test_verify_backup_path_security() {

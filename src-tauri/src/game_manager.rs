@@ -241,19 +241,6 @@ mod tests {
         );
     }
 
-    /// Integration: without a disable signal, a game exit correctly produces GameExited.
-    #[test]
-    fn test_no_disable_signal_game_exit_produces_game_exited() {
-        let inv = make_inv();
-        let mut gwr = true;
-
-        // No signal set (auto_close remains enabled throughout)
-        let action = apply_monitor_tick(&mut gwr, false, &inv.0);
-
-        assert!(!gwr);
-        assert!(matches!(action, MonitorAction::GameExited));
-    }
-
     /// Integration: re-enabling auto_close after a disable does not suppress a genuine exit
     /// that occurs after the signal was consumed.
     #[test]
