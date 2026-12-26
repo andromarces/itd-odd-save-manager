@@ -50,7 +50,8 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: measure-336
+          save-if: true
 
       - name: Check formatting
         run: cargo fmt --all -- --check
