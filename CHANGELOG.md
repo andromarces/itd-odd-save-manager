@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vite+ Git hooks, replacing manual git hooks.
 - `oxfmt` formatting for non-Rust files.
 - `ci-success` gate job as a stable required CI check.
+- CI runs the Rust checks on macOS as well as Windows, and checks that the macOS icon file holds ICNS data.
 - Dependabot configuration with package groups and Cargo support.
 - Handling of stale game-running state when the auto-close setting is disabled.
 - Clamping of the maximum backups setting to 0 or greater, with the normalized value shown in the input.
@@ -38,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The backup index and the settings file are not written again when their content is unchanged.
 - The content security policy is tighter: it no longer allows asset URLs or inline styles.
 - Dependencies are updated through Dependabot.
+- The CI workflow pins its third-party actions to commit SHAs.
 
 ### Fixed
 
