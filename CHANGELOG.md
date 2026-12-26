@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The backup list keeps refreshing after the save path or the backup limit changes.
+- A backup limit change or a failed path change while the save folder is missing no longer clears the save path.
+- Starting the app with a missing save folder reports a watcher error instead of success.
 - A backup no longer overwrites an existing backup, a locked one included. A second backup of the same second gets the suffix ` (2)`, then ` (3)`.
 - The backup limit deletes old backups only after the new backup is complete. A failed backup keeps the old backups and never appears as a backup. Its staging folder is removed; one that cannot be removed is logged, and a batch of a later app start tries to remove it again.
 - Backups made around the end of daylight saving time are listed and pruned in the correct order.
