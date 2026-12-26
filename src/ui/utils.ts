@@ -111,7 +111,8 @@ export async function safeInvoke<T>(
  * Helper to manage button state during async operations.
  * Captures the current text, disables the button, sets busy text, runs the action,
  * and finally restores the original state. Returns the result of the action.
- * A button that had the focus gets it back, unless another element took it.
+ * A button that had the focus gets it back, unless another element received the focus during the
+ * action, even one that lost it again.
  */
 export async function withBusyButton<T>(
   btn: HTMLButtonElement,
@@ -121,16 +122,23 @@ export async function withBusyButton<T>(
   const originalText = btn.textContent;
   const wasDisabled = btn.disabled;
   const hadFocus = document.activeElement === btn;
+  let focusMoved = false;
+  const trackFocus = (event: FocusEvent): void => {
+    if (event.target !== btn) focusMoved = true;
+  };
+  if (hadFocus) document.addEventListener("focusin", trackFocus, true);
   btn.disabled = true;
   btn.textContent = busyText;
   try {
     return await action();
   } finally {
+    document.removeEventListener("focusin", trackFocus, true);
     btn.disabled = wasDisabled;
     btn.textContent = originalText;
     // A browser moves the focus from a disabled button to the body.
     const active = document.activeElement;
-    if (hadFocus && !btn.disabled && (!active || active === document.body || active === btn)) {
+    const free = !active || active === document.body || active === btn;
+    if (hadFocus && !focusMoved && !btn.disabled && free) {
       btn.focus({ preventScroll: true });
     }
   }

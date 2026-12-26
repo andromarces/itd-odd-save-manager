@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { formatDate, getInvokeErrorMessage, withBusyButton } from "./utils";
 
@@ -40,6 +40,7 @@ describe("formatDate", () => {
 describe("withBusyButton focus", () => {
   afterEach(() => {
     document.body.innerHTML = "";
+    vi.restoreAllMocks();
   });
 
   /**
@@ -53,34 +54,79 @@ describe("withBusyButton focus", () => {
   }
 
   /**
-   * Moves the focus to the page body, as Chromium does when the focused button is disabled.
+   * Moves the focus to the page body without a focus on another element, as Chromium does when
+   * the focused button is disabled.
    */
-  function dropFocus(other: HTMLButtonElement): void {
-    other.focus();
-    other.blur();
+  function dropFocus(button: HTMLButtonElement): void {
+    const next = button.nextSibling;
+    button.remove();
+    document.body.insertBefore(button, next);
   }
 
-  // Requirement: a button keeps the focus after its action, also after a failed action.
-  // Not redundant: no other test covers the focus of a busy button.
+  /**
+   * Starts a busy action that ends when the returned function is called.
+   */
+  function startAction(button: HTMLButtonElement) {
+    let finish!: () => void;
+    const run = withBusyButton(
+      button,
+      "Saving...",
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    dropFocus(button);
+    return () => {
+      finish();
+      return run;
+    };
+  }
+
+  // Requirement: a button keeps the focus after its action, also after a failed action, and no
+  // focus listener stays behind. Not redundant: no other test covers the restore or its cleanup.
   it.each(["resolves", "rejects"])("gives the focus back when the action %s", async (result) => {
-    const { button, other } = renderButtons();
+    const { button } = renderButtons();
+    const added = vi.spyOn(document, "addEventListener");
+    const removed = vi.spyOn(document, "removeEventListener");
 
     const run = withBusyButton(button, "Saving...", () => {
-      dropFocus(other);
+      dropFocus(button);
       expect(document.activeElement).toBe(document.body);
       return result === "resolves" ? Promise.resolve() : Promise.reject(new Error("boom"));
     });
     await run.catch(() => {});
 
     expect(document.activeElement).toBe(button);
+    expect(removed.mock.calls).toEqual(added.mock.calls);
   });
 
-  // Requirement: the focus is never taken from another element.
+  // Requirement: the focus is not restored when another element received it during the action.
   // Not redundant: the restore test has no element that takes the focus.
-  it("leaves the focus on an element that took it during the action", async () => {
+  it.each([
+    ["keeps it", false],
+    ["loses it to the body", true],
+  ])("does not restore the focus when another element %s", async (_name, leaves) => {
     const { button, other } = renderButtons();
+    const expected = leaves ? document.body : other;
 
-    await withBusyButton(button, "Saving...", async () => other.focus());
+    await withBusyButton(button, "Saving...", async () => {
+      dropFocus(button);
+      other.focus();
+      if (leaves) other.blur();
+    });
+
+    expect(document.activeElement).toBe(expected);
+  });
+
+  // Requirement: of two overlapping busy buttons, only the one focused last gets the focus back.
+  // Not redundant: only this test has a second action that disables the element that took the focus.
+  it("gives the focus to the later of two overlapping busy buttons", async () => {
+    const { button, other } = renderButtons();
+    const finishFirst = startAction(button);
+    other.focus();
+    const finishSecond = startAction(other);
+
+    await finishFirst();
+    expect(document.activeElement).toBe(document.body);
+    await finishSecond();
 
     expect(document.activeElement).toBe(other);
   });
@@ -88,8 +134,8 @@ describe("withBusyButton focus", () => {
   // Requirement: a button without the focus before the action does not get it.
   // Not redundant: the other focus tests start with a focused button.
   it("does not focus a button that had no focus before the action", async () => {
-    const { button, other } = renderButtons();
-    dropFocus(other);
+    const { button } = renderButtons();
+    button.blur();
 
     await withBusyButton(button, "Saving...", () => Promise.resolve());
 

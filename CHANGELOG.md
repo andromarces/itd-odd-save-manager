@@ -59,7 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Batch delete runs only in the save folder that the list showed when the dialog opened. It deletes nothing when another save path is configured at the start of the delete.
 - A note edit is rejected when the backup is not in the configured save folder.
 - The batch delete dialog always opens with "Delete all except latest" and "Exclude locked backups" selected.
-- Launch Game, Set Path, and Auto Detect Save Path keep the keyboard focus after their action. Launch Game shows "Launching..." and is disabled while the launch request runs.
+- Launch Game, Set Path, and Auto Detect Save Path keep the keyboard focus after their action, unless the focus moved to another control during the action. Launch Game shows "Launching..." and is disabled while the launch request runs.
 - The Log tab opens at the newest entry.
 - A failure to watch for backup updates is written to the activity log.
 - An error in the configuration status keeps the normal status layout and changes only its color.
