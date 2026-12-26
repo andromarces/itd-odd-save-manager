@@ -32,8 +32,7 @@ impl From<ListingError> for String {
     }
 }
 
-/// Lists all backups available in the .backups directory, newest first. The backup limit and the
-/// batch delete depend on this order.
+/// Lists all backups available in the .backups directory, newest first.
 pub fn get_backups(
     save_dir: &Path,
     include_hash: bool,

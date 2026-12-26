@@ -373,9 +373,9 @@ mod tests {
         assert_eq!(config.max_backups_per_game, 100);
     }
 
-    /// Requirement: Set Path accepts an existing folder or file and a new file name with an
-    /// extension in an existing folder, and rejects every other input with one message, a bare file
-    /// name included.
+    /// Requirement: Set Path accepts an existing folder, an existing file, and a new `.sav` file in
+    /// an existing folder. It rejects a missing folder, a file in a missing folder, an invalid or
+    /// empty text, and a bare file name with one message.
     /// Not redundant: no other test sends these input classes through the path validation.
     #[test]
     fn test_save_path_validation_by_input_class() {

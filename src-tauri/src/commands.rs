@@ -196,8 +196,8 @@ pub async fn get_config(state: State<'_, ConfigState>) -> Result<AppConfig, Stri
 
 /// Sets the save path in the configuration, persists it, and updates the watcher.
 ///
-/// Normalizes the input path to a directory. If a file path is provided,
-/// its parent directory is used.
+/// A file path is saved as its parent. If that parent is a file, the watcher watches the directory
+/// that contains it.
 ///
 /// # Arguments
 ///
@@ -223,9 +223,7 @@ pub async fn set_save_path(app: AppHandle, path: String) -> Result<String, Strin
 
 /// Sets the game launch and auto-close settings.
 ///
-/// A change of `auto_close` signals the process monitor via `MonitorInvalidator`: a change to
-/// disabled makes it clear its game-running state when it reads the signal, and a change to
-/// enabled ends its disabled wait.
+/// A change of `auto_close` signals the process monitor (see `config::signal_monitor`).
 ///
 /// # Arguments
 ///

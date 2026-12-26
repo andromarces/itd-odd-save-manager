@@ -154,9 +154,9 @@ pub(crate) fn back_up_before_exit(config_state: &ConfigState, watcher: &FileWatc
 /// the thread waits up to 30 seconds at a time without incurring scan cost. Enabling
 /// `auto_close` ends that wait, but not the 5-second sleep between scans.
 ///
-/// The config path signals each disable of `auto_close` through `MonitorInvalidator`. The thread
-/// reads the signal after the process scan of each enabled iteration and then clears
-/// `game_was_running`, also after a disable and re-enable within one 5-second sleep.
+/// For a disable of `auto_close`, a disabled iteration clears `game_was_running`, and an enabled
+/// iteration clears it only when it observes the signal (see `MonitorInvalidator`). The signal
+/// covers a disable and re-enable within one 5-second sleep.
 pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
     log::info!("Starting game process monitor...");
     let invalidator: Arc<_> = {

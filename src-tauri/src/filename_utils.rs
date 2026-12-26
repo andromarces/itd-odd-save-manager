@@ -75,7 +75,7 @@ pub fn parse_path(path: &Path) -> Option<SaveFileInfo> {
 /// 2. If path does not exist but has an extension (looks like a file), return its parent.
 /// 3. Otherwise, return the path as is (assuming it is a directory).
 ///
-/// A file path without a parent folder, such as a bare file name, is an error.
+/// A file path without a parent folder is an error.
 ///
 /// # Arguments
 ///
