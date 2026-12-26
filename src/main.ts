@@ -15,7 +15,7 @@ const configFeature = createConfigFeature(elements, {
   setRefreshAvailability: backupsFeature.setRefreshAvailability,
 });
 
-const settingsFeature = setupSettingsFeature(elements);
+setupSettingsFeature(elements);
 
 // Initial load
 void configFeature.applyAutoDetectionAvailability();
@@ -23,10 +23,3 @@ void configFeature.loadConfig();
 
 // Initialize watcher strictly after UI is shown (post-paint)
 initWatcherAfterPaint();
-
-// Cleanup
-window.addEventListener("beforeunload", () => {
-  backupsFeature.destroy();
-  configFeature.destroy();
-  settingsFeature.destroy();
-});
