@@ -61,7 +61,7 @@ jobs:
 
       # After the toolchain setup, because the cache key depends on the compiler version.
       - name: Rust Cache
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -90,7 +90,7 @@ jobs:
         # pnpm/setup downloads the pinned release binary directly. It reads
         # `packageManager` and skips the npm bootstrap and self-switch that
         # pnpm/action-setup runs.
-        uses: pnpm/setup@v3
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           install: false
           node-version-file: false
