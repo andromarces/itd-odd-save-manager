@@ -40,12 +40,15 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   const busyPaths = new Set<string>(); // An action runs.
   const awaitingReload = new Set<string>(); // Changed, and the table is older than the change.
   let loadInFlight: Promise<void> | null = null;
+  let loadInFlightLogs = false; // Whether the load in flight logs when it succeeds.
   let loadGeneration = 0;
   let pendingRefresh = false;
   let idleButtonText: string | null = null; // Set while the refresh button shows busy.
   let buttonShouldBeEnabled = !elements.refreshBackupsButton.disabled;
 
-  const masterDelete = new MasterDeleteController(elements, () => loadBackups(true));
+  const masterDelete = new MasterDeleteController(elements, (logLoaded) =>
+    loadBackups(true, logLoaded),
+  );
 
   const unlistenPromise = listen("backups-updated", () => {
     void loadBackups();
@@ -124,9 +127,15 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
    * active load changes shared state, so an abandoned request's cleanup changes
    * nothing. The refresh button is busy while a load is current, a queued
    * follow-up included.
+   *
+   * When logLoaded is false, a successful load of this request adds no log
+   * entry, unless the request is forced and supersedes a load that would add
+   * one, in flight or queued.
    */
-  function loadBackups(force = false): Promise<void> {
+  function loadBackups(force = false, logLoaded = true): Promise<void> {
     if (force) {
+      // A queued follow-up exists only while a load is in flight, and it logs.
+      if (loadInFlight && (loadInFlightLogs || pendingRefresh)) logLoaded = true;
       loadGeneration++; // Invalidate any in-flight result
       loadInFlight = null; // Abandon deduplication so a fresh request starts
       pendingRefresh = false; // Force supersedes any queued follow-up
@@ -138,6 +147,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     }
 
     const generation = ++loadGeneration;
+    loadInFlightLogs = logLoaded;
     showRefreshBusy();
 
     const promise: Promise<void> = (async () => {
@@ -161,7 +171,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         currentList = list;
         currentBackupsMap = new Map(backups.map((b) => [b.path, b]));
         renderBackups(backups);
-        logActivity(`Loaded ${backups.length} backups.`);
+        if (logLoaded) logActivity(`Loaded ${backups.length} backups.`);
       }
       // After the render, so that no click on a stale row passes.
       awaitingReload.clear();

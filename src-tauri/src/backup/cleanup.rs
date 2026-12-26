@@ -1,12 +1,12 @@
 use super::data::BackupInfo;
-use super::index::{BackupIndex, BackupStore};
+use super::index::{lock_store, BackupIndex, BackupStore};
 use super::listing::get_backups;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Deletes a specific backup folder.
-pub fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
+fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
     if !backup_folder_path.exists() {
         return Err("Backup folder does not exist".to_string());
     }
@@ -22,15 +22,38 @@ pub fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Batch deletes backups based on criteria.
+/// Deletes one backup folder of `save_dir` and prunes its index entries.
+pub fn delete_backup(save_dir: &Path, backup_folder_path: &Path) -> Result<(), String> {
+    let folder_name = backup_folder_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _store_lock = lock_store();
+
+    delete_backup_folder(backup_folder_path)?;
+
+    if let Some(mut store) = BackupStore::load_if_exists(save_dir)? {
+        store.index.prune_deleted(&folder_name);
+        store.save()?;
+    }
+
+    Ok(())
+}
+
+/// Batch deletes backups based on criteria and returns the number deleted.
+///
+/// A folder that cannot be deleted does not stop the batch. The index is saved only when a backup
+/// was deleted. A failed folder or a failed index save gives an error that states both counts.
 pub fn delete_backups_batch(
     save_dir: &Path,
     target_games: &[u32],
     keep_latest: bool,
     delete_locked: bool,
 ) -> Result<usize, String> {
+    let _store_lock = lock_store();
     let mut backups = get_backups(save_dir, false, None)?;
     let mut deleted_count = 0;
+    let mut failed_count = 0;
     let mut store_opt = BackupStore::load_if_exists(save_dir)?;
 
     // Group backups by game number
@@ -65,6 +88,7 @@ pub fn delete_backups_batch(
                 let path = PathBuf::from(&backup.path);
                 if let Err(e) = delete_backup_folder(&path) {
                     log::error!("Failed to delete backup {:?}: {}", path, e);
+                    failed_count += 1;
                 } else {
                     if let Some(ref mut store) = store_opt {
                         store.index.prune_deleted(&backup.filename);
@@ -75,11 +99,25 @@ pub fn delete_backups_batch(
         }
     }
 
-    if let Some(ref store) = store_opt {
-        store.save()?;
+    let saved = match store_opt {
+        Some(ref store) if deleted_count > 0 => store.save(),
+        _ => Ok(()),
+    };
+
+    if failed_count == 0 && saved.is_ok() {
+        return Ok(deleted_count);
     }
 
-    Ok(deleted_count)
+    let backups = |count: usize| if count == 1 { "backup" } else { "backups" };
+    let mut message = format!(
+        "Deleted {deleted_count} {}. {failed_count} {} could not be deleted.",
+        backups(deleted_count),
+        backups(failed_count)
+    );
+    if let Err(e) = saved {
+        message.push_str(&format!(" The backup index could not be saved: {e}"));
+    }
+    Err(message)
 }
 
 /// Enforces the backup limit for a specific game, pruning the index for any deleted backups.
@@ -115,7 +153,7 @@ pub(crate) fn enforce_backup_limit(
             for backup in to_delete {
                 let path = PathBuf::from(&backup.path);
                 if path.exists() {
-                    fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+                    delete_backup_folder(&path)?;
                     index.prune_deleted(&backup.filename);
                 }
             }

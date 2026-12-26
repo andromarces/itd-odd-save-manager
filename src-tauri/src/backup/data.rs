@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -55,7 +55,7 @@ pub(crate) fn build_save_paths(save_dir: &Path, game_number: u32) -> SavePaths {
 pub(crate) struct SourceMetadata {
     pub(crate) size: u64,
     pub(crate) modified_nanos: u128,
-    pub(crate) modified_dt: DateTime<Local>,
+    pub(crate) modified_dt: ZonedDateTime,
 }
 
 /// Reads metadata needed for deduplication and folder naming.
@@ -70,6 +70,6 @@ pub(crate) fn read_source_metadata(main_path: &Path) -> Result<SourceMetadata, S
     Ok(SourceMetadata {
         size: metadata.len(),
         modified_nanos,
-        modified_dt: modified_time.into(),
+        modified_dt: ZonedDateTime::try_from(modified_time).map_err(|e| e.to_string())?,
     })
 }
