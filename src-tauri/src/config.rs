@@ -529,16 +529,30 @@ mod tests {
         );
     }
 
-    /// Tests that a saved config round-trips through the atomic writer.
+    /// Tests that a saved config writes the expected JSON keys and values, and loads back.
+    /// Not redundant: the only check of the key names and values that serialization writes.
     #[test]
     fn test_save_config_round_trip() {
         let temp_dir = tempdir().expect("failed to create temp dir");
         let config_path = temp_dir.path().join("config.json");
         let config = AppConfig {
             save_path: Some("RoundTrip".to_string()),
-            ..AppConfig::default()
+            auto_launch_game: true,
+            auto_close: true,
+            max_backups_per_game: 50,
         };
         save_config_to_path(&config, &config_path).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "save_path": "RoundTrip",
+                "auto_launch_game": true,
+                "auto_close": true,
+                "max_backups_per_game": 50
+            })
+        );
         assert_eq!(
             load_config_from_path(&config_path).save_path,
             Some("RoundTrip".to_string())
