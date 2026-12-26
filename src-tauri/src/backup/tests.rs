@@ -1318,11 +1318,12 @@ fn test_restore_and_deletion_log_the_backup_once() {
     assert_eq!(info_entries_naming(&entries, &name, "private note"), 1);
 }
 
-/// Requirement: a single delete that fails leaves every file, the listing, and the note.
+/// Requirement: a single delete of a backup with an open file fails and leaves every file, the
+/// listing, and the note.
 /// Not redundant: the batch tests with a held file do not check the files of the failed folder.
 #[cfg(windows)]
 #[test]
-fn test_failed_delete_keeps_the_whole_backup() {
+fn test_held_file_keeps_the_whole_backup() {
     let dir = tempdir().unwrap();
     let save_dir = dir.path();
     let folder = noted_backups(save_dir, 0..1).remove(0);

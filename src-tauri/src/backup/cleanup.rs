@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Deletes a specific backup folder, whole or not at all: the folder is renamed to a staging name
-/// first, so a failed rename leaves every file. After the rename the backup counts as deleted, and
-/// a folder that then cannot be removed is left for `remove_stale_staging_dirs`.
+/// Deletes a specific backup folder. The folder is renamed to a staging name first: a failed rename
+/// returns the error and leaves every file. After the rename the backup counts as deleted, and what
+/// cannot be removed is left for `remove_stale_staging_dirs`.
 fn delete_backup_folder(backup_folder_path: &Path) -> Result<(), String> {
     if !backup_folder_path.exists() {
         return Err("Backup folder does not exist".to_string());

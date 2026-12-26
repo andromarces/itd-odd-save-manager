@@ -1,5 +1,6 @@
 // ITD ODD Save Manager by andromarces
 
+use crate::backup::common::BACKUP_DIR_NAME;
 use crate::backup::{
     ensure_backup_root, load_index, lock_store, perform_backup_for_game_internal,
     remove_stale_staging_dirs, save_index,
@@ -138,13 +139,18 @@ pub(crate) fn resolve_watch_target(path: &Path) -> Result<PathBuf, String> {
 /// Executes backups for a set of games with a shared index load and save.
 ///
 /// Returns `true` if at least one backup was successfully created. Holds the backup store lock
-/// until the index is saved.
+/// until the index is saved. An empty set only removes leftover staging folders, and creates
+/// nothing.
 fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: usize) -> bool {
+    let _store_lock = lock_store();
     if game_numbers.is_empty() {
+        let backup_root = save_dir.join(BACKUP_DIR_NAME);
+        if backup_root.is_dir() {
+            remove_stale_staging_dirs(&backup_root);
+        }
         return false;
     }
 
-    let _store_lock = lock_store();
     let mut backups_created = false;
     if let Ok(backup_root) = ensure_backup_root(save_dir).inspect_err(|e| {
         error!(
@@ -689,6 +695,42 @@ mod tests {
                     && m.starts_with("Failed to read the save folder"))
                 .count()
                 == 1,
+            "unexpected entries: {entries:#?}"
+        );
+    }
+
+    /// Requirement: a scan of a save folder without an active save removes the leftovers of another
+    /// process, and writes no index.
+    /// Not redundant: the other leftover tests run a batch that has a save to back up.
+    #[test]
+    fn test_scan_without_active_save_removes_leftovers() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        std::fs::write(save_dir.join("gamesave_0.sav.bak"), "data").unwrap();
+        let backup_root = ensure_backup_root(save_dir).unwrap();
+        let leftover = backup_root.join(format!(".staging-{}-1", std::process::id() + 1));
+        std::fs::create_dir(&leftover).unwrap();
+        std::fs::write(leftover.join("gamesave_0.sav"), "staged").unwrap();
+
+        assert!(!scan_and_backup_existing(save_dir, 100));
+
+        assert_eq!(std::fs::read_dir(&backup_root).unwrap().count(), 0);
+    }
+
+    /// Requirement: a scan without an active save and without `.backups` creates nothing and logs
+    /// no warning.
+    /// Not redundant: the other no-op tests do not scan a folder without a save.
+    #[test]
+    fn test_scan_without_active_save_or_backups_creates_nothing() {
+        let dir = tempdir().unwrap();
+
+        let (created, entries) =
+            crate::test_log::capture(|| scan_and_backup_existing(dir.path(), 100));
+
+        assert!(!created);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(
+            entries.iter().all(|(level, _)| *level == log::Level::Info),
             "unexpected entries: {entries:#?}"
         );
     }
