@@ -195,7 +195,7 @@ mod tests {
     }
 
     /// Verifies a rename that fails after the temporary file exists removes it and keeps the target.
-    /// Windows refuses to rename over a read-only file, so this runs in the `rust-tests (windows-2022)` CI job.
+    /// Windows refuses to rename over a read-only file, so this runs in the `rust-tests (windows-2025)` CI job.
     #[cfg(windows)]
     #[test]
     fn test_write_atomic_late_failure_removes_temp_file() {

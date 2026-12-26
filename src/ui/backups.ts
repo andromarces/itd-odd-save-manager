@@ -1,7 +1,7 @@
 import { formatDate, invokeAction, logActivity } from "../ui_utils";
 import { listen } from "@tauri-apps/api/event";
 import type { AppElements } from "./dom";
-import type { BackupInfo } from "./types";
+import type { BackupInfo, BackupList } from "./types";
 import {
   createBackupRow,
   createNoteRow,
@@ -35,7 +35,7 @@ export interface BackupsFeature {
  * Creates the backups feature, wiring the UI and returning feature actions.
  */
 export function createBackupsFeature(elements: BackupsElements): BackupsFeature {
-  let currentBackups: BackupInfo[] = [];
+  let currentList: BackupList = { save_path: null, backups: [] };
   let currentBackupsMap = new Map<string, BackupInfo>();
   const busyPaths = new Set<string>(); // An action runs.
   const awaitingReload = new Set<string>(); // Changed, and the table is older than the change.
@@ -141,7 +141,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     showRefreshBusy();
 
     const promise: Promise<void> = (async () => {
-      const backups = await invokeAction<BackupInfo[]>(
+      const list = await invokeAction<BackupList>(
         "get_backups_command",
         undefined,
         "load backups",
@@ -156,8 +156,9 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
 
       if (generation !== loadGeneration) return;
 
-      if (backups) {
-        currentBackups = backups;
+      if (list) {
+        const { backups } = list;
+        currentList = list;
         currentBackupsMap = new Map(backups.map((b) => [b.path, b]));
         renderBackups(backups);
         logActivity(`Loaded ${backups.length} backups.`);
@@ -228,7 +229,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     const success = await invokeAction(
       "set_backup_note_command",
       {
-        backup_filename: backup.filename,
+        backup_path: backup.path,
         note: newNote.trim() || null,
       },
       "set backup note",
@@ -263,7 +264,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
 
     if (success !== undefined) {
       // A failed reload keeps the cached list, which Batch Delete reads.
-      currentBackups = currentBackups.filter((cached) => cached.path !== backup.path);
+      currentList.backups = currentList.backups.filter((cached) => cached.path !== backup.path);
       currentBackupsMap.delete(backup.path);
       reloadAfterChange(backup.path);
     }
@@ -314,7 +315,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     void action(backup).finally(() => busyPaths.delete(backup.path));
   }
 
-  const onMasterDeleteClick = () => masterDelete.open(currentBackups);
+  const onMasterDeleteClick = () => masterDelete.open(currentList);
   const onRefreshClick = () => void loadBackups();
 
   elements.backupsTable.addEventListener("click", handleBackupsTableClick);

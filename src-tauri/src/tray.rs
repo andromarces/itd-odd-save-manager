@@ -36,9 +36,6 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let launch_i = MenuItem::with_id(app, "launch", "Launch Game", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&status_i, &open_i, &launch_i, &quit_i])?;
 
-    let icon_bytes = include_bytes!("../icons/32x32.png");
-    let icon = tauri::image::Image::from_bytes(icon_bytes).expect("Failed to load icon");
-
     let tray = TrayIconBuilder::new()
         .menu(&menu)
         .on_menu_event(|app: &AppHandle<R>, event: tauri::menu::MenuEvent| {
@@ -63,7 +60,7 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 show_main_window(tray.app_handle(), false);
             }
         })
-        .icon(icon)
+        .icon(tauri::include_image!("icons/32x32.png"))
         .tooltip(tray_tooltip_text(app.config().product_name.as_deref()))
         .build(app)?;
 

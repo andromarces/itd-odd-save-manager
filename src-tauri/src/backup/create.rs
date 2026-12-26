@@ -1,5 +1,5 @@
 use super::cleanup::enforce_backup_limit;
-use super::common::HASH_FILE_NAME;
+use super::common::{HASH_FILE_NAME, LOCKED_FILE_NAME};
 use super::data::{build_save_paths, read_source_metadata, BackupInfo, SavePaths, SourceMetadata};
 use super::hashing::calculate_hash;
 #[cfg(test)]
@@ -9,16 +9,134 @@ use super::index::{BackupIndex, IndexEntry};
 use super::listing::get_backups;
 use crate::filename_utils;
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
-/// Creates the target backup directory and returns its path.
-fn create_target_dir(backup_root: &Path, folder_name: &str) -> Result<PathBuf, String> {
-    let target_dir = backup_root.join(folder_name);
-    fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
-    Ok(target_dir)
+/// Name prefix of a staging folder. The full name is `.staging-{process id}-{counter}`, which
+/// never parses as a backup folder name.
+const STAGING_PREFIX: &str = ".staging-";
+
+/// Returns the process id in a name that `create_staging_dir` writes, or None for any other name.
+fn staging_dir_process(name: &str) -> Option<&str> {
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let (process, counter) = name.strip_prefix(STAGING_PREFIX)?.split_once('-')?;
+    (is_number(process) && is_number(counter)).then_some(process)
 }
 
-/// Copies the relevant save files into the target directory.
+/// Creates a new, empty staging folder directly inside `backup_root`, so that the rename to the
+/// final name stays on one volume. A leftover folder is never reused.
+fn create_staging_dir(backup_root: &Path) -> Result<PathBuf, String> {
+    for counter in 1_u32.. {
+        let path = backup_root.join(format!("{STAGING_PREFIX}{}-{counter}", std::process::id()));
+        match retry_transient(|| fs::create_dir(&path)) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("No free staging folder name".to_string())
+}
+
+/// Removes the staging folders that a crash left in `backup_root`. A failure is logged only.
+/// A folder of the current process is kept, because an overlapping batch can still be copying into
+/// it. Its name carries another process id at a later app start.
+pub(crate) fn remove_stale_staging_dirs(backup_root: &Path) {
+    let entries = match fs::read_dir(backup_root) {
+        Ok(entries) => entries,
+        Err(e) => {
+            log::warn!("Failed to look for leftover staging folders: {}", e);
+            return;
+        }
+    };
+    let own_process = std::process::id().to_string();
+    for entry in entries.flatten() {
+        // `file_type` does not follow a link, so a linked folder is left alone.
+        if entry.file_type().is_ok_and(|t| t.is_dir())
+            && staging_dir_process(&entry.file_name().to_string_lossy())
+                .is_some_and(|process| process != own_process)
+        {
+            log::warn!("Removing leftover staging folder {:?}", entry.path());
+            remove_staging_dir(&entry.path());
+        }
+    }
+}
+
+/// Runs `operation` up to 10 times, 50 ms apart, while it fails in a way that another open handle
+/// (virus scanner, indexer, sync client) or an overlapping batch causes. Returns the last result.
+/// Only for a step on files inside `.backups`, whose input cannot change between attempts.
+fn retry_transient<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 1..10 {
+        match operation() {
+            // Raw error 32 is the Windows sharing violation, which has no `ErrorKind`.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::PermissionDenied | ErrorKind::DirectoryNotEmpty
+                ) || (cfg!(windows) && e.raw_os_error() == Some(32)) =>
+            {
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+    operation()
+}
+
+/// Removes a staging folder and logs a failure.
+fn remove_staging_dir(path: &Path) {
+    if let Err(e) = retry_transient(|| fs::remove_dir_all(path)) {
+        log::error!("Failed to remove staging folder {:?}: {}", path, e);
+    }
+}
+
+/// Renames the staging folder to `base_name`, or to `base_name (2)`, `(3)`, and so on, and returns
+/// the name used. The name is looked up before the rename, so a name that exists at that time is
+/// never picked, and a backup folder with content is never replaced. Each attempt of
+/// `retry_transient` looks the name up again, so a name that an overlapping batch took in between
+/// is skipped.
+fn publish_staging_dir(backup_root: &Path, staging: &Path, base_name: &str) -> io::Result<String> {
+    retry_transient(|| {
+        let mut name = base_name.to_string();
+        for suffix in 2_u32.. {
+            let target = backup_root.join(&name);
+            // `symlink_metadata` also reports a dangling link as an existing path.
+            match fs::symlink_metadata(&target) {
+                Ok(_) => name = format!("{base_name} ({suffix})"),
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    fs::rename(staging, &target)?;
+                    return Ok(name);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other("No free backup folder name"))
+    })
+}
+
+/// Creates a complete backup folder and returns its name. The files are staged first, so a failure
+/// leaves no partial backup folder.
+fn create_backup_folder(
+    paths: &SavePaths,
+    backup_root: &Path,
+    base_name: &str,
+    hash: &str,
+) -> Result<String, String> {
+    let staging = create_staging_dir(backup_root)?;
+    let result = copy_save_files(paths, &staging)
+        .and_then(|()| write_hash_file(&staging, hash))
+        .and_then(|()| {
+            publish_staging_dir(backup_root, &staging, base_name).map_err(|e| e.to_string())
+        });
+    if result.is_err() {
+        remove_staging_dir(&staging);
+    }
+    result
+}
+
+/// Copies the relevant save files into the target directory. Each copy gets one attempt, because a
+/// later attempt can read a newer save than the hash, the metadata, or the other file.
 fn copy_save_files(paths: &SavePaths, target_dir: &Path) -> Result<(), String> {
     fs::copy(&paths.main_path, target_dir.join(&paths.main_filename)).map_err(|e| e.to_string())?;
     if paths.bak_path.exists() {
@@ -178,19 +296,30 @@ pub(crate) fn perform_backup_for_game_internal(
         return Ok(None);
     }
 
-    // 3. Enforce limit
-    if let Err(e) = enforce_backup_limit(game_number, limit, backups, index) {
+    // 3. Create the backup
+    let base_name = filename_utils::format_backup_folder_name(game_number, source.modified_dt);
+    let folder_name = create_backup_folder(&paths, backup_root, &base_name, &hash)?;
+    let target_dir = backup_root.join(&folder_name);
+
+    // 4. Enforce the limit, only now that the new backup is complete. `backups` was listed before
+    // the copy: it can name the new folder when that folder was removed after the listing, and a
+    // backup can have been locked since.
+    let older: Vec<BackupInfo> = backups
+        .iter()
+        .filter(|backup| {
+            let marker = Path::new(&backup.path).join(LOCKED_FILE_NAME);
+            // An unreadable marker keeps the backup.
+            backup.filename != folder_name && matches!(marker.try_exists(), Ok(false))
+        })
+        .cloned()
+        .collect();
+    if let Err(e) = enforce_backup_limit(game_number, limit, &older, index) {
         log::error!(
             "Failed to enforce backup limit for game {}: {}",
             game_number,
             e
         );
     }
-
-    let folder_name = filename_utils::format_backup_folder_name(game_number, source.modified_dt);
-    let target_dir = create_target_dir(backup_root, &folder_name)?;
-    copy_save_files(&paths, &target_dir)?;
-    write_hash_file(&target_dir, &hash)?;
     update_index_after_backup(index, game_number, hash, &source, folder_name);
 
     Ok(Some(target_dir))
@@ -222,4 +351,63 @@ pub fn perform_backup_for_game(
     store.save()?;
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+    use tempfile::tempdir;
+
+    /// Requirement: a failure that a short-lived handle causes is retried until it passes.
+    /// Not redundant: no other test makes an operation fail and then succeed.
+    #[test]
+    fn test_retry_transient_retries_held_handle_errors() {
+        let mut transient = vec![
+            io::Error::from(ErrorKind::PermissionDenied),
+            io::Error::from(ErrorKind::DirectoryNotEmpty),
+        ];
+        // ERROR_SHARING_VIOLATION, which has no `ErrorKind` of its own.
+        if cfg!(windows) {
+            transient.push(io::Error::from_raw_os_error(32));
+        }
+        for error in transient {
+            let label = format!("{error:?}");
+            let mut failure = Some(error);
+            let result = retry_transient(|| failure.take().map_or(Ok(()), Err));
+            assert!(result.is_ok(), "{label} must be retried");
+        }
+    }
+
+    /// Requirement: the retry is bounded and other errors are returned at once.
+    /// Not redundant: guards the limits that the success case does not reach.
+    #[test]
+    fn test_retry_transient_is_bounded_and_selective() {
+        for (kind, attempts) in [(ErrorKind::NotFound, 1), (ErrorKind::PermissionDenied, 10)] {
+            let mut calls = 0;
+            let result = retry_transient(|| {
+                calls += 1;
+                Err::<(), _>(io::Error::from(kind))
+            });
+            assert_eq!(result.unwrap_err().kind(), kind);
+            assert_eq!(calls, attempts, "{kind:?}");
+        }
+    }
+
+    /// Requirement: a failed publish returns the error and removes the staging folder.
+    /// Not redundant: the failed-copy test stops before the publish step.
+    #[test]
+    fn test_failed_publish_removes_staging_folder() {
+        let dir = tempdir().unwrap();
+        let backup_root = dir.path().join("backups");
+        fs::create_dir(&backup_root).unwrap();
+        fs::write(dir.path().join("gamesave_0.sav"), "data").unwrap();
+        let paths = build_save_paths(dir.path(), 0);
+
+        // The missing parent folder makes the rename fail.
+        let result = create_backup_folder(&paths, &backup_root, "missing/name", "hash");
+
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(&backup_root).unwrap().count(), 0);
+    }
 }

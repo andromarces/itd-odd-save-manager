@@ -126,19 +126,22 @@ describe("failed actions", () => {
     vi.mocked(invoke).mockImplementation((command: string) => {
       if (command === failing) return Promise.reject("disk full");
       if (command === "get_backups_command") {
-        return Promise.resolve([
-          {
-            path: "C:\\Backups\\save_1.sav",
-            filename: "save_1.sav",
-            original_filename: "save_1.sav",
-            original_path: "C:\\Saves\\save_1.sav",
-            size: 1,
-            modified: "2025-01-01T12:00:00Z",
-            game_number: 0,
-            locked: false,
-            hash: "hash",
-          },
-        ]);
+        return Promise.resolve({
+          save_path: "C:\\Saves",
+          backups: [
+            {
+              path: "C:\\Backups\\save_1.sav",
+              filename: "save_1.sav",
+              original_filename: "save_1.sav",
+              original_path: "C:\\Saves\\save_1.sav",
+              size: 1,
+              modified: "2025-01-01T12:00:00Z",
+              game_number: 0,
+              locked: false,
+              hash: "hash",
+            },
+          ],
+        });
       }
       if (command === "get_config") {
         return Promise.resolve({
@@ -200,19 +203,22 @@ describe("batch delete", () => {
       }
       return Promise.resolve(1);
     });
-    const oldList = [
-      {
-        path: "C:\\Backups\\save_0.sav",
-        filename: "save_0.sav",
-        original_filename: "gamesave_0.sav",
-        original_path: "C:\\Saves\\gamesave_0.sav",
-        size: 1,
-        modified: "2025-01-01T12:00:00Z",
-        game_number: 0,
-        locked: false,
-        hash: "hash",
-      },
-    ];
+    const oldList = {
+      save_path: "C:\\Saves",
+      backups: [
+        {
+          path: "C:\\Backups\\save_0.sav",
+          filename: "save_0.sav",
+          original_filename: "gamesave_0.sav",
+          original_path: "C:\\Saves\\gamesave_0.sav",
+          size: 1,
+          modified: "2025-01-01T12:00:00Z",
+          game_number: 0,
+          locked: false,
+          hash: "hash",
+        },
+      ],
+    };
     const flush = () => new Promise((resolve) => setTimeout(resolve));
 
     const { renderAppShell } = await import("../ui/dom");
@@ -229,7 +235,7 @@ describe("batch delete", () => {
     elements.masterDeleteButton.click();
     elements.masterDeleteConfirmBtn.click();
     await flush();
-    lists[2]?.([]);
+    lists[2]?.({ ...oldList, backups: [] });
     await flush();
     lists[1](oldList);
     await flush();
