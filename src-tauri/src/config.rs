@@ -420,24 +420,6 @@ mod tests {
         }))
     }
 
-    /// Tests that the AppConfig struct serializes to the expected JSON format.
-    #[test]
-    fn test_app_config_serialization() {
-        let config = AppConfig {
-            save_path: Some("C:\\Test".to_string()),
-            auto_launch_game: true,
-            auto_close: true,
-            max_backups_per_game: 50,
-        };
-        let json = serde_json::to_string(&config).unwrap();
-        // Field order depends on struct definition or serde implementation.
-        // Check if it contains the fields.
-        assert!(json.contains(r#""save_path":"C:\\Test""#));
-        assert!(json.contains(r#""auto_launch_game":true"#));
-        assert!(json.contains(r#""auto_close":true"#));
-        assert!(json.contains(r#""max_backups_per_game":50"#));
-    }
-
     /// Tests that the default configuration has expected values.
     #[test]
     fn test_app_config_default() {
@@ -552,21 +534,42 @@ mod tests {
         );
     }
 
-    /// Tests that a saved config round-trips through the atomic writer.
+    /// Tests that a saved config writes the expected JSON keys and values, and loads back.
+    /// Not redundant: the only check of the key names and values that serialization writes.
     #[test]
     fn test_save_config_round_trip() {
         let temp_dir = tempdir().expect("failed to create temp dir");
         let config_path = temp_dir.path().join("config.json");
-        let config = AppConfig {
-            save_path: Some("RoundTrip".to_string()),
-            ..AppConfig::default()
-        };
-        save_config_to_path(&config, &config_path).unwrap();
-        assert_eq!(
-            load_config_from_path(&config_path).save_path,
-            Some("RoundTrip".to_string())
-        );
-        assert!(!temp_dir.path().join("config.json.tmp").exists());
+        for save_path in ["RoundTrip", r"C:\Test"] {
+            let config = AppConfig {
+                save_path: Some(save_path.to_string()),
+                auto_launch_game: true,
+                auto_close: true,
+                max_backups_per_game: 50,
+            };
+            save_config_to_path(&config, &config_path).unwrap();
+            let written: serde_json::Value =
+                serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+            assert_eq!(
+                written,
+                serde_json::json!({
+                    "save_path": save_path,
+                    "auto_launch_game": true,
+                    "auto_close": true,
+                    "max_backups_per_game": 50
+                })
+            );
+            let loaded = load_config_from_path(&config_path);
+            assert_eq!(loaded.save_path, Some(save_path.to_string()));
+            assert!(loaded.auto_launch_game);
+            assert!(loaded.auto_close);
+            assert_eq!(loaded.max_backups_per_game, 50);
+        }
+        assert!(!fs::read_dir(temp_dir.path()).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")));
     }
 
     /// Tests that the config path mirrors the executable name.
@@ -755,20 +758,6 @@ mod tests {
         let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
         signal_invalidator_if_disabled(true, false, &inv);
         assert!(inv.0.load(Ordering::Relaxed));
-    }
-
-    /// Verifies the monitor-side swap clears the signal and returns the prior value.
-    #[test]
-    fn test_signal_invalidator_swap_clears_and_returns_true() {
-        use crate::MonitorInvalidator;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
-
-        let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
-        signal_invalidator_if_disabled(true, false, &inv);
-        // Simulate the monitor's swap call
-        assert!(inv.0.swap(false, Ordering::Relaxed));
-        assert!(!inv.0.load(Ordering::Relaxed));
     }
 
     /// Verifies the invalidator is not signaled when auto_close was already disabled.
