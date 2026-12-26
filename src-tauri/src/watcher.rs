@@ -167,6 +167,9 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &HashSet<u32>, limit: us
                 Ok(all) => all,
                 Err(_) => {
                     own_listing = crate::backup::get_backups(save_dir, true, Some(game_number))
+                        .inspect_err(|e| {
+                            warn!("Backup listing failed for game {}: {}", game_number, e)
+                        })
                         .unwrap_or_default();
                     &own_listing
                 }
@@ -202,7 +205,12 @@ pub(crate) fn scan_and_backup_existing(save_dir: &Path, limit: usize) -> bool {
         std::fs::read_dir(save_dir).inspect_err(|e| error!("Failed to scan {:?}: {}", save_dir, e));
     if let Ok(entries) = entries {
         let mut pending_games = HashSet::new();
-        for entry in entries.flatten() {
+        let entries = entries.filter_map(|entry| {
+            entry
+                .inspect_err(|e| error!("Failed to read an entry of {:?}: {}", save_dir, e))
+                .ok()
+        });
+        for entry in entries {
             if let Some(name) = entry.file_name().to_str() {
                 if !name.starts_with("gamesave_") {
                     continue;
@@ -289,6 +297,8 @@ fn debounce_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{AppConfig, ConfigState};
+    use crate::game_manager::back_up_before_exit;
     use tempfile::tempdir;
 
     /// Verifies that a listing error in one game's backup folder does not disable the retention
@@ -480,6 +490,51 @@ mod tests {
         let games: std::collections::HashSet<u32> = backups.iter().map(|b| b.game_number).collect();
         assert!(games.contains(&1));
         assert!(games.contains(&2));
+    }
+
+    /// Requirement: the shutdown step uses the limit that is configured when the watcher has
+    /// stopped, so a limit that is raised during that wait prunes no backup.
+    /// Not redundant: no other test changes the config while the step waits for the watcher.
+    #[test]
+    fn test_shutdown_uses_limit_raised_while_watcher_stops() {
+        let dir = tempdir().unwrap();
+        let save = dir.path().join("gamesave_1.sav");
+        std::fs::write(&save, "first").unwrap();
+        let config = ConfigState(Mutex::new(AppConfig {
+            save_path: Some(dir.path().to_string_lossy().into_owned()),
+            max_backups_per_game: 1,
+            ..Default::default()
+        }));
+        let watcher = FileWatcher::new(100);
+        let (held_tx, held_rx) = channel();
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        // Holds the watcher thread, so that the stop of the shutdown step has to wait.
+        watcher.set_on_backup(move || {
+            let _ = held_tx.send(());
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+        });
+        watcher.start(dir.path().to_path_buf()).unwrap();
+        held_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::fs::write(&save, "second save").unwrap();
+
+        thread::scope(|scope| {
+            scope.spawn(|| back_up_before_exit(&config, &watcher));
+            // The stop takes the running watcher, then waits for its thread.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while watcher.lock_active().is_some() {
+                assert!(std::time::Instant::now() < deadline, "no stop");
+                thread::yield_now();
+            }
+            config.0.lock().unwrap().max_backups_per_game = 100;
+            release_tx.send(()).unwrap();
+        });
+
+        let backups = crate::backup::get_backups(dir.path(), true, None).unwrap();
+        assert_eq!(backups.len(), 2);
     }
 
     /// Ensures the initial scan runs promptly after starting the watcher.

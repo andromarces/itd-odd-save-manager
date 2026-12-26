@@ -88,9 +88,11 @@ pub(crate) fn apply_monitor_tick(
 /// still in the debounce wait is not lost at exit. A failure is logged and never returned.
 ///
 /// Holds the watcher path-change lock throughout, so no other caller can restart the watcher.
-fn back_up_before_exit(config_state: &ConfigState, watcher: &FileWatcher) {
+pub(crate) fn back_up_before_exit(config_state: &ConfigState, watcher: &FileWatcher) {
     log::info!("Starting the backup before exit...");
     let _path_change = watcher.lock_path_changes();
+    // The config is read after the stop, which can wait for a batch while a setting changes.
+    watcher.stop();
     // A poisoned config still holds the last saved values. The guard drops with this statement.
     let (save_path, limit) = {
         let config = config_state
@@ -99,7 +101,6 @@ fn back_up_before_exit(config_state: &ConfigState, watcher: &FileWatcher) {
             .unwrap_or_else(PoisonError::into_inner);
         (config.save_path.clone(), config.max_backups_per_game)
     };
-    watcher.stop();
 
     let Some(save_path) = save_path else {
         log::info!("No save path is configured. Skipping the backup before exit.");
@@ -233,6 +234,11 @@ mod tests {
         std::fs::write(&save, "newer data").unwrap();
         back_up_before_exit(&config_for(Some(dir.path())), &watcher);
 
+        // The step joined the watcher thread, and only that thread calls the callback.
+        assert!(
+            scanned_rx.try_recv().is_err(),
+            "the watcher made the backup before the shutdown step"
+        );
         assert!(backed_up_saves(dir.path()).contains(&"newer data".to_string()));
     }
 

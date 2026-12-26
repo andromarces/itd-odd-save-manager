@@ -139,7 +139,7 @@ fn create_backup_folder(
 /// later attempt can read a newer save than the hash, the metadata, or the other file.
 fn copy_save_files(paths: &SavePaths, target_dir: &Path) -> Result<(), String> {
     fs::copy(&paths.main_path, target_dir.join(&paths.main_filename)).map_err(|e| e.to_string())?;
-    if paths.bak_path.exists() {
+    if paths.bak_path.try_exists().map_err(|e| e.to_string())? {
         fs::copy(&paths.bak_path, target_dir.join(&paths.bak_filename))
             .map_err(|e| e.to_string())?;
     }
@@ -268,7 +268,7 @@ pub(crate) fn perform_backup_for_game_internal(
     backups: &[BackupInfo],
 ) -> Result<Option<PathBuf>, String> {
     let paths = build_save_paths(save_dir, game_number);
-    if !paths.main_path.exists() {
+    if !paths.main_path.try_exists().map_err(|e| e.to_string())? {
         if paths.bak_path.exists() {
             log::info!(
                 "Only .bak exists for game {}, skipping backup.",
@@ -392,6 +392,28 @@ mod tests {
             assert_eq!(result.unwrap_err().kind(), kind);
             assert_eq!(calls, attempts, "{kind:?}");
         }
+    }
+
+    /// Requirement: a failed check of a save or its `.bak` file is an error, not a missing file.
+    /// Not redundant: the other tests use paths that can be checked.
+    #[test]
+    fn test_failed_existence_check_is_an_error() {
+        let dir = tempdir().unwrap();
+        let backup_root = dir.path().join("backups");
+        fs::create_dir(&backup_root).unwrap();
+        fs::write(dir.path().join("gamesave_0.sav"), "data").unwrap();
+        // A NUL byte makes the check fail on every platform.
+        let unreadable = dir.path().join("bad\0name");
+
+        let mut index = BackupIndex::default();
+        let main =
+            perform_backup_for_game_internal(&unreadable, &backup_root, 0, &mut index, 100, &[]);
+        let mut paths = build_save_paths(dir.path(), 0);
+        paths.bak_path = unreadable.clone();
+        let bak = create_backup_folder(&paths, &backup_root, "name", "hash");
+
+        assert_eq!((main.is_err(), bak.is_err()), (true, true));
+        assert_eq!(fs::read_dir(&backup_root).unwrap().count(), 0);
     }
 
     /// Requirement: a failed publish returns the error and removes the staging folder.

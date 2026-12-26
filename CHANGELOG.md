@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - False-positive suppression detection for regex literals and prose comments in the pre-push script.
 - A left click on the tray icon opens only the window, not also the menu.
 - Auto-close backs up the current saves before the app exits, a save made just before the game closed included.
+- A save or `.bak` file that cannot be checked fails the backup of its game with a log entry, and is not treated as missing.
 - `rand` is updated to 0.9.3 and 0.8.6 in `Cargo.lock`.
 - Deleting a backup also removes its note row from the backup list.
 - Settings and the backup index are saved through a temporary file that then replaces the target, so an interrupted save does not leave a partly written settings file or index. A damaged settings file or index is copied to a `<name>.corrupt-*` file before a save replaces it.
