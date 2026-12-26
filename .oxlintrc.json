@@ -1,5 +1,5 @@
 {
-  "plugins": ["jsdoc", "unicorn"],
+  "plugins": ["typescript", "oxc", "unicorn"],
   "rules": {
     "no-debugger": "error",
     "unicorn/no-abusive-eslint-disable": "error"
