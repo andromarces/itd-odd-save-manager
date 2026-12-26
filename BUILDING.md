@@ -31,13 +31,13 @@ This document outlines how to build the ITD ODD Save Manager from source.
    pnpm install --frozen-lockfile
    ```
 
-   _Note: `--frozen-lockfile` gives reproducible environments because it fails if `pnpm-lock.yaml` does not match `package.json`. The install also runs the `prepare` lifecycle script, which installs the Vite+ git hooks (see [Git Hooks](#git-hooks) for when it does not). `pnpm-workspace.yaml` sets `virtualStoreType: global`, so `node_modules` entries link into the shared pnpm store (run `pnpm store path` to locate it)._
+   _Note: `--frozen-lockfile` gives reproducible environments because it fails if `pnpm-lock.yaml` does not match `package.json`. The install also runs the `prepare` lifecycle script, which runs `vp config --no-agent` to install the Vite+ git hooks (see [Git Hooks](#git-hooks) to check the result). `pnpm-workspace.yaml` sets `virtualStoreType: global`, so `node_modules` entries link into the shared pnpm store (run `pnpm store path` to locate it)._
 
 ## Git Hooks
 
-Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) hook dispatcher and run automatically once installed. The `prepare` script runs `vp config --no-agent`, which installs the dispatcher and sets `core.hooksPath` to `.vite-hooks/_`. Project-owned hook scripts live in `.vite-hooks/`.
+Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) hook dispatcher and run automatically once installed. The `prepare` script runs `vp config --no-agent` to install the dispatcher and set `core.hooksPath` to `.vite-hooks/_`. Project-owned hook scripts live in `.vite-hooks/`.
 
-The hooks install when no other `core.hooksPath` applies to the clone. `vp config` keeps a custom value, also one inherited from the global config, and skips the installation, so the Vite+ hooks stay inactive. `git config core.hooksPath` prints `.vite-hooks/_` when they are active; to enable them, remove the custom value, then run `pnpm exec vp hooks enable`.
+`vp config` can skip the installation when `core.hooksPath` already holds another value. After the install, `git config core.hooksPath` must print `.vite-hooks/_`. If it prints another value, the Vite+ hooks are inactive: remove that value, then run `pnpm exec vp hooks enable`.
 
 ### pre-commit
 
