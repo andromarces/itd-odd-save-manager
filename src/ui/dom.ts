@@ -1,4 +1,4 @@
-import { getElement } from "../ui_utils";
+import { getElement } from "./utils";
 
 export interface AppElements {
   detectButton: HTMLButtonElement;
@@ -20,8 +20,6 @@ export interface AppElements {
   masterDeleteDialog: HTMLDialogElement;
   masterDeleteForm: HTMLFormElement;
   masterDeleteGameList: HTMLDivElement;
-  masterDeleteModeRadios: NodeListOf<HTMLInputElement>;
-  masterDeleteLockedRadios: NodeListOf<HTMLInputElement>;
   masterDeleteCancelBtn: HTMLButtonElement;
   masterDeleteConfirmBtn: HTMLButtonElement;
 }
@@ -120,7 +118,7 @@ const APP_TEMPLATE = `
   </main>
 
   <dialog id="master-delete-dialog" class="modal" aria-labelledby="master-delete-title">
-    <form id="master-delete-form" method="dialog">
+    <form id="master-delete-form">
       <h2 id="master-delete-title">Delete Backups</h2>
       
       <fieldset>
@@ -193,12 +191,6 @@ export function renderAppShell(): AppElements {
     masterDeleteDialog: getElement<HTMLDialogElement>("#master-delete-dialog"),
     masterDeleteForm: getElement<HTMLFormElement>("#master-delete-form"),
     masterDeleteGameList: getElement<HTMLDivElement>("#master-delete-game-list"),
-    masterDeleteModeRadios: document.querySelectorAll<HTMLInputElement>(
-      'input[name="delete-mode"]',
-    ),
-    masterDeleteLockedRadios: document.querySelectorAll<HTMLInputElement>(
-      'input[name="delete-locked"]',
-    ),
     masterDeleteCancelBtn: getElement<HTMLButtonElement>("#master-delete-cancel"),
     masterDeleteConfirmBtn: getElement<HTMLButtonElement>("#master-delete-confirm"),
   };
@@ -229,8 +221,13 @@ export function setupTabNavigation(elements: AppElements): void {
     // Update panel visibility
     elements.tabPanels.forEach((panel) => {
       const isActive = panel.dataset.tabPanel === targetTab;
+      const opened = isActive && panel.hidden;
       panel.classList.toggle("active", isActive);
       panel.hidden = !isActive;
+
+      // A hidden log does not scroll, so it scrolls to its end when its panel opens.
+      const log = opened ? panel.querySelector(".log-box") : null;
+      if (log) log.scrollTop = log.scrollHeight;
     });
   }
 

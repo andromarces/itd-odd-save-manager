@@ -1,22 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { createBackupsFeature } from "./backups";
-import { MasterDeleteController } from "./backups/dialog";
-import { renderAppShell, type AppElements } from "./dom";
-import type { BackupInfo, BackupList } from "./types";
-import { invokeAction } from "../ui_utils";
+import { createBackupsFeature } from ".";
+import { MasterDeleteController } from "./dialog";
+import { renderAppShell, type AppElements } from "../dom";
+import type { BackupInfo, BackupList } from "../types";
+import { safeInvoke } from "../utils";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
 }));
 
-vi.mock("../ui_utils", async (importOriginal) => ({
-  getElement: (await importOriginal<typeof import("../ui_utils")>()).getElement,
-  invokeAction: vi.fn(),
+vi.mock("../utils", async (importOriginal) => ({
+  getElement: (await importOriginal<typeof import("../utils")>()).getElement,
+  safeInvoke: vi.fn(),
   logActivity: vi.fn(),
   formatDate: vi.fn((d: string) => d),
 }));
 
-vi.mock("./backups/dialog", () => ({
+vi.mock("./dialog", () => ({
   MasterDeleteController: vi.fn().mockImplementation(function () {
     return { open: vi.fn(), destroy: vi.fn() };
   }),
@@ -55,7 +55,7 @@ function setupDom(): AppElements {
 describe("createBackupsFeature - loadBackups serialization", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(invokeAction).mockReset();
+    vi.mocked(safeInvoke).mockReset();
   });
 
   afterEach(() => {
@@ -74,7 +74,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     const deferred = new Promise<BackupList>((res) => {
       resolve = res;
     });
-    vi.mocked(invokeAction)
+    vi.mocked(safeInvoke)
       .mockReturnValueOnce(deferred)
       // The follow-up load stays pending, so only the first load can fill the table
       .mockReturnValue(new Promise(() => {}));
@@ -94,7 +94,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     expect(tableWhenJoinedSettled).toBeUndefined();
 
     // Before the deferred resolves: only one backend call should have been issued
-    expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(safeInvoke)).toHaveBeenCalledTimes(1);
 
     resolve(listOf(makeBackup({ filename: "once.sav", path: "/b/once.sav" })));
     await deferred; // Let the first load settle
@@ -115,7 +115,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     const elements = setupDom();
 
     const backup = makeBackup({ filename: "seq.sav", path: "/b/seq.sav" });
-    vi.mocked(invokeAction).mockResolvedValue(listOf(backup));
+    vi.mocked(safeInvoke).mockResolvedValue(listOf(backup));
 
     const feature = createBackupsFeature(elements);
 
@@ -125,7 +125,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
 
     await feature.loadBackups();
 
-    expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(safeInvoke)).toHaveBeenCalledTimes(2);
 
     feature.destroy();
   });
@@ -143,7 +143,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     let resolveOld!: (v: BackupList) => void;
     let resolveNew!: (v: BackupList) => void;
 
-    vi.mocked(invokeAction)
+    vi.mocked(safeInvoke)
       .mockReturnValueOnce(
         new Promise((res) => {
           resolveOld = res;
@@ -161,7 +161,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     const newCall = feature.loadBackups(true); // Force: path changed
 
     // Both backend calls should have been issued immediately
-    expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(safeInvoke)).toHaveBeenCalledTimes(2);
 
     // Old result arrives — should be discarded (generation mismatch)
     resolveOld(listOf(oldBackup));
@@ -186,7 +186,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     let resolveOld!: (v: BackupList) => void;
     let resolveNew!: (v: BackupList) => void;
 
-    vi.mocked(invokeAction)
+    vi.mocked(safeInvoke)
       .mockReturnValueOnce(
         new Promise((res) => {
           resolveOld = res;
@@ -209,7 +209,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
 
     // A further load must join the new in-flight request, not start a third one
     void feature.loadBackups();
-    expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(safeInvoke)).toHaveBeenCalledTimes(2);
 
     const backup = makeBackup({
       filename: "intact.sav",
@@ -237,7 +237,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
 
     let resolveFirst!: (v: BackupList) => void;
 
-    vi.mocked(invokeAction)
+    vi.mocked(safeInvoke)
       .mockReturnValueOnce(
         new Promise((res) => {
           resolveFirst = res;
@@ -251,13 +251,13 @@ describe("createBackupsFeature - loadBackups serialization", () => {
     feature.loadBackups(); // Event arrives — marks pendingRefresh
 
     // Only one backend call so far
-    expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(safeInvoke)).toHaveBeenCalledTimes(1);
 
     resolveFirst(listOf()); // First load completes; .finally() triggers the follow-up
     await first; // first resolves after .finally() completes
 
     // Follow-up backend call should have been issued by .finally()
-    expect(vi.mocked(invokeAction)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(safeInvoke)).toHaveBeenCalledTimes(2);
 
     feature.destroy();
   });
@@ -266,7 +266,7 @@ describe("createBackupsFeature - loadBackups serialization", () => {
 describe("createBackupsFeature - refresh button state", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(invokeAction).mockReset();
+    vi.mocked(safeInvoke).mockReset();
   });
 
   afterEach(() => {
@@ -283,7 +283,7 @@ describe("createBackupsFeature - refresh button state", () => {
     elements.refreshBackupsButton.disabled = false;
 
     let resolve!: (v: BackupList) => void;
-    vi.mocked(invokeAction).mockReturnValue(
+    vi.mocked(safeInvoke).mockReturnValue(
       new Promise((res) => {
         resolve = res;
       }),
@@ -316,7 +316,7 @@ describe("createBackupsFeature - refresh button state", () => {
     let resolveOld!: (v: BackupList) => void;
     let resolveNew!: (v: BackupList) => void;
 
-    vi.mocked(invokeAction)
+    vi.mocked(safeInvoke)
       .mockReturnValueOnce(
         new Promise((res) => {
           resolveOld = res;
@@ -362,7 +362,7 @@ describe("createBackupsFeature - refresh button state", () => {
     let resolveFirst!: (v: BackupList) => void;
     let resolveFollowUp!: (v: BackupList) => void;
 
-    vi.mocked(invokeAction)
+    vi.mocked(safeInvoke)
       .mockReturnValueOnce(
         new Promise((res) => {
           resolveFirst = res;
@@ -405,7 +405,7 @@ describe("createBackupsFeature - refresh button state", () => {
     elements.refreshBackupsButton.disabled = false;
 
     const settle: ((v: BackupList) => void)[] = [];
-    vi.mocked(invokeAction).mockImplementation(
+    vi.mocked(safeInvoke).mockImplementation(
       () => new Promise((res) => settle.push(res as (v: unknown) => void)),
     );
 
@@ -443,7 +443,7 @@ describe("createBackupsFeature - refresh button state", () => {
     elements.refreshBackupsButton.disabled = false;
 
     let resolve!: (v: BackupList) => void;
-    vi.mocked(invokeAction).mockReturnValue(
+    vi.mocked(safeInvoke).mockReturnValue(
       new Promise((res) => {
         resolve = res;
       }),
@@ -470,7 +470,7 @@ describe("createBackupsFeature - refresh button state", () => {
 describe("createBackupsFeature - row actions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(invokeAction).mockReset();
+    vi.mocked(safeInvoke).mockReset();
   });
 
   afterEach(() => {
@@ -488,7 +488,7 @@ describe("createBackupsFeature - row actions", () => {
   async function setupFeature() {
     const elements = setupDom();
     const requests: Pending[] = [];
-    vi.mocked(invokeAction).mockImplementation(
+    vi.mocked(safeInvoke).mockImplementation(
       (command: string) =>
         new Promise((settle) => {
           requests.push({ command, settle: settle as (value: unknown) => void });
@@ -527,7 +527,7 @@ describe("createBackupsFeature - row actions", () => {
 
     /** Counts the requests that were sent for a command. */
     function sent(command: string): number {
-      return vi.mocked(invokeAction).mock.calls.filter(([name]) => name === command).length;
+      return vi.mocked(safeInvoke).mock.calls.filter(([name]) => name === command).length;
     }
 
     return { elements, feature, settle, show, button, sent };
@@ -714,7 +714,7 @@ describe("createBackupsFeature - row actions", () => {
 describe("createBackupsFeature - note edit", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(invokeAction).mockReset();
+    vi.mocked(safeInvoke).mockReset();
   });
 
   afterEach(() => {
@@ -730,7 +730,7 @@ describe("createBackupsFeature - note edit", () => {
     const elements = setupDom();
     const backup = makeBackup({ path: "/a/.backups/one" });
     vi.spyOn(window, "prompt").mockReturnValue("a note");
-    vi.mocked(invokeAction).mockResolvedValue(listOf(backup));
+    vi.mocked(safeInvoke).mockResolvedValue(listOf(backup));
 
     const feature = createBackupsFeature(elements);
     await feature.loadBackups();
@@ -741,11 +741,10 @@ describe("createBackupsFeature - note edit", () => {
     elements.backupsList.appendChild(button);
     button.click();
 
-    expect(vi.mocked(invokeAction)).toHaveBeenLastCalledWith(
+    expect(vi.mocked(safeInvoke)).toHaveBeenLastCalledWith(
       "set_backup_note_command",
       { backup_path: "/a/.backups/one", note: "a note" },
-      "set backup note",
-      expect.anything(),
+      expect.objectContaining({ actionName: "set backup note" }),
     );
 
     feature.destroy();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isInitWatcherDeferredError } from "./watcher_init";
+import { isInitWatcherDeferredError } from "./watcher";
 
 describe("isInitWatcherDeferredError", () => {
   it("returns true when the deferred message is present", () => {
