@@ -108,13 +108,18 @@ pub(crate) fn load_index(backup_root: &Path) -> BackupIndex {
 }
 
 /// Saves the given index to the backup root directory using an atomic write.
-/// An empty index creates no file.
+///
+/// The write of an empty index is skipped when `index.json` is definitely absent and `backup_root`
+/// is a directory after that check. In each other case the writer runs, which does not create
+/// `backup_root`.
 pub(crate) fn save_index(backup_root: &Path, index: &BackupIndex) -> Result<(), String> {
     let index_path = backup_root.join(INDEX_FILE_NAME);
-    // An absent file already loads as an empty index.
+    // An absent file already loads as an empty index. A missing root also makes the file absent,
+    // so the root is checked last.
     if index.games.is_empty()
         && index.notes.is_empty()
         && matches!(index_path.try_exists(), Ok(false))
+        && backup_root.is_dir()
     {
         return Ok(());
     }
@@ -168,6 +173,17 @@ mod tests {
             assert_eq!(loaded.games[&10].last_backup_path, "ten", "{content}");
             assert_eq!(loaded.notes.len(), notes, "{content}");
         }
+    }
+
+    /// Requirement: saving an empty index to a missing root is an error and creates no root.
+    /// Not redundant: the other empty index saves have a root.
+    #[test]
+    fn test_save_empty_index_without_root_fails() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join(BACKUP_DIR_NAME);
+
+        assert!(save_index(&root, &BackupIndex::default()).is_err());
+        assert!(!root.exists());
     }
 
     /// Verifies a missing index loads as empty and creates no quarantine file.

@@ -23,8 +23,10 @@ pub fn set_backup_lock(backup_folder_path: &Path, locked: bool) -> Result<(), St
     Ok(())
 }
 
-/// Sets or updates a note for a specific backup. A missing or blank note clears it. A backup
-/// folder that does not exist is an error, so this never creates `.backups`.
+/// Sets or updates a note for a specific backup. A missing or blank note clears it.
+///
+/// Returns an error if the check under the store lock finds no backup folder, or if `.backups` is
+/// missing when the index is loaded. Does not create `.backups`.
 pub fn set_backup_note(
     save_dir: &Path,
     folder_name: &str,
@@ -36,7 +38,9 @@ pub fn set_backup_note(
     if !save_dir.join(BACKUP_DIR_NAME).join(folder_name).exists() {
         return Err("Backup folder does not exist".to_string());
     }
-    let mut store = BackupStore::new(save_dir)?;
+    // Not `BackupStore::new`, which creates `.backups` again if it disappeared after the check.
+    let mut store = BackupStore::load_if_exists(save_dir)?
+        .ok_or_else(|| "Backup folder does not exist".to_string())?;
 
     match note {
         Some(n) => {
