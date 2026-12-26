@@ -55,7 +55,7 @@ Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) ho
 Runs `vp staged` (the `staged` block in `vite.config.ts`) on the staged files:
 
 - **All files** (`*`): formatted with `oxfmt --no-error-on-unmatched-pattern`. `oxfmt` selects the file types that it supports and skips the other files.
-- **Rust files** (`**/*.rs`): formatted with `rustfmt --edition 2021`. `rustfmt` also formats the modules that those files declare.
+- **Rust files** (`**/*.rs`): formatted with `rustfmt --edition 2024`. `rustfmt` also formats the modules that those files declare.
 
 The hook does not lint.
 
