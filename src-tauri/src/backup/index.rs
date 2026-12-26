@@ -69,13 +69,6 @@ pub(crate) fn ensure_backup_root(save_dir: &Path) -> Result<PathBuf, String> {
     Ok(backup_root)
 }
 
-/// Returns whether `backup_root` exists. A failed check is an error, not a missing folder.
-pub(crate) fn backup_root_exists(backup_root: &Path) -> Result<bool, String> {
-    backup_root
-        .try_exists()
-        .map_err(|e| format!("The backup folder could not be read: {e}"))
-}
-
 /// Wrapper for backup index operations.
 pub(crate) struct BackupStore {
     pub(crate) root: PathBuf,
@@ -96,7 +89,10 @@ impl BackupStore {
     /// index that cannot be read, is an error.
     pub(crate) fn load_if_exists(save_dir: &Path) -> Result<Option<Self>, String> {
         let root = save_dir.join(BACKUP_DIR_NAME);
-        if !backup_root_exists(&root)? {
+        let exists = root
+            .try_exists()
+            .map_err(|e| format!("The backup folder could not be read: {e}"))?;
+        if !exists {
             return Ok(None);
         }
         let index = load_index(&root)?;

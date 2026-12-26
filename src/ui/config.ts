@@ -93,8 +93,8 @@ export function createConfigFeature(
   }
 
   /**
-   * Loads the current configuration from the backend. A failure shows the backend cause and
-   * leaves the settings controls unknown.
+   * Loads the current configuration from the backend. A failure shows the backend cause, leaves
+   * the settings controls unknown, and loads the backup list.
    */
   async function loadConfig(): Promise<void> {
     const config = await safeInvoke<AppConfig>("get_config", undefined, {
@@ -103,6 +103,8 @@ export function createConfigFeature(
       onError: (error) => {
         setStatus(getInvokeErrorMessage(error) || "Failed to load configuration.", "error");
         elements.maxBackupsInput.value = showSettings(elements, null);
+        // The table must not keep its initial "No backups found." text.
+        void deps.loadBackups();
       },
     });
 
@@ -129,7 +131,8 @@ export function createConfigFeature(
    */
   async function savePath(): Promise<void> {
     const path = elements.manualInput.value.trim();
-    if (!path) {
+    // With unknown settings, the backend returns the session cause before it checks the path.
+    if (!path && !elements.maxBackupsInput.hasAttribute("data-unknown")) {
       setStatus("Please enter a path.", "error");
       return;
     }

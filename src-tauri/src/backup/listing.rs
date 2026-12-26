@@ -1,6 +1,6 @@
 use super::common::{BACKUP_DIR_NAME, HASH_FILE_NAME, LOCKED_FILE_NAME};
 use super::data::BackupInfo;
-use super::index::{BackupStore, backup_root_exists};
+use super::index::BackupStore;
 use crate::filename_utils;
 use jiff::Timestamp;
 use std::cmp::Reverse;
@@ -18,7 +18,7 @@ thread_local! {
 /// Why a listing failed.
 #[derive(Debug)]
 pub enum ListingError {
-    /// `.backups` itself could not be checked or read.
+    /// `.backups` itself is missing or could not be read.
     Root(String),
     /// One backup folder in it could not be read.
     Folder(String),
@@ -47,7 +47,7 @@ pub fn get_backups(
 /// Each entry still gets a directory check. Folders of other games are then rejected before the
 /// per-folder reads: main-save existence check, metadata read, locked-marker check, and hash read.
 ///
-/// Does not read the index, so `note` is `None` for each backup.
+/// Does not read the index, so `note` is `None` for each backup. A missing `.backups` is an error.
 pub fn get_backups_for_games(
     save_dir: &Path,
     include_hash: bool,
@@ -80,8 +80,8 @@ fn list_backups(
     Ok(backups)
 }
 
-/// Lists the backup folders of `backup_root`, newest first and without notes. A missing root is
-/// an empty list.
+/// Lists the backup folders of `backup_root`, newest first and without notes. A missing root is an
+/// error.
 fn list_folders(
     backup_root: &Path,
     save_dir: &Path,
@@ -89,11 +89,8 @@ fn list_folders(
     game_filter: Option<&HashSet<u32>>,
 ) -> Result<Vec<BackupInfo>, ListingError> {
     let mut backups = Vec::new();
-    if !backup_root_exists(backup_root).map_err(ListingError::Root)? {
-        return Ok(backups);
-    }
-
-    let root_error = |e: std::io::Error| ListingError::Root(e.to_string());
+    let root_error =
+        |e: std::io::Error| ListingError::Root(format!("The backup folder could not be read: {e}"));
     #[cfg(test)]
     crate::atomic_file::failing_reads::check(backup_root).map_err(root_error)?;
 

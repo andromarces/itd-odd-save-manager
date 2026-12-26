@@ -164,6 +164,8 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
 
       if (generation !== loadGeneration) return;
 
+      // Without a cached backup, Batch Delete would report that none exist after a failed load.
+      elements.masterDeleteButton.disabled = !list && currentList.backups.length === 0;
       if (list) {
         const { backups } = list;
         currentList = list;
@@ -202,11 +204,11 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
 
   /**
    * Reloads after a change to a backup. The backup stays ignored until a load
-   * that started after the change succeeds or fails.
+   * that started after the change succeeds or fails. `logLoaded` is as in `loadBackups`.
    */
-  function reloadAfterChange(path: string): void {
+  function reloadAfterChange(path: string, logLoaded = true): void {
     awaitingReload.add(path);
-    void loadBackups(true);
+    void loadBackups(true, logLoaded);
   }
 
   /**
@@ -269,11 +271,12 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     );
 
     if (success !== undefined) {
-      // A failed reload keeps the cached list, which Batch Delete reads.
+      // Until the reload ends, Batch Delete reads the cached list.
       currentList.backups = currentList.backups.filter((cached) => cached.path !== backup.path);
       currentBackupsMap.delete(backup.path);
-      reloadAfterChange(backup.path);
     }
+    // The backend can delete the backup and still return an error. That reload is silent.
+    reloadAfterChange(backup.path, success !== undefined);
   }
 
   /**

@@ -147,7 +147,7 @@ pub(crate) fn resolve_watch_target(path: &Path) -> Result<PathBuf, String> {
 /// until the index is saved.
 ///
 /// Empties `game_numbers`, except for the games that the batch could not check: all of them when
-/// the index or `.backups` cannot be read. The caller's next batch covers those games.
+/// the index or `.backups` cannot be created or read. The caller's next batch covers those games.
 fn perform_batch_backups(save_dir: &Path, game_numbers: &mut HashSet<u32>, limit: usize) -> bool {
     if game_numbers.is_empty() {
         return false;
@@ -235,8 +235,8 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &mut HashSet<u32>, limit
         {
             error!("Failed to persist backup index: {}", e);
         }
+        game_numbers.retain(|game| unchecked.contains(game));
     }
-    game_numbers.retain(|game| unchecked.contains(game));
     backups_created
 }
 
@@ -247,8 +247,8 @@ pub(crate) fn scan_and_backup_existing(save_dir: &Path, limit: usize) -> bool {
     scan_into(save_dir, limit, &mut HashSet::new())
 }
 
-/// Like `scan_and_backup_existing`, but leaves the games in `pending_games` when the index cannot
-/// be read.
+/// Like `scan_and_backup_existing`, but leaves the games in `pending_games` when the index or
+/// `.backups` cannot be created or read.
 fn scan_into(save_dir: &Path, limit: usize, pending_games: &mut HashSet<u32>) -> bool {
     info!("Performing initial scan of {:?}", save_dir);
     if let Ok(entries) = std::fs::read_dir(save_dir)
@@ -711,7 +711,8 @@ mod tests {
         );
     }
 
-    /// Requirement: a failed creation of the backup folder gives one error entry.
+    /// Requirement: a failed creation of the backup folder gives one error entry and keeps the games
+    /// pending.
     /// Not redundant: no other test makes `ensure_backup_root` fail in a batch.
     #[test]
     fn test_batch_logs_backup_root_failure() {
@@ -719,11 +720,12 @@ mod tests {
         let not_a_folder = dir.path().join("file");
         std::fs::write(&not_a_folder, "data").unwrap();
 
-        let (created, entries) = crate::test_log::capture(|| {
-            perform_batch_backups(&not_a_folder, &mut HashSet::from([0]), 100)
-        });
+        let mut pending = HashSet::from([0]);
+        let (created, entries) =
+            crate::test_log::capture(|| perform_batch_backups(&not_a_folder, &mut pending, 100));
 
         assert!(!created);
+        assert_eq!(pending, HashSet::from([0]));
         assert!(
             matches!(&entries[..], [(log::Level::Error, m)] if m.starts_with("Failed to create the backup folder")),
             "unexpected entries: {entries:#?}"

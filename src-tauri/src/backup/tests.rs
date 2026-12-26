@@ -1414,6 +1414,17 @@ fn test_unreadable_backup_folder_is_not_empty() {
     assert!(delete_backups_batch(&save_dir, &[0], false, true).is_err());
 }
 
+/// Requirement: a `.backups` that is gone when it is listed is an error, not an empty list. The full
+/// list stays empty for a save folder that never had one.
+/// Not redundant: the unreadable folder test fails the check of a folder, not a missing folder.
+#[test]
+fn test_listing_a_missing_backup_folder_is_an_error() {
+    let dir = tempdir().unwrap();
+
+    assert!(get_backups_for_games(dir.path(), false, &HashSet::from([0])).is_err());
+    assert!(get_backups(dir.path(), false, None).unwrap().is_empty());
+}
+
 /// Requirement: restore and delete save only an index that they read after the file work. When that
 /// read fails, the error says that the work was done and the index was not updated.
 /// Not redundant: the other unreadable tests fail the read before the file work.

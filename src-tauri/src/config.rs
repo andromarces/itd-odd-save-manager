@@ -175,7 +175,7 @@ pub async fn get_config(state: State<'_, ConfigState>) -> Result<AppConfig, Stri
 }
 
 /// Returns a copy of the configuration that the running app uses.
-fn read_config(config_state: &ConfigState) -> Result<AppConfig, String> {
+pub(crate) fn read_config(config_state: &ConfigState) -> Result<AppConfig, String> {
     let config = lock_config(config_state)?;
     refuse_unreadable(&config)?;
     Ok(config.clone())

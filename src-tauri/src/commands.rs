@@ -1,20 +1,14 @@
 use crate::backup::common::BACKUP_DIR_NAME;
 use crate::backup::{self, BackupInfo};
-use crate::config::{ConfigState, start_configured_watcher};
+use crate::config::{ConfigState, read_config, start_configured_watcher};
 use crate::watcher::FileWatcher;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::{Manager, State, async_runtime};
 
 /// Extracts the configured save path without holding the mutex across blocking work.
-fn extract_save_path(state: &State<'_, ConfigState>) -> Result<Option<PathBuf>, String> {
-    let save_path = state
-        .0
-        .lock()
-        .map_err(|e| format!("Failed to lock config: {}", e))?
-        .save_path
-        .clone();
-    Ok(save_path.map(PathBuf::from))
+fn extract_save_path(state: &ConfigState) -> Result<Option<PathBuf>, String> {
+    Ok(read_config(state)?.save_path.map(PathBuf::from))
 }
 
 /// Runs blocking work on the blocking thread pool and surfaces join errors.
@@ -231,6 +225,21 @@ mod tests {
             caller_thread, worker_thread,
             "Blocking work should not execute on the caller thread"
         );
+    }
+
+    /// Requirement: backup commands of a session with an unread settings file return that cause, not
+    /// an empty list or "Save path not configured".
+    /// Not redundant: the settings tests do not cover the save path of the backup commands.
+    #[test]
+    fn save_path_of_unread_settings_is_an_error() {
+        let state = ConfigState(std::sync::Mutex::new(crate::config::AppConfig {
+            file_unreadable: true,
+            ..Default::default()
+        }));
+
+        let error = extract_save_path(&state).unwrap_err();
+
+        assert!(error.contains("settings file could not be read"), "{error}");
     }
 
     const VALID_FOLDER: &str = "Game 1 - 01-Jan-2024 10-00-00 AM";

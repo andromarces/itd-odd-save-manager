@@ -98,6 +98,76 @@ describe("failed actions", () => {
   });
 });
 
+describe("unknown backup list", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupDom();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("alert", vi.fn());
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const list = {
+    save_path: "C:\\Saves",
+    backups: [
+      {
+        path: "C:\\Backups\\save_1.sav",
+        filename: "save_1.sav",
+        original_filename: "gamesave_0.sav",
+        original_path: "C:\\Saves\\gamesave_0.sav",
+        size: 1,
+        modified: "2025-01-01T12:00:00Z",
+        game_number: 0,
+        locked: false,
+        hash: "hash",
+      },
+    ],
+  };
+
+  // Requirement: a failed delete reloads the list with one alert, because the backend can delete the backup and still fail. Not redundant: the failed actions table does not check the reload.
+  it("reloads the list after a failed delete", async () => {
+    let deleted = false;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_backups_command") {
+        return Promise.resolve(deleted ? { ...list, backups: [] } : list);
+      }
+      deleted = true;
+      return Promise.reject("The backup was deleted, but the backup index was not updated.");
+    });
+    const elements = renderAppShell();
+    const backups = createBackupsFeature(elements);
+    await backups.loadBackups();
+
+    elements.backupsList.querySelector<HTMLElement>('[data-action="delete"]')!.click();
+
+    await vi.waitFor(() => expect(elements.backupsList.textContent).toContain("No backups found."));
+    expect(alert).toHaveBeenCalledOnce();
+
+    backups.destroy();
+  });
+
+  // Requirement: a failed load with no cached backup turns Batch Delete off, so it does not report that none exist. Not redundant: no other test reads the button after a failed load.
+  it("turns Batch Delete off until a list load succeeds", async () => {
+    vi.mocked(invoke).mockRejectedValue("The backup index could not be read.");
+    const elements = renderAppShell();
+    const backups = createBackupsFeature(elements);
+
+    await backups.loadBackups();
+    expect(elements.masterDeleteButton.disabled).toBe(true);
+
+    vi.mocked(invoke).mockResolvedValue(list);
+    await backups.loadBackups();
+    expect(elements.masterDeleteButton.disabled).toBe(false);
+
+    backups.destroy();
+  });
+});
+
 describe("batch delete", () => {
   beforeEach(() => {
     vi.clearAllMocks();

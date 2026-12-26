@@ -271,13 +271,15 @@ describe("config load failure", () => {
   });
 
   // Requirement: a failed config read at startup shows the backend cause as an alert and in the
-  // status line, and no default value as saved, until a later read succeeds. Not redundant: the
+  // status line, no default value as saved, and the result of a backup list load in place of the
+  // initial empty table, until a later read succeeds. Not redundant: the
   // other config tests have a config read that succeeds.
   it("shows the cause and no saved values until a read succeeds", async () => {
     vi.mocked(invoke).mockRejectedValue(cause);
     const elements = createElements();
+    const loadBackups = vi.fn().mockResolvedValue(undefined);
     const feature = createConfigFeature(elements, {
-      loadBackups: vi.fn().mockResolvedValue(undefined),
+      loadBackups,
       setRefreshAvailability: vi.fn(),
     });
     const shown = () => [
@@ -292,6 +294,7 @@ describe("config load failure", () => {
     expect(elements.configStatus.textContent).toBe(cause);
     expect(elements.configStatus.classList.contains("error")).toBe(true);
     expect(shown()).toEqual([true, true, ""]);
+    expect(loadBackups).toHaveBeenCalledOnce();
 
     vi.mocked(invoke).mockResolvedValue({
       save_path: null,
@@ -303,5 +306,26 @@ describe("config load failure", () => {
 
     expect(shown()).toEqual([false, false, "7"]);
     expect(elements.autoLaunchCheck.checked).toBe(true);
+  });
+
+  // Requirement: with unknown settings, Set Path with an empty or blank field shows the backend
+  // cause and not the local path hint. Not redundant: the test above does not press Set Path.
+  it("shows the cause for an empty or blank path", async () => {
+    vi.mocked(invoke).mockRejectedValue(cause);
+    const elements = createElements();
+    const feature = createConfigFeature(elements, {
+      loadBackups: vi.fn().mockResolvedValue(undefined),
+      setRefreshAvailability: vi.fn(),
+    });
+    await feature.loadConfig();
+
+    for (const typed of ["", "   "]) {
+      elements.configStatus.textContent = "";
+      elements.manualInput.value = typed;
+
+      await feature.savePath();
+
+      expect(elements.configStatus.textContent).toBe(cause);
+    }
   });
 });
