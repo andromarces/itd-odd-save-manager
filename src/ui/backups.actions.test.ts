@@ -121,7 +121,7 @@ describe("batch delete", () => {
     hash: "hash",
   });
 
-  // Requirement: a partly failed batch delete gives one alert and one log entry, and reloads the list; the failed actions cases never change the list.
+  // Requirement: with no other load pending, a partly failed batch delete gives one alert and one log entry, reloads the list, and keeps the dialog open. Not redundant: covers the silent reload of a changed list.
   it("reloads the list after a partly failed batch delete", async () => {
     const message = "Deleted 1 backup. 1 backup could not be deleted.";
     let listed = [backup("gone"), backup("held")];
@@ -157,7 +157,7 @@ describe("batch delete", () => {
     feature.destroy();
   });
 
-  // Requirement: a failed batch delete keeps the Loaded entry of an ordinary load that it supersedes; the other batch delete cases supersede no load that would log.
+  // Requirement: a failed batch delete keeps the Loaded entry of an ordinary load that it supersedes. Not redundant: covers the preserved log entry after a failed delete.
   it.each([
     ["a load in flight", ["delete", "update", "fail"]],
     ["a queued follow-up", ["delete", "fail", "update", "delete", "fail"]],

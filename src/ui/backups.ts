@@ -40,7 +40,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   const busyPaths = new Set<string>(); // An action runs.
   const awaitingReload = new Set<string>(); // Changed, and the table is older than the change.
   let loadInFlight: Promise<void> | null = null;
-  let loadInFlightLogs = false; // The load in flight adds a log entry when it succeeds.
+  let loadInFlightLogs = false; // Whether the load in flight logs when it succeeds.
   let loadGeneration = 0;
   let pendingRefresh = false;
   let idleButtonText: string | null = null; // Set while the refresh button shows busy.

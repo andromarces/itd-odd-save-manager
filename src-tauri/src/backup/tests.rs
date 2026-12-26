@@ -740,7 +740,8 @@ fn hold_backup(folder: &Path) -> File {
 
 /// Requirement: a batch delete continues after a failed folder, prunes only the deleted backups,
 /// and returns both counts.
-/// Not redundant: the other batch delete tests delete every candidate.
+/// Not redundant: proves that the deletion continues past a failed folder and that the resulting
+/// index is saved.
 #[cfg(windows)]
 #[test]
 fn test_batch_delete_reports_a_folder_that_cannot_be_deleted() {
@@ -770,7 +771,7 @@ fn test_batch_delete_reports_a_folder_that_cannot_be_deleted() {
 }
 
 /// Requirement: a failed index save does not hide the counts of a partly failed batch delete.
-/// Not redundant: the other index save failure has no failed folder.
+/// Not redundant: combines a failed folder with a failed index save.
 #[cfg(windows)]
 #[test]
 #[expect(
@@ -803,7 +804,7 @@ fn test_batch_delete_reports_counts_and_index_save_error() {
 }
 
 /// Requirement: a batch delete that deletes no backup does not write the index.
-/// Not redundant: only here does every candidate fail.
+/// Not redundant: covers a batch in which every candidate fails.
 #[cfg(windows)]
 #[test]
 fn test_batch_delete_with_no_deleted_backup_writes_no_index() {
@@ -825,7 +826,7 @@ fn test_batch_delete_with_no_deleted_backup_writes_no_index() {
 }
 
 /// Requirement: a batch delete that matches no backup does not write the index.
-/// Not redundant: the only no-write check that runs on every platform.
+/// Not redundant: needs no held file, so it runs on every platform.
 #[test]
 fn test_batch_delete_that_matches_nothing_writes_no_index() {
     let dir = tempdir().unwrap();

@@ -23,8 +23,9 @@ export class MasterDeleteController {
   private savePath: string | null = null;
 
   /**
-   * Creates a new MasterDeleteController. `onComplete` reloads the list after a delete request;
-   * `logLoaded` is false after a failed one, so that the reload adds no entry beside the error.
+   * Creates a new MasterDeleteController. `onComplete` reloads the list after a delete request.
+   * `logLoaded` false, after a failed delete, requests a silent reload. That reload still logs its
+   * own failure, and logs its result if it supersedes a load that would.
    */
   constructor(elements: DialogElements, onComplete: (logLoaded: boolean) => Promise<void>) {
     this.elements = elements;
