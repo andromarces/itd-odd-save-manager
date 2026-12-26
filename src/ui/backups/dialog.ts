@@ -1,6 +1,6 @@
 import { invokeAction, logActivity, withBusyButton } from "../../ui_utils";
 import type { AppElements } from "../dom";
-import type { BackupInfo } from "../types";
+import type { BackupList } from "../types";
 
 type DialogElements = Pick<
   AppElements,
@@ -19,6 +19,8 @@ type DialogElements = Pick<
 export class MasterDeleteController {
   private elements: DialogElements;
   private onComplete: () => Promise<void>;
+  /** Save folder of the listed backups, fixed when the dialog opens. */
+  private savePath: string | null = null;
 
   /**
    * Creates a new MasterDeleteController.
@@ -50,7 +52,10 @@ export class MasterDeleteController {
   /**
    * Opens the master delete dialog with the provided backups.
    */
-  open(backups: BackupInfo[]) {
+  open({ save_path, backups }: BackupList) {
+    this.elements.masterDeleteForm.reset();
+    this.savePath = save_path;
+
     if (backups.length === 0) {
       alert("No backups available to delete.");
       return;
@@ -132,6 +137,7 @@ export class MasterDeleteController {
         return await invokeAction<number>(
           "batch_delete_backups_command",
           {
+            save_path: this.savePath,
             game_numbers: selectedGames,
             keep_latest: keepLatest,
             delete_locked: deleteLocked,

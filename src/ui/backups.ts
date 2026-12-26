@@ -1,7 +1,7 @@
 import { formatDate, invokeAction, logActivity } from "../ui_utils";
 import { listen } from "@tauri-apps/api/event";
 import type { AppElements } from "./dom";
-import type { BackupInfo } from "./types";
+import type { BackupInfo, BackupList } from "./types";
 import {
   createBackupRow,
   createNoteRow,
@@ -36,7 +36,7 @@ export interface BackupsFeature {
  * Creates the backups feature, wiring the UI and returning feature actions.
  */
 export function createBackupsFeature(elements: BackupsElements): BackupsFeature {
-  let currentBackups: BackupInfo[] = [];
+  let currentList: BackupList = { save_path: null, backups: [] };
   let currentBackupsMap = new Map<string, BackupInfo>();
   let rowMap = new Map<string, HTMLTableRowElement>();
   let loadInFlight: Promise<void> | null = null;
@@ -146,7 +146,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     acquireRefreshButton();
 
     const promise: Promise<void> = (async () => {
-      const backups = await invokeAction<BackupInfo[]>(
+      const list = await invokeAction<BackupList>(
         "get_backups_command",
         undefined,
         "load backups",
@@ -160,8 +160,9 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         },
       );
 
-      if (backups && generation === loadGeneration) {
-        currentBackups = backups;
+      if (list && generation === loadGeneration) {
+        const { backups } = list;
+        currentList = list;
         currentBackupsMap = new Map(backups.map((b) => [b.path, b]));
         renderBackups(backups);
         logActivity(`Loaded ${backups.length} backups.`);
@@ -221,7 +222,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
         elements.backupsList.replaceChild(newRow, row);
       } else {
         // Fallback if row not found (shouldn't happen usually)
-        renderBackups(currentBackups);
+        renderBackups(currentList.backups);
       }
     }
   }
@@ -237,7 +238,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     const success = await invokeAction(
       "set_backup_note_command",
       {
-        backup_filename: backup.filename,
+        backup_path: backup.path,
         note: newNote.trim() || null,
       },
       "set backup note",
@@ -269,7 +270,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
           elements.backupsList.removeChild(nextSibling);
         }
       } else {
-        renderBackups(currentBackups);
+        renderBackups(currentList.backups);
       }
     }
   }
@@ -302,11 +303,11 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
       // Assumption: backup.path is unique and stable (canonicalized by backend)
       // A missing entry means a concurrent refresh already replaced the list
       // (and re-rendered the table) without the deleted backup, so nothing is left to do.
-      const index = currentBackups.findIndex((b) => b.path === backup.path);
+      const index = currentList.backups.findIndex((b) => b.path === backup.path);
       if (index > -1) {
-        currentBackups.splice(index, 1);
+        currentList.backups.splice(index, 1);
         currentBackupsMap.delete(backup.path);
-        renderBackups(currentBackups);
+        renderBackups(currentList.backups);
       }
     }
   }
@@ -360,7 +361,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
     }
   }
 
-  const onMasterDeleteClick = () => masterDelete.open(currentBackups);
+  const onMasterDeleteClick = () => masterDelete.open(currentList);
   const onRefreshClick = () => void loadBackups();
 
   elements.backupsTable.addEventListener("click", handleBackupsTableClick);

@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import type { AppElements } from "../dom";
+import { renderAppShell, type AppElements } from "../dom";
+import { createBackupsFeature } from "../backups";
+import type { BackupList } from "../types";
 import { MasterDeleteController } from "./dialog";
 import * as uiUtils from "../../ui_utils";
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
 
 vi.mock("../../ui_utils", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../ui_utils")>();
@@ -132,10 +138,51 @@ function createAppElements(): AppElements {
   };
 }
 
+/** Builds a list response with one game 1 backup in the given save folder. */
+function listFrom(savePath: string): BackupList {
+  return {
+    save_path: savePath,
+    backups: [
+      {
+        game_number: 0,
+        path: `${savePath}/.backups/one`,
+        filename: "one",
+        modified: "",
+        original_path: "",
+        original_filename: "",
+        size: 0,
+        hash: "",
+        locked: false,
+      },
+    ],
+  };
+}
+
+/** Renders the shipped markup, so that the dialog has its real default choices. */
+function renderShell(): AppElements {
+  document.body.innerHTML = '<div id="app"></div>';
+  const elements = renderAppShell();
+  elements.masterDeleteDialog.showModal = vi.fn();
+  elements.masterDeleteDialog.close = vi.fn();
+  return elements;
+}
+
+/**
+ * Submits the confirmed dialog and returns the arguments of the batch delete request.
+ */
+async function submitDelete(elements: AppElements): Promise<unknown> {
+  elements.masterDeleteForm.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(elements.masterDeleteDialog.close).toHaveBeenCalled());
+  return vi
+    .mocked(uiUtils.invokeAction)
+    .mock.calls.find(([command]) => command === "batch_delete_backups_command")?.[1];
+}
+
 describe("MasterDeleteController", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.mocked(uiUtils.invokeAction).mockReset();
   });
 
   it("closes the dialog when cancel is clicked", () => {
@@ -154,6 +201,70 @@ describe("MasterDeleteController", () => {
     expect(closeSpy).toHaveBeenCalledTimes(1);
   });
 
+  /**
+   * Requirement: the dialog opens with the safe choices after a cancelled dangerous choice.
+   * Not redundant: the other tests do not open the dialog twice.
+   */
+  it("restores the safe choices when the dialog opens again", () => {
+    const elements = renderShell();
+    const controller = new MasterDeleteController(elements, vi.fn());
+    const choice = (name: string, value: string) =>
+      document.querySelector<HTMLInputElement>(`input[name="${name}"][value="${value}"]`)!;
+
+    controller.open(listFrom("/a"));
+    choice("delete-mode", "all").checked = true;
+    choice("delete-locked", "include").checked = true;
+    elements.masterDeleteCancelBtn.click();
+    controller.open(listFrom("/a"));
+
+    expect(choice("delete-mode", "all-but-latest").checked).toBe(true);
+    expect(choice("delete-locked", "exclude").checked).toBe(true);
+  });
+
+  /**
+   * Requirement: a delete is bound to the save folder that the list showed when the dialog
+   * opened. Not redundant: only this test reloads the list while the dialog is open.
+   */
+  it("sends the save path from the time the dialog opened", async () => {
+    const elements = renderShell();
+    elements.manualInput.value = "/a";
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+    vi.mocked(uiUtils.invokeAction).mockResolvedValue(listFrom("/a"));
+    const feature = createBackupsFeature(elements);
+    await feature.loadBackups();
+
+    elements.masterDeleteButton.click();
+    vi.mocked(uiUtils.invokeAction).mockResolvedValue(listFrom("/b"));
+    await feature.loadBackups(true);
+
+    expect(await submitDelete(elements)).toMatchObject({ save_path: "/a" });
+    feature.destroy();
+  });
+
+  /**
+   * Requirement: the save path and the backups are replaced only by the current load.
+   * Not redundant: the force-load test checks the rendered rows, not the stored save path.
+   */
+  it("keeps the save path of the current load when a superseded load ends late", async () => {
+    const elements = renderShell();
+    elements.manualInput.value = "/a";
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+    let resolveOld!: (list: BackupList) => void;
+    vi.mocked(uiUtils.invokeAction)
+      .mockReturnValueOnce(new Promise<BackupList>((resolve) => (resolveOld = resolve)))
+      .mockResolvedValue(listFrom("/b"));
+    const feature = createBackupsFeature(elements);
+    const oldLoad = feature.loadBackups();
+    await feature.loadBackups(true);
+    resolveOld(listFrom("/a"));
+    await oldLoad;
+
+    elements.masterDeleteButton.click();
+
+    expect(await submitDelete(elements)).toMatchObject({ save_path: "/b" });
+    feature.destroy();
+  });
+
   it("re-enables the confirm button even if onComplete throws", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const elements = createAppElements();
@@ -168,17 +279,7 @@ describe("MasterDeleteController", () => {
     const controller = new MasterDeleteController(elements, onComplete);
 
     // Setup some dummy backups to allow opening
-    controller.open([
-      {
-        game_number: 0,
-        path: "p",
-        filename: "f",
-        modified: "",
-        original_path: "",
-        original_filename: "",
-        locked: false,
-      },
-    ]);
+    controller.open(listFrom("/a"));
 
     // Submit the form - we don't await dispatchEvent because it's synchronous
     elements.masterDeleteForm.dispatchEvent(new Event("submit"));
