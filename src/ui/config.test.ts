@@ -313,8 +313,8 @@ describe("config load failure", () => {
     expect(elements.autoLaunchCheck.checked).toBe(true);
   });
 
-  // Requirement: when the startup alert opens, the page behind it already shows the error status,
-  // the unknown controls, and a loading or failed backup list. Not redundant: the other tests read
+  // Requirement: when `alert` is called at startup, the page already holds the error status, the
+  // unknown controls, and a loading or failed backup list. Not redundant: the other tests read
   // the page after the alert, and use a stand-in for the backup list.
   it("sets the page before the startup alert opens", async () => {
     vi.mocked(invoke).mockImplementation((command: string) =>

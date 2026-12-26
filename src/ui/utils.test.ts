@@ -16,7 +16,7 @@ describe("safeInvoke error alert", () => {
   /**
    * Starts a failed call with both error options. Frames run only when the test runs them.
    */
-  async function failWithHandler() {
+  async function failWithHandler(onError: () => void = () => {}) {
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
     const alertStub = vi.fn();
@@ -26,14 +26,19 @@ describe("safeInvoke error alert", () => {
     const run = safeInvoke("get_config", undefined, {
       actionName: "load config",
       alertOnError: true,
-      onError: () => {},
+      onError,
     });
+    // Attached at once, so that a rejection is never unhandled.
+    const thrown = run.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
     await vi.advanceTimersByTimeAsync(0);
-    return { alertStub, frames, run };
+    return { alertStub, frames, run, thrown };
   }
 
-  // Requirement: the alert blocks the page, so it opens after the change of `onError` is painted.
-  // Not redundant: a DOM test cannot see whether the state was painted when the alert opened.
+  // Requirement: the alert blocks the page, so it waits two frames, which give the change of
+  // `onError` a chance to be painted. Not redundant: no other test holds the frames back.
   it("opens after two frames when an error handler changed the page", async () => {
     const { alertStub, frames, run } = await failWithHandler();
 
@@ -47,7 +52,7 @@ describe("safeInvoke error alert", () => {
     await run;
   });
 
-  // Requirement: a hidden or minimized window gets no frame, and the alert still opens.
+  // Requirement: the alert also opens when no frame comes, as in a hidden or minimized window.
   // Not redundant: the test above runs the frames.
   it("opens when no frame comes", async () => {
     const { alertStub, run } = await failWithHandler();
@@ -56,6 +61,20 @@ describe("safeInvoke error alert", () => {
 
     expect(alertStub).toHaveBeenCalledOnce();
     await run;
+  });
+
+  // Requirement: an exception of `onError` keeps the alert, and still reaches the caller.
+  // Not redundant: the handlers of the other tests return.
+  it("opens once when the error handler throws", async () => {
+    const failure = new Error("handler");
+    const { alertStub, thrown } = await failWithHandler(() => {
+      throw failure;
+    });
+
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(alertStub).toHaveBeenCalledExactlyOnceWith("Failed to load config: boom");
+    expect(await thrown).toBe(failure);
   });
 });
 
