@@ -16,7 +16,7 @@ use config::{AppConfig, ConfigState};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use tauri::{async_runtime, Manager};
+use tauri::{async_runtime, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 use watcher::FileWatcher;
 use window::show_main_window;
@@ -56,7 +56,7 @@ fn bootstrap_config(config_path: &Path) -> AppConfig {
 pub fn run() {
     let config_path = config::get_config_path();
     let initial_config = bootstrap_config(&config_path);
-    let watcher = FileWatcher::new();
+    let watcher = FileWatcher::new(initial_config.max_backups_per_game);
 
     // Check for wrapper mode (Steam Launch Options: "Manager.exe" %command%)
     let launched_via_wrapper = wrapper_launch::maybe_launch_from_wrapper_args();
@@ -79,6 +79,14 @@ pub fn run() {
                         .build(),
                 )?;
             }
+
+            // Set before the frontend can start the watcher.
+            let app_handle = app.handle().clone();
+            app.state::<FileWatcher>().set_on_backup(move || {
+                if let Err(e) = app_handle.emit("backups-updated", ()) {
+                    log::error!("Failed to emit backups-updated event: {}", e);
+                }
+            });
 
             // Tray setup
             tray::create_tray(app.handle())?;
@@ -139,14 +147,11 @@ pub fn run() {
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use save_paths::tests::with_userprofile;
 
     #[test]
     fn bootstrap_config_detects_and_saves_path() {
-        use std::env;
         use std::fs;
-
-        static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
         let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
         let mock_profile = temp_dir.path().join("UserProfile");
@@ -159,17 +164,7 @@ mod tests {
             .join("IntoTheDeadOurDarkestDays");
         fs::create_dir_all(&expected_save_path).expect("failed to create mock save dir");
 
-        let _guard = ENV_MUTEX.lock().expect("env mutex locked");
-        let original_profile = env::var_os("USERPROFILE");
-        env::set_var("USERPROFILE", &mock_profile);
-
-        let config = bootstrap_config(&config_path);
-
-        if let Some(val) = original_profile {
-            env::set_var("USERPROFILE", val);
-        } else {
-            env::remove_var("USERPROFILE");
-        }
+        let config = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
 
         assert_eq!(
             config.save_path,
@@ -185,10 +180,7 @@ mod tests {
 
     #[test]
     fn bootstrap_config_does_not_override_existing_path() {
-        use std::env;
         use std::fs;
-
-        static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
         let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
         let config_path = temp_dir.path().join("config.json");
@@ -204,17 +196,7 @@ mod tests {
         let detected_path = mock_profile.join("AppData/LocalLow/PikPok/IntoTheDeadOurDarkestDays");
         fs::create_dir_all(&detected_path).expect("failed to create mock save dir");
 
-        let _guard = ENV_MUTEX.lock().expect("env mutex locked");
-        let original = env::var_os("USERPROFILE");
-        env::set_var("USERPROFILE", &mock_profile);
-
-        let config = bootstrap_config(&config_path);
-
-        if let Some(val) = original {
-            env::set_var("USERPROFILE", val);
-        } else {
-            env::remove_var("USERPROFILE");
-        }
+        let config = with_userprofile(&mock_profile, || bootstrap_config(&config_path));
 
         assert_eq!(config.save_path, Some("C:\\Custom\\Path".to_string()));
     }

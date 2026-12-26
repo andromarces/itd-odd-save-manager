@@ -1,28 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(),
-}));
-
-/**
- * Initializes the DOM container expected by the app module.
- */
-function setupDom(): void {
-  document.body.innerHTML = '<div id="app"></div>';
-}
+import { renderAppShell, setupTabNavigation } from "./dom";
 
 describe("tab navigation", () => {
-  beforeEach(async () => {
-    vi.resetModules();
-    vi.clearAllMocks();
-    setupDom();
-
-    const { invoke } = await import("@tauri-apps/api/core");
-    vi.mocked(invoke).mockResolvedValue(undefined);
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="app"></div>';
   });
 
-  it("shows dashboard tab by default", async () => {
-    const { renderAppShell } = await import("../ui/dom");
+  it("shows dashboard tab by default", () => {
     const elements = renderAppShell();
 
     const activeButtons = Array.from(elements.tabButtons).filter((btn) =>
@@ -39,54 +24,31 @@ describe("tab navigation", () => {
     expect(activePanels[0]).toBe(visiblePanels[0]);
   });
 
-  it("switches to settings tab when clicked", async () => {
-    const { renderAppShell, setupTabNavigation } = await import("../ui/dom");
+  it("switches to settings tab and updates aria-selected when clicked", () => {
     const elements = renderAppShell();
     setupTabNavigation(elements);
+    const buttons = Array.from(elements.tabButtons);
+    const selected = () => buttons.filter((btn) => btn.getAttribute("aria-selected") === "true");
 
-    const inactiveButton = Array.from(elements.tabButtons).find(
-      (btn) => !btn.classList.contains("active"),
-    );
+    expect(selected().length).toBe(1);
+
+    const inactiveButton = buttons.find((btn) => !btn.classList.contains("active"));
     expect(inactiveButton).toBeDefined();
+    expect(inactiveButton?.getAttribute("aria-selected")).not.toBe("true");
 
     inactiveButton?.click();
 
-    const activeButtons = Array.from(elements.tabButtons).filter((btn) =>
-      btn.classList.contains("active"),
-    );
+    const activeButtons = buttons.filter((btn) => btn.classList.contains("active"));
     const visiblePanels = Array.from(elements.tabPanels).filter((panel) => !panel.hidden);
 
     expect(activeButtons.length).toBe(1);
     expect(activeButtons[0]).toBe(inactiveButton);
     expect(visiblePanels.length).toBe(1);
+    expect(selected().length).toBe(1);
+    expect(selected()[0]).toBe(inactiveButton);
   });
 
-  it("updates aria-selected on tab switch", async () => {
-    const { renderAppShell, setupTabNavigation } = await import("../ui/dom");
-    const elements = renderAppShell();
-    setupTabNavigation(elements);
-
-    const selectedButtons = Array.from(elements.tabButtons).filter(
-      (btn) => btn.getAttribute("aria-selected") === "true",
-    );
-    expect(selectedButtons.length).toBe(1);
-
-    const unselectedButton = Array.from(elements.tabButtons).find(
-      (btn) => btn.getAttribute("aria-selected") !== "true",
-    );
-    expect(unselectedButton).toBeDefined();
-
-    unselectedButton?.click();
-
-    const selectedAfterClick = Array.from(elements.tabButtons).filter(
-      (btn) => btn.getAttribute("aria-selected") === "true",
-    );
-    expect(selectedAfterClick.length).toBe(1);
-    expect(selectedAfterClick[0]).toBe(unselectedButton);
-  });
-
-  it("has proper ARIA relationship between tabs and panels", async () => {
-    const { renderAppShell } = await import("../ui/dom");
+  it("has proper ARIA relationship between tabs and panels", () => {
     const elements = renderAppShell();
 
     for (const button of Array.from(elements.tabButtons)) {
@@ -107,15 +69,13 @@ describe("tab navigation", () => {
 
 describe("tab keyboard support", () => {
   beforeEach(() => {
-    vi.resetModules();
-    setupDom();
+    document.body.innerHTML = '<div id="app"></div>';
   });
 
   /**
    * Renders the shell with tab navigation attached.
    */
-  async function renderTabs() {
-    const { renderAppShell, setupTabNavigation } = await import("../ui/dom");
+  function renderTabs() {
     const elements = renderAppShell();
     setupTabNavigation(elements);
     return { elements, tabs: Array.from(elements.tabButtons) };
@@ -152,8 +112,8 @@ describe("tab keyboard support", () => {
   }
 
   // Justification: the tab role promises arrow, Home, and End keys with a single tab stop.
-  it("moves focus and activates the tab with arrow, Home, and End keys", async () => {
-    const { elements, tabs } = await renderTabs();
+  it("moves focus and activates the tab with arrow, Home, and End keys", () => {
+    const { elements, tabs } = renderTabs();
     expectActive(tabs, elements.tabPanels, 0);
     tabs[0].focus();
 
@@ -176,8 +136,8 @@ describe("tab keyboard support", () => {
   });
 
   // Justification: a click must move the single tab stop, which the key test does not cover.
-  it("keeps only the clicked tab in the tab order", async () => {
-    const { elements, tabs } = await renderTabs();
+  it("keeps only the clicked tab in the tab order", () => {
+    const { elements, tabs } = renderTabs();
 
     tabs[2].click();
 
@@ -185,8 +145,8 @@ describe("tab keyboard support", () => {
   });
 
   // Justification: shortcuts such as Alt+Left and keys such as Tab must keep their effect.
-  it("leaves modified and unrelated keys alone", async () => {
-    const { elements, tabs } = await renderTabs();
+  it("leaves modified and unrelated keys alone", () => {
+    const { elements, tabs } = renderTabs();
     tabs[0].focus();
 
     for (const modifier of ["ctrlKey", "altKey", "shiftKey", "metaKey"]) {
@@ -202,13 +162,11 @@ describe("tab keyboard support", () => {
 
 describe("accessible names and roles", () => {
   beforeEach(() => {
-    vi.resetModules();
-    setupDom();
+    document.body.innerHTML = '<div id="app"></div>';
   });
 
   // Justification: screen readers need a name for the input and dialog, and status updates.
-  it("names the path input and delete dialog and announces the config status", async () => {
-    const { renderAppShell } = await import("../ui/dom");
+  it("names the path input and delete dialog and announces the config status", () => {
     const elements = renderAppShell();
 
     expect(elements.manualInput.getAttribute("aria-label")).toBe("Save folder path");

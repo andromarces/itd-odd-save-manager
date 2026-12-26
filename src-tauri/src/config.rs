@@ -1,13 +1,14 @@
 // ITD ODD Save Manager by andromarces
 
 use crate::atomic_file::{load_json, write_atomic};
+use crate::commands::run_blocking;
 use crate::watcher::FileWatcher;
 use crate::MonitorInvalidator;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
-use tauri::State;
+use std::sync::{Mutex, MutexGuard};
+use tauri::{AppHandle, Manager, State};
 
 /// Configuration structure for the application.
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -109,8 +110,14 @@ pub async fn get_config(state: State<'_, ConfigState>) -> Result<AppConfig, Stri
     })
 }
 
+fn lock_config(config_state: &ConfigState) -> Result<MutexGuard<'_, AppConfig>, String> {
+    config_state.0.lock().map_err(|e| {
+        log::error!("Failed to acquire lock on configuration state: {}", e);
+        "Failed to acquire lock on configuration state".to_string()
+    })
+}
+
 /// Locks, clones, mutates, saves to the given path, then updates in-memory state.
-///
 /// Memory is only updated after a successful disk write, so a write failure
 /// leaves both disk and memory at the previous value.
 pub(crate) fn update_config_with_path(
@@ -118,10 +125,7 @@ pub(crate) fn update_config_with_path(
     config_path: &Path,
     mutator: impl FnOnce(&mut AppConfig),
 ) -> Result<(), String> {
-    let mut config_guard = config_state.0.lock().map_err(|e| {
-        log::error!("Failed to acquire lock on configuration state: {}", e);
-        "Failed to acquire lock on configuration state".to_string()
-    })?;
+    let mut config_guard = lock_config(config_state)?;
 
     let mut new_config = config_guard.clone();
     mutator(&mut new_config);
@@ -132,88 +136,25 @@ pub(crate) fn update_config_with_path(
     Ok(())
 }
 
-/// Thin wrapper around `update_config_with_path` using the default config path.
-fn update_config(
-    config_state: &State<'_, ConfigState>,
-    mutator: impl FnOnce(&mut AppConfig),
-) -> Result<(), String> {
-    update_config_with_path(config_state, &get_config_path(), mutator)
-}
-
-/// Restores the previous watcher state after a failed path swap.
-///
-/// If the old path exists, restarts the watcher on it. If that also fails,
-/// stops the watcher and clears `save_path` in both memory and on disk.
-fn rollback_watcher(
-    config_state: &ConfigState,
-    watcher: &FileWatcher,
-    old_save_path: &Option<String>,
-    max_backups: usize,
-    config_path: &Path,
-) {
+/// Restores the previous watcher after a failed path swap. If the previous path cannot be
+/// watched, no watcher runs. The configured path is never changed.
+fn rollback_watcher(watcher: &FileWatcher, old_save_path: Option<&str>) {
     match old_save_path {
+        // A failed start leaves no watcher running.
         Some(old_path) => {
-            if let Err(re) = watcher.start(PathBuf::from(old_path), max_backups, None) {
-                log::error!("Failed to restore previous watcher: {}", re);
-                watcher.stop();
-                let _ = update_config_with_path(config_state, config_path, |c| {
-                    c.save_path = None;
-                });
+            if let Err(e) = watcher.start(PathBuf::from(old_path)) {
+                log::error!("Failed to restore previous watcher: {}", e);
             }
-            // else: old watcher restored; disk and memory config already hold old path.
         }
         None => watcher.stop(),
     }
 }
 
-/// Restarts the watcher with a new backup limit, rolling back on failure.
-///
-/// On restart failure, attempts to restore the watcher with `old_limit`. Memory is
-/// always updated to match actual watcher state before a best-effort disk sync,
-/// so runtime config remains consistent even when the disk write fails.
-pub(crate) fn restart_watcher_with_limit(
-    config_state: &ConfigState,
-    watcher: &FileWatcher,
-    path: PathBuf,
-    new_limit: usize,
-    old_limit: usize,
-    config_path: &Path,
-) -> Result<(), String> {
-    if let Err(e) = watcher.start(path.clone(), new_limit, None) {
-        log::error!("Failed to restart watcher with new limit: {}", e);
-
-        let restore_failed = watcher.start(path, old_limit, None).is_err();
-        if restore_failed {
-            log::error!("Failed to restore previous watcher after limit change");
-        }
-
-        // Update memory unconditionally so runtime config always reflects actual
-        // watcher state, then attempt disk sync (best-effort).
-        match config_state.0.lock() {
-            Ok(mut guard) => {
-                guard.max_backups_per_game = old_limit;
-                if restore_failed {
-                    guard.save_path = None;
-                }
-                let _ = save_config_to_path(&guard, config_path);
-            }
-            Err(e) => log::error!("Failed to acquire lock for rollback config update: {}", e),
-        }
-
-        return Err(format!(
-            "Failed to restart watcher with new backup limit. Error: {}",
-            e
-        ));
-    }
-
-    Ok(())
-}
-
 /// Atomically replaces the watched path and persists the new value to `config_path`.
 ///
-/// Step 1: starts the new watcher. Step 2: persists the config. If either step
-/// fails, `rollback_watcher` is called to restore the previous watcher state
-/// before returning the error.
+/// Step 1: starts the new watcher. Step 2: persists the config. If either step fails, the
+/// configured path keeps its previous value, the new path is not watched, and
+/// `rollback_watcher` restores the previous watcher when that path can be watched.
 pub(crate) fn replace_watcher_path(
     config_state: &ConfigState,
     watcher: &FileWatcher,
@@ -221,23 +162,12 @@ pub(crate) fn replace_watcher_path(
     new_path_str: String,
     config_path: &Path,
 ) -> Result<(), String> {
-    let (old_save_path, max_backups) = {
-        let guard = config_state.0.lock().map_err(|e| {
-            log::error!("Failed to acquire lock on configuration state: {}", e);
-            "Failed to acquire lock on configuration state".to_string()
-        })?;
-        (guard.save_path.clone(), guard.max_backups_per_game)
-    };
+    let _path_change = watcher.lock_path_changes();
+    let old_save_path = lock_config(config_state)?.save_path.clone();
 
-    if let Err(e) = watcher.start(new_path, max_backups, None) {
+    if let Err(e) = watcher.start(new_path) {
         log::error!("Failed to start watcher for new path: {}", e);
-        rollback_watcher(
-            config_state,
-            watcher,
-            &old_save_path,
-            max_backups,
-            config_path,
-        );
+        rollback_watcher(watcher, old_save_path.as_deref());
         return Err(format!(
             "Configuration path accepted, but failed to start monitoring. Error: {}",
             e
@@ -248,17 +178,55 @@ pub(crate) fn replace_watcher_path(
         config.save_path = Some(new_path_str);
     }) {
         log::error!("Failed to persist new save path: {}", e);
-        rollback_watcher(
-            config_state,
-            watcher,
-            &old_save_path,
-            max_backups,
-            config_path,
-        );
+        rollback_watcher(watcher, old_save_path.as_deref());
         return Err(e);
     }
 
     Ok(())
+}
+
+/// Starts the watcher on the configured save path. No configured path is not an error.
+///
+/// A configured path that does not exist is an error, and the path stays configured.
+pub(crate) fn start_configured_watcher(
+    config_state: &ConfigState,
+    watcher: &FileWatcher,
+) -> Result<(), String> {
+    let _path_change = watcher.lock_path_changes();
+    let save_path = lock_config(config_state)?.save_path.clone();
+    let Some(path) = save_path.map(PathBuf::from) else {
+        return Ok(());
+    };
+    watcher
+        .start(path)
+        .inspect_err(|e| log::warn!("Failed to start the watcher: {}", e))
+}
+
+/// Persists the game settings and publishes the backup limit to the watcher, without starting,
+/// stopping, or restarting it.
+///
+/// Returns whether `auto_close` was enabled before the change.
+pub(crate) fn apply_game_settings(
+    config_state: &ConfigState,
+    watcher: &FileWatcher,
+    config_path: &Path,
+    auto_launch_game: bool,
+    auto_close: bool,
+    max_backups_per_game: usize,
+) -> Result<bool, String> {
+    let mut auto_close_was_enabled = false;
+    update_config_with_path(config_state, config_path, |config| {
+        auto_close_was_enabled = config.auto_close;
+        config.auto_launch_game = auto_launch_game;
+        config.auto_close = auto_close;
+        config.max_backups_per_game = max_backups_per_game;
+    })?;
+
+    // Published under the config lock, so the last publish always matches the config.
+    let config = lock_config(config_state)?;
+    watcher.set_limit(config.max_backups_per_game);
+
+    Ok(auto_close_was_enabled)
 }
 
 /// Sets the save path in the configuration, persists it, and updates the watcher.
@@ -274,40 +242,39 @@ pub(crate) fn replace_watcher_path(
 ///
 /// * `Result<String, String>` - The normalized path string on success, or an error message.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn set_save_path(
-    config_state: State<'_, ConfigState>,
-    watcher: State<'_, FileWatcher>,
-    path: String,
-) -> Result<String, String> {
+pub async fn set_save_path(app: AppHandle, path: String) -> Result<String, String> {
     log::info!("Attempting to set save path to: {}", path);
 
-    // Validate using the refined rule (path exists OR non-existent file with existing parent)
-    if !is_valid_path(&path) {
-        log::warn!("Validation failed: Path (or its parent) does not exist or is an invalid directory entry");
-        return Err(
-            "The provided path must exist, or be a new file path within an existing directory."
-                .to_string(),
-        );
-    }
+    run_blocking(move || {
+        // Validate using the refined rule (path exists OR non-existent file with existing parent)
+        if !is_valid_path(&path) {
+            log::warn!("Validation failed: Path (or its parent) does not exist or is an invalid directory entry");
+            return Err(
+                "The provided path must exist, or be a new file path within an existing directory."
+                    .to_string(),
+            );
+        }
 
-    let path_buf = PathBuf::from(&path);
+        let path_buf = PathBuf::from(&path);
 
-    // Normalize to directory using shared helper
-    let final_path = crate::filename_utils::normalize_to_directory(&path_buf)
-        .map_err(|e| format!("Invalid path: {}", e))?;
+        // Normalize to directory using shared helper
+        let final_path = crate::filename_utils::normalize_to_directory(&path_buf)
+            .map_err(|e| format!("Invalid path: {}", e))?;
 
-    let final_path_str = final_path.to_string_lossy().to_string();
-    log::info!("Normalized save path to: {}", final_path_str);
+        let final_path_str = final_path.to_string_lossy().to_string();
+        log::info!("Normalized save path to: {}", final_path_str);
 
-    replace_watcher_path(
-        &config_state,
-        &watcher,
-        final_path,
-        final_path_str.clone(),
-        &get_config_path(),
-    )?;
+        replace_watcher_path(
+            &app.state::<ConfigState>(),
+            &app.state::<FileWatcher>(),
+            final_path,
+            final_path_str.clone(),
+            &get_config_path(),
+        )?;
 
-    Ok(final_path_str)
+        Ok(final_path_str)
+    })
+    .await
 }
 
 /// Signals the monitor invalidator when `auto_close` transitions from enabled to disabled.
@@ -335,9 +302,7 @@ pub(crate) fn signal_invalidator_if_disabled(
 /// * `max_backups_per_game` - The limit for backups per game.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn set_game_settings(
-    config_state: State<'_, ConfigState>,
-    watcher: State<'_, FileWatcher>,
-    invalidator: State<'_, MonitorInvalidator>,
+    app: AppHandle,
     auto_launch_game: bool,
     auto_close: bool,
     max_backups_per_game: usize,
@@ -349,52 +314,37 @@ pub async fn set_game_settings(
         max_backups_per_game
     );
 
-    let (limit_changed, old_limit, auto_close_was_enabled) = {
-        let guard = config_state.0.lock().map_err(|e| e.to_string())?;
-        (
-            guard.max_backups_per_game != max_backups_per_game,
-            guard.max_backups_per_game,
-            guard.auto_close,
-        )
-    };
-
-    update_config(&config_state, |config| {
-        config.auto_launch_game = auto_launch_game;
-        config.auto_close = auto_close;
-        config.max_backups_per_game = max_backups_per_game;
-    })?;
-
-    signal_invalidator_if_disabled(auto_close_was_enabled, auto_close, &invalidator);
-
-    if limit_changed {
-        // Extract the watched path while holding the lock, then release it so
-        // watcher operations (which join threads) do not block under the lock.
-        let path_buf = {
-            let config = config_state.0.lock().map_err(|e| e.to_string())?;
-            config.save_path.as_deref().map(PathBuf::from)
-        };
-
-        if let Some(path_buf) = path_buf {
-            restart_watcher_with_limit(
-                &config_state,
-                &watcher,
-                path_buf,
-                max_backups_per_game,
-                old_limit,
-                &get_config_path(),
-            )?;
-        }
-    }
-
-    Ok(())
+    run_blocking(move || {
+        let auto_close_was_enabled = apply_game_settings(
+            &app.state::<ConfigState>(),
+            &app.state::<FileWatcher>(),
+            &get_config_path(),
+            auto_launch_game,
+            auto_close,
+            max_backups_per_game,
+        )?;
+        signal_invalidator_if_disabled(
+            auto_close_was_enabled,
+            auto_close,
+            &app.state::<MonitorInvalidator>(),
+        );
+        Ok(())
+    })
+    .await
 }
 
-/// Serializes and writes the configuration to a specific path.
+/// Serializes and writes the configuration to a specific path. A file that already holds the
+/// serialized bytes is not written again.
 pub(crate) fn save_config_to_path(config: &AppConfig, path: &Path) -> Result<(), String> {
     let json = serde_json::to_string_pretty(config).map_err(|e| {
         log::error!("Failed to serialize config: {}", e);
         format!("Failed to serialize config: {}", e)
     })?;
+
+    // Compared with the file, not with memory: the file can be absent, damaged, or stale.
+    if std::fs::read(path).is_ok_and(|existing| existing == json.as_bytes()) {
+        return Ok(());
+    }
 
     write_atomic::<AppConfig>(path, json.as_bytes()).map_err(|e| {
         log::error!("Failed to write config file: {}", e);
@@ -410,7 +360,10 @@ mod tests {
     use super::*;
     use std::fs;
     use std::fs::File;
+    use std::io::Write;
+    use std::sync::mpsc::{channel, Receiver};
     use std::sync::Mutex;
+    use std::time::{Duration, UNIX_EPOCH};
     use tempfile::tempdir;
 
     fn make_config_state(save_path: Option<&str>) -> ConfigState {
@@ -418,24 +371,6 @@ mod tests {
             save_path: save_path.map(|s| s.to_string()),
             ..AppConfig::default()
         }))
-    }
-
-    /// Tests that the AppConfig struct serializes to the expected JSON format.
-    #[test]
-    fn test_app_config_serialization() {
-        let config = AppConfig {
-            save_path: Some("C:\\Test".to_string()),
-            auto_launch_game: true,
-            auto_close: true,
-            max_backups_per_game: 50,
-        };
-        let json = serde_json::to_string(&config).unwrap();
-        // Field order depends on struct definition or serde implementation.
-        // Check if it contains the fields.
-        assert!(json.contains(r#""save_path":"C:\\Test""#));
-        assert!(json.contains(r#""auto_launch_game":true"#));
-        assert!(json.contains(r#""auto_close":true"#));
-        assert!(json.contains(r#""max_backups_per_game":50"#));
     }
 
     /// Tests that the default configuration has expected values.
@@ -552,21 +487,42 @@ mod tests {
         );
     }
 
-    /// Tests that a saved config round-trips through the atomic writer.
+    /// Tests that a saved config writes the expected JSON keys and values, and loads back.
+    /// Not redundant: the only check of the key names and values that serialization writes.
     #[test]
     fn test_save_config_round_trip() {
         let temp_dir = tempdir().expect("failed to create temp dir");
         let config_path = temp_dir.path().join("config.json");
-        let config = AppConfig {
-            save_path: Some("RoundTrip".to_string()),
-            ..AppConfig::default()
-        };
-        save_config_to_path(&config, &config_path).unwrap();
-        assert_eq!(
-            load_config_from_path(&config_path).save_path,
-            Some("RoundTrip".to_string())
-        );
-        assert!(!temp_dir.path().join("config.json.tmp").exists());
+        for save_path in ["RoundTrip", r"C:\Test"] {
+            let config = AppConfig {
+                save_path: Some(save_path.to_string()),
+                auto_launch_game: true,
+                auto_close: true,
+                max_backups_per_game: 50,
+            };
+            save_config_to_path(&config, &config_path).unwrap();
+            let written: serde_json::Value =
+                serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+            assert_eq!(
+                written,
+                serde_json::json!({
+                    "save_path": save_path,
+                    "auto_launch_game": true,
+                    "auto_close": true,
+                    "max_backups_per_game": 50
+                })
+            );
+            let loaded = load_config_from_path(&config_path);
+            assert_eq!(loaded.save_path, Some(save_path.to_string()));
+            assert!(loaded.auto_launch_game);
+            assert!(loaded.auto_close);
+            assert_eq!(loaded.max_backups_per_game, 50);
+        }
+        assert!(!fs::read_dir(temp_dir.path()).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")));
     }
 
     /// Tests that the config path mirrors the executable name.
@@ -592,7 +548,7 @@ mod tests {
         let config_path = temp.path().join("config.json");
 
         let cs = make_config_state(None);
-        let watcher = FileWatcher::new();
+        let watcher = FileWatcher::new(100);
 
         let result = replace_watcher_path(
             &cs,
@@ -621,7 +577,7 @@ mod tests {
         let nonexistent = temp.path().join("does_not_exist");
 
         let cs = make_config_state(None);
-        let watcher = FileWatcher::new();
+        let watcher = FileWatcher::new(100);
 
         let result = replace_watcher_path(
             &cs,
@@ -636,65 +592,6 @@ mod tests {
         assert!(!config_path.exists());
         // In-memory save_path should remain None
         assert!(cs.0.lock().unwrap().save_path.is_none());
-    }
-
-    /// Verifies that restart_watcher_with_limit succeeds and does not modify config
-    /// when the path exists and the new limit is valid.
-    ///
-    /// The helper does not update config on success; that is the caller's
-    /// responsibility (set_game_settings calls update_config before this helper).
-    #[test]
-    fn test_restart_watcher_with_limit_success() {
-        let temp = tempdir().unwrap();
-        let save_dir = temp.path().join("saves");
-        fs::create_dir_all(&save_dir).unwrap();
-        let config_path = temp.path().join("config.json");
-
-        let save_dir_str = save_dir.to_string_lossy().to_string();
-        // Simulate the state after set_game_settings has already persisted new_limit=100.
-        let cs = ConfigState(Mutex::new(AppConfig {
-            save_path: Some(save_dir_str.clone()),
-            max_backups_per_game: 100,
-            ..AppConfig::default()
-        }));
-        let watcher = FileWatcher::new();
-        watcher.start(save_dir.clone(), 50, None).unwrap();
-
-        let result = restart_watcher_with_limit(&cs, &watcher, save_dir, 100, 50, &config_path);
-
-        assert!(result.is_ok());
-        // Helper does not touch config on success.
-        assert_eq!(cs.0.lock().unwrap().max_backups_per_game, 100);
-        watcher.stop();
-    }
-
-    /// Verifies that restart_watcher_with_limit returns Err and rolls back
-    /// max_backups_per_game to old_limit in memory when the start fails.
-    /// Using the same non-existent path for both start and restore means both
-    /// fail, so save_path is also cleared.
-    #[test]
-    fn test_restart_watcher_with_limit_both_fail_clears_save_path() {
-        let temp = tempdir().unwrap();
-        let config_path = temp.path().join("config.json");
-        let nonexistent = temp.path().join("no_such_dir");
-
-        let cs = ConfigState(Mutex::new(AppConfig {
-            save_path: Some(nonexistent.to_string_lossy().to_string()),
-            max_backups_per_game: 100, // new_limit that was already persisted by caller
-            ..AppConfig::default()
-        }));
-        let watcher = FileWatcher::new();
-
-        let result = restart_watcher_with_limit(&cs, &watcher, nonexistent, 100, 50, &config_path);
-
-        assert!(result.is_err());
-        let guard = cs.0.lock().unwrap();
-        // Memory must reflect stopped-watcher state: old_limit, no save_path.
-        assert_eq!(guard.max_backups_per_game, 50);
-        assert!(
-            guard.save_path.is_none(),
-            "save_path must be cleared when watcher is stopped"
-        );
     }
 
     /// Verifies that replace_watcher_path restores the previous watcher when the new
@@ -715,10 +612,10 @@ mod tests {
         save_config_to_path(&initial_config, &config_path).unwrap();
 
         let cs = make_config_state(Some(&old_save_dir.to_string_lossy()));
-        let watcher = FileWatcher::new();
+        let watcher = FileWatcher::new(100);
         // Start the watcher on the old path so there is a prior active watcher
         watcher
-            .start(old_save_dir.clone(), 100, None)
+            .start(old_save_dir.clone())
             .expect("initial watcher start failed");
 
         let result = replace_watcher_path(
@@ -745,6 +642,232 @@ mod tests {
         watcher.stop();
     }
 
+    /// Counts the callbacks of a watcher on a channel.
+    fn watcher_with_callback(limit: usize) -> (FileWatcher, Receiver<()>) {
+        let watcher = FileWatcher::new(limit);
+        let (tx, rx) = channel();
+        watcher.set_on_backup(move || {
+            let _ = tx.send(());
+        });
+        (watcher, rx)
+    }
+
+    /// Writes a save file with a fixed modified time, so two writes never share one.
+    fn write_save(dir: &Path, content: &str, secs: u64) {
+        let file = File::create(dir.join("gamesave_0.sav")).unwrap();
+        (&file).write_all(content.as_bytes()).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    const CALLBACK_BOUND: Duration = Duration::from_secs(20);
+
+    /// Requirement: the backup callback set once at setup fires for a backup made after
+    /// `replace_watcher_path`, also on a first run with no configured path.
+    /// Not redundant: no other test observes the callback.
+    #[test]
+    fn test_callback_fires_after_replace_watcher_path_on_first_run() {
+        let temp = tempdir().unwrap();
+        let save_dir = temp.path().join("saves");
+        fs::create_dir_all(&save_dir).unwrap();
+        write_save(&save_dir, "one", 1_700_000_000);
+        let cs = make_config_state(None);
+        let (watcher, backups) = watcher_with_callback(100);
+
+        replace_watcher_path(
+            &cs,
+            &watcher,
+            save_dir.clone(),
+            save_dir.to_string_lossy().to_string(),
+            &temp.path().join("config.json"),
+        )
+        .unwrap();
+
+        backups
+            .recv_timeout(CALLBACK_BOUND)
+            .expect("no callback after the path change");
+        watcher.stop();
+    }
+
+    /// Requirement: a new backup limit applies to the next batch of the running watcher, and
+    /// setting it neither starts nor restarts a watcher.
+    /// Not redundant: no other test changes the limit of a running watcher.
+    #[test]
+    fn test_new_limit_applies_to_next_batch_without_restart() {
+        let temp = tempdir().unwrap();
+        let watched = temp.path().join("watched");
+        let configured = temp.path().join("configured");
+        fs::create_dir_all(&watched).unwrap();
+        fs::create_dir_all(&configured).unwrap();
+        write_save(&watched, "one", 1_700_000_000);
+        let config_path = temp.path().join("config.json");
+        let cs = make_config_state(None);
+        let (watcher, backups) = watcher_with_callback(100);
+        replace_watcher_path(
+            &cs,
+            &watcher,
+            watched.clone(),
+            watched.to_string_lossy().to_string(),
+            &config_path,
+        )
+        .unwrap();
+        backups
+            .recv_timeout(CALLBACK_BOUND)
+            .expect("no callback for the initial scan");
+
+        // A restart would move the watcher to this path.
+        cs.0.lock().unwrap().save_path = Some(configured.to_string_lossy().to_string());
+        apply_game_settings(&cs, &watcher, &config_path, false, false, 1).unwrap();
+        write_save(&watched, "second", 1_700_000_100);
+
+        backups
+            .recv_timeout(CALLBACK_BOUND)
+            .expect("the running watcher made no backup");
+        watcher.stop();
+        let kept = crate::backup::get_backups(&watched, true, Some(0)).unwrap();
+        assert_eq!(kept.len(), 1, "the new limit did not apply");
+    }
+
+    /// Requirement: changing the limit while the save folder is missing keeps `save_path`.
+    /// Not redundant: no other test changes settings with a missing folder.
+    #[test]
+    fn test_limit_change_with_missing_folder_keeps_save_path() {
+        let temp = tempdir().unwrap();
+        let config_path = temp.path().join("config.json");
+        let missing = temp.path().join("missing").to_string_lossy().to_string();
+        let cs = make_config_state(Some(&missing));
+        let watcher = FileWatcher::new(100);
+
+        let result = apply_game_settings(&cs, &watcher, &config_path, false, false, 5);
+
+        assert_eq!(result, Ok(false));
+        let in_memory = cs.0.lock().unwrap().clone();
+        for config in [in_memory, load_config_from_path(&config_path)] {
+            assert_eq!(config.save_path.as_ref(), Some(&missing));
+            assert_eq!(config.max_backups_per_game, 5);
+        }
+    }
+
+    /// Requirement: saving settings that equal memory persists them when the file is absent.
+    /// Not redundant: no other test has memory and disk differ before a save.
+    #[test]
+    fn test_unchanged_settings_persist_when_file_is_absent() {
+        let temp = tempdir().unwrap();
+        let config_path = temp.path().join("config.json");
+        let cs = make_config_state(Some("kept"));
+        let watcher = FileWatcher::new(100);
+
+        apply_game_settings(&cs, &watcher, &config_path, false, false, 100).unwrap();
+
+        assert_eq!(
+            load_config_from_path(&config_path).save_path,
+            Some("kept".to_string())
+        );
+    }
+
+    /// Requirement: saving settings that the file already holds writes nothing.
+    /// Not redundant: no other test covers a no-op config write.
+    #[test]
+    fn test_unchanged_settings_write_nothing() {
+        let temp = tempdir().unwrap();
+        let config_path = temp.path().join("config.json");
+        let cs = make_config_state(None);
+        let watcher = FileWatcher::new(100);
+        save_config_to_path(&AppConfig::default(), &config_path).unwrap();
+        let seeded = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        File::options()
+            .write(true)
+            .open(&config_path)
+            .unwrap()
+            .set_modified(seeded)
+            .unwrap();
+
+        apply_game_settings(&cs, &watcher, &config_path, false, false, 100).unwrap();
+
+        assert_eq!(
+            fs::metadata(&config_path).unwrap().modified().unwrap(),
+            seeded
+        );
+    }
+
+    /// Requirement: initialization fails for a configured path that does not exist, a file
+    /// path in an existing folder included, and succeeds with no configured path.
+    /// Not redundant: no other test covers initialization.
+    #[test]
+    fn test_start_configured_watcher_rejects_missing_path() {
+        let temp = tempdir().unwrap();
+        let watcher = FileWatcher::new(100);
+
+        assert_eq!(
+            start_configured_watcher(&make_config_state(None), &watcher),
+            Ok(())
+        );
+        for name in ["missing", "missing.sav"] {
+            let path = temp.path().join(name).to_string_lossy().to_string();
+            let cs = make_config_state(Some(&path));
+            let error = start_configured_watcher(&cs, &watcher)
+                .expect_err("a missing path must be an error");
+            assert!(!error.contains("window not yet visible"));
+            assert_eq!(cs.0.lock().unwrap().save_path, Some(path));
+        }
+    }
+
+    /// Requirement: a Set Path that fails on the new folder keeps the previous save path, also
+    /// when the previous folder is missing.
+    /// Not redundant: the other rollback test has a previous folder that exists.
+    #[test]
+    fn test_failed_set_path_keeps_missing_previous_path_when_new_folder_is_missing() {
+        for old_name in ["saves.v2", "saves"] {
+            let temp = tempdir().unwrap();
+            let config_path = temp.path().join("config.json");
+            let old = temp.path().join(old_name).to_string_lossy().to_string();
+            let cs = make_config_state(Some(&old));
+            save_config_to_path(&cs.0.lock().unwrap(), &config_path).unwrap();
+            let new_dir = temp.path().join("new_missing");
+
+            let result = replace_watcher_path(
+                &cs,
+                &FileWatcher::new(100),
+                new_dir,
+                "new_missing".to_string(),
+                &config_path,
+            );
+
+            assert!(result.is_err());
+            assert_eq!(cs.0.lock().unwrap().save_path.as_ref(), Some(&old));
+            assert_eq!(
+                load_config_from_path(&config_path).save_path.as_ref(),
+                Some(&old)
+            );
+        }
+    }
+
+    /// Requirement: a Set Path that fails on the config write keeps the previous save path, also
+    /// when the previous folder is missing.
+    /// Not redundant: no other test fails the config write of a path change.
+    #[test]
+    fn test_failed_set_path_keeps_missing_previous_path_when_config_write_fails() {
+        let temp = tempdir().unwrap();
+        let new_dir = temp.path().join("new_saves");
+        fs::create_dir_all(&new_dir).unwrap();
+        let old = temp.path().join("saves.v2").to_string_lossy().to_string();
+        let cs = make_config_state(Some(&old));
+        let watcher = FileWatcher::new(100);
+
+        let result = replace_watcher_path(
+            &cs,
+            &watcher,
+            new_dir.clone(),
+            new_dir.to_string_lossy().to_string(),
+            // The folder of the config file does not exist, so the write fails.
+            &temp.path().join("no_such_dir").join("config.json"),
+        );
+        watcher.stop();
+
+        assert!(result.is_err());
+        assert_eq!(cs.0.lock().unwrap().save_path, Some(old));
+    }
+
     /// Verifies the invalidator is signaled when auto_close transitions true to false.
     #[test]
     fn test_signal_invalidator_set_on_disable() {
@@ -755,20 +878,6 @@ mod tests {
         let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
         signal_invalidator_if_disabled(true, false, &inv);
         assert!(inv.0.load(Ordering::Relaxed));
-    }
-
-    /// Verifies the monitor-side swap clears the signal and returns the prior value.
-    #[test]
-    fn test_signal_invalidator_swap_clears_and_returns_true() {
-        use crate::MonitorInvalidator;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
-
-        let inv = MonitorInvalidator(Arc::new(AtomicBool::new(false)));
-        signal_invalidator_if_disabled(true, false, &inv);
-        // Simulate the monitor's swap call
-        assert!(inv.0.swap(false, Ordering::Relaxed));
-        assert!(!inv.0.load(Ordering::Relaxed));
     }
 
     /// Verifies the invalidator is not signaled when auto_close was already disabled.
