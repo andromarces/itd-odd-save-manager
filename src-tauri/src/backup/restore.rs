@@ -167,11 +167,13 @@ fn update_index_after_restore(
     let backup_root = backup_folder_path
         .parent()
         .ok_or_else(|| "Backup directory not found".to_string())?;
+    let entry = IndexEntry::from_source(hash, &source, folder_name.to_string());
     let mut index = load_index(backup_root);
-    index.games.insert(
-        game_number,
-        IndexEntry::from_source(hash, &source, folder_name.to_string()),
-    );
+    // An equal entry is no change, also when a save would write other bytes.
+    if index.games.get(&game_number) == Some(&entry) {
+        return Ok(());
+    }
+    index.games.insert(game_number, entry);
     save_index(backup_root, &index)
 }
 

@@ -1469,15 +1469,19 @@ fn test_restore_failed_main_rename_leaves_no_temp_file() {
     let start = std::time::Instant::now();
     assert!(restore_backup(&folder, save_dir).is_err());
 
-    let mut expected = files(&[("gamesave_0.sav.bak", "backup bak")]);
+    // The rename is tried 10 times, 50 ms apart. A slow runner only adds time.
     #[cfg(windows)]
-    {
-        // The rename is tried 10 times, 50 ms apart. A slow runner only adds time.
-        assert!(start.elapsed() >= Duration::from_millis(400));
-        expected.insert("gamesave_0.sav".to_string(), "live".to_string());
-    }
+    assert!(start.elapsed() >= Duration::from_millis(400));
     #[cfg(not(windows))]
     assert!(main.is_dir());
+    let expected = if cfg!(windows) {
+        files(&[
+            ("gamesave_0.sav", "live"),
+            ("gamesave_0.sav.bak", "backup bak"),
+        ])
+    } else {
+        files(&[("gamesave_0.sav.bak", "backup bak")])
+    };
     assert_eq!(live_files(save_dir), expected);
 }
 
@@ -1590,4 +1594,28 @@ fn test_restore_rejects_a_missing_save_folder() {
     let result = restore_backup(&folder, &dir.path().join("missing"));
 
     assert_eq!(result, Err("Invalid save path".to_string()));
+}
+
+/// Requirement: a restore of the backup that the index already records does not write the index,
+/// also when the file has no `notes` key.
+/// Not redundant: the other restore tests change the recorded entry or do not observe the file.
+#[test]
+fn test_restore_of_the_recorded_backup_does_not_write_the_index() {
+    let (dir, folder) = save_dir_with_slot_backup(&[(".hash", "recorded")]);
+    let save_dir = dir.path();
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    write_at(&folder.join("gamesave_0.sav"), "backup", modified);
+    let index_path = save_dir.join(BACKUP_DIR_NAME).join(INDEX_FILE_NAME);
+    let earlier_format = format!(
+        r#"{{"games":{{"0":{{"last_hash":"recorded","last_source_size":6,"last_source_modified":1600000000000000000,"last_backup_path":"{SLOT_BACKUP}"}}}}}}"#
+    );
+    write_at(&index_path, &earlier_format, modified);
+
+    restore_backup(&folder, save_dir).unwrap();
+
+    assert_eq!(fs::read_to_string(&index_path).unwrap(), earlier_format);
+    assert_eq!(
+        fs::metadata(&index_path).unwrap().modified().unwrap(),
+        modified
+    );
 }
