@@ -82,7 +82,7 @@ For detailed build instructions and reproducibility steps, please refer to [BUIL
 - `pnpm run test:run` runs the frontend and `scripts/` tests.
 - `pnpm run lint` lints the repository with `oxlint`.
 - `pnpm run format` formats the repository files with `oxfmt` and `rustfmt`.
-- `pnpm run tauri build` creates the production executable and installers.
+- `pnpm run tauri build` creates the production executable and the NSIS installer.
 
 ## Verification
 
@@ -97,6 +97,7 @@ Integrity verification steps:
 - **Local-First**: The app does not upload save data or backups. Backups are in `.backups` inside the save folder. Settings are beside the executable, in a `.config.json` file named after it, such as `ITD ODD Save Manager.config.json`.
 - **No Telemetry**: This application does not collect or transmit user data.
 - **Network**: The application is offline-capable.
+- **Local Log**: The app writes a log to `%LOCALAPPDATA%\com.itd.odd.savemanager\logs\ITD ODD Save Manager.log`. When the file reaches about 1 MB, the app deletes it and starts a new one. The app does not transmit the log. The log holds times, the save path and other file and folder paths (which can include the Windows user name), and game settings values. It also records what the app does, such as backups made, restored, or deleted, game launch, start, and exit, and errors. It does not hold note text. Review the log before sharing it.
 
 ## License & Attribution
 
