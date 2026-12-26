@@ -1,4 +1,4 @@
-import { formatDate, getInvokeErrorMessage, logActivity, safeInvoke } from "../utils";
+import { formatDate, getInvokeErrorMessage, holdFocus, logActivity, safeInvoke } from "../utils";
 import { listen } from "@tauri-apps/api/event";
 import type { AppElements } from "../dom";
 import type { BackupInfo, BackupList } from "../types";
@@ -42,6 +42,7 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   let loadGeneration = 0;
   let pendingRefresh = false;
   let idleButtonText: string | null = null; // Set while the refresh button shows busy.
+  let restoreRefreshFocus = (): void => {}; // Set with idleButtonText.
   let buttonShouldBeEnabled = !elements.refreshBackupsButton.disabled;
 
   const masterDelete = new MasterDeleteController(elements, (logLoaded) =>
@@ -96,24 +97,27 @@ export function createBackupsFeature(elements: BackupsElements): BackupsFeature 
   }
 
   /**
-   * Shows the refresh button as busy. The idle text is captured only on the
-   * change from idle, so a load that replaces another one keeps it.
+   * Shows the refresh button as busy. The idle text and the focus are captured
+   * only on the change from idle, so a load that replaces another one keeps them.
    */
   function showRefreshBusy(): void {
     if (idleButtonText !== null) return;
     idleButtonText = elements.refreshBackupsButton.textContent;
+    restoreRefreshFocus = holdFocus(elements.refreshBackupsButton);
     elements.refreshBackupsButton.disabled = true;
     elements.refreshBackupsButton.textContent = "Refreshing...";
   }
 
   /**
    * Restores the refresh button with the current availability, which
-   * setRefreshAvailability can change during a load.
+   * setRefreshAvailability can change during a load, and the focus by the rule of
+   * `holdFocus`.
    */
   function showRefreshIdle(): void {
     elements.refreshBackupsButton.disabled = !buttonShouldBeEnabled;
     elements.refreshBackupsButton.textContent = idleButtonText;
     idleButtonText = null;
+    restoreRefreshFocus();
   }
 
   /**
