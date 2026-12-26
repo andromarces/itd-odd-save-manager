@@ -217,10 +217,10 @@ fn delete_batch_for_listed_path(
 /// Command to initialize the watcher from the frontend.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn init_watcher(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("main") {
-        if !window.is_visible().unwrap_or(false) {
-            return Err("Watcher initialization deferred: window not yet visible".to_string());
-        }
+    if let Some(window) = app.get_webview_window("main")
+        && !window.is_visible().unwrap_or(false)
+    {
+        return Err("Watcher initialization deferred: window not yet visible".to_string());
     }
 
     run_blocking(move || {
@@ -591,7 +591,7 @@ mod tests {
         /// as a missing alias.
         fn short_form(path: &Path) -> Option<PathBuf> {
             #[link(name = "kernel32")]
-            extern "system" {
+            unsafe extern "system" {
                 fn GetShortPathNameW(long: *const u16, short: *mut u16, len: u32) -> u32;
             }
             let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();

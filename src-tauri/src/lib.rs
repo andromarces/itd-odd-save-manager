@@ -37,14 +37,14 @@ fn bootstrap_config(config_path: &Path) -> AppConfig {
 
     // Auto-detect save path if not set (Windows only)
     #[cfg(target_os = "windows")]
-    if config.save_path.is_none() {
-        if let Some(path) = save_paths::detect_windows_local_save_path() {
-            let path_str = path.to_string_lossy().to_string();
-            log::info!("Auto-detected save path: {}", path_str);
-            config.save_path = Some(path_str);
-            if let Err(e) = config::save_config_to_path(&config, config_path) {
-                log::error!("Failed to save auto-detected config: {}", e);
-            }
+    if config.save_path.is_none()
+        && let Some(path) = save_paths::detect_windows_local_save_path()
+    {
+        let path_str = path.to_string_lossy().to_string();
+        log::info!("Auto-detected save path: {}", path_str);
+        config.save_path = Some(path_str);
+        if let Err(e) = config::save_config_to_path(&config, config_path) {
+            log::error!("Failed to save auto-detected config: {}", e);
         }
     }
 

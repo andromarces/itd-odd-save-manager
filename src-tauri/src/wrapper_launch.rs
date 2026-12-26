@@ -17,7 +17,7 @@ fn debug_output(msg: &str) {
     {
         use std::ffi::OsStr as WinOsStr;
         use std::os::windows::ffi::OsStrExt;
-        extern "system" {
+        unsafe extern "system" {
             fn OutputDebugStringW(lp_output_string: *const u16);
         }
 

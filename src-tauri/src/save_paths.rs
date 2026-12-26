@@ -73,7 +73,19 @@ pub(crate) mod tests {
 
     impl Drop for RestoreUserProfile {
         fn drop(&mut self) {
-            match self.0.take() {
+            write_userprofile(self.0.take());
+        }
+    }
+
+    /// Sets USERPROFILE, or removes it for `None`. The caller must hold the guard from `lock_env`.
+    fn write_userprofile(value: Option<OsString>) {
+        // SAFETY: std documents both calls as safe on Windows, the only target of the
+        // application. `ENV_MUTEX` serializes each direct test read and write of USERPROFILE. It
+        // does not cover other environment reads. On macOS, where the tests also compile, these
+        // calls are sound only while no other thread reads the environment outside std, and the
+        // mutex does not enforce that.
+        unsafe {
+            match value {
                 Some(value) => env::set_var("USERPROFILE", value),
                 None => env::remove_var("USERPROFILE"),
             }
@@ -89,7 +101,7 @@ pub(crate) mod tests {
     /// The caller must hold the guard from `lock_env`, and release it after this call returns.
     fn set_userprofile_for<T>(value: &Path, f: impl FnOnce() -> T) -> T {
         let _restore = RestoreUserProfile(env::var_os("USERPROFILE"));
-        env::set_var("USERPROFILE", value);
+        write_userprofile(Some(value.into()));
         f()
     }
 

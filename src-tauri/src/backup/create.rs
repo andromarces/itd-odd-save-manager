@@ -172,16 +172,15 @@ fn resolve_hash(
     source: &SourceMetadata,
     main_path: &Path,
 ) -> Result<(String, bool), String> {
-    if let Some(entry) = index.games.get(&game_number) {
-        if entry.last_source_size == source.size
-            && entry.last_source_modified == source.modified_nanos
-        {
-            log::debug!(
-                "Metadata match for game {}: skipping hash calculation.",
-                game_number
-            );
-            return Ok((entry.last_hash.clone(), false));
-        }
+    if let Some(entry) = index.games.get(&game_number)
+        && entry.last_source_size == source.size
+        && entry.last_source_modified == source.modified_nanos
+    {
+        log::debug!(
+            "Metadata match for game {}: skipping hash calculation.",
+            game_number
+        );
+        return Ok((entry.last_hash.clone(), false));
     }
 
     let hash = calculate_hash(main_path)?;
@@ -197,36 +196,36 @@ fn is_duplicate_by_index(
     calculated: bool,
     source: &SourceMetadata,
 ) -> bool {
-    if let Some(entry) = index.games.get(&game_number).cloned() {
-        if entry.last_hash == hash {
-            let last_backup_full_path = backup_root.join(&entry.last_backup_path);
-            if last_backup_full_path.exists() {
-                if calculated
-                    && (entry.last_source_size != source.size
-                        || entry.last_source_modified != source.modified_nanos)
-                {
-                    index.games.insert(
-                        game_number,
-                        IndexEntry::from_source(
-                            hash.to_string(),
-                            source,
-                            entry.last_backup_path.clone(),
-                        ),
-                    );
-                }
-
-                log::info!(
-                    "Duplicate backup found for game {} (index match), skipping.",
-                    game_number
+    if let Some(entry) = index.games.get(&game_number).cloned()
+        && entry.last_hash == hash
+    {
+        let last_backup_full_path = backup_root.join(&entry.last_backup_path);
+        if last_backup_full_path.exists() {
+            if calculated
+                && (entry.last_source_size != source.size
+                    || entry.last_source_modified != source.modified_nanos)
+            {
+                index.games.insert(
+                    game_number,
+                    IndexEntry::from_source(
+                        hash.to_string(),
+                        source,
+                        entry.last_backup_path.clone(),
+                    ),
                 );
-                return true;
             }
 
-            log::warn!(
-                "Index pointed to missing backup {:?}, forcing new backup.",
-                last_backup_full_path
+            log::info!(
+                "Duplicate backup found for game {} (index match), skipping.",
+                game_number
             );
+            return true;
         }
+
+        log::warn!(
+            "Index pointed to missing backup {:?}, forcing new backup.",
+            last_backup_full_path
+        );
     }
     false
 }

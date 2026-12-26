@@ -196,16 +196,16 @@ pub(crate) fn scan_and_backup_existing(save_dir: &Path, limit: usize) -> bool {
     if let Ok(entries) = std::fs::read_dir(save_dir) {
         let mut pending_games = HashSet::new();
         for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if !name.starts_with("gamesave_") {
-                    continue;
-                }
+            if let Some(name) = entry.file_name().to_str()
+                && !name.starts_with("gamesave_")
+            {
+                continue;
             }
 
-            if let Some(info) = filename_utils::parse_path(&entry.path()) {
-                if !info.is_bak {
-                    pending_games.insert(info.game_number);
-                }
+            if let Some(info) = filename_utils::parse_path(&entry.path())
+                && !info.is_bak
+            {
+                pending_games.insert(info.game_number);
             }
         }
         return perform_batch_backups(save_dir, &pending_games, limit);
@@ -221,10 +221,10 @@ fn debounce_loop(
     on_backup: Option<BackupCallback>,
 ) {
     // Initial Scan: Check for existing saves that need backup
-    if scan_and_backup_existing(&save_dir, limit.load(Ordering::SeqCst)) {
-        if let Some(cb) = &on_backup {
-            cb();
-        }
+    if scan_and_backup_existing(&save_dir, limit.load(Ordering::SeqCst))
+        && let Some(cb) = &on_backup
+    {
+        cb();
     }
 
     let mut pending_games: HashSet<u32> = HashSet::new();
@@ -240,10 +240,10 @@ fn debounce_loop(
                     "Debounce timeout. Backing up {} games.",
                     pending_games.len()
                 );
-                if perform_batch_backups(&save_dir, &pending_games, limit.load(Ordering::SeqCst)) {
-                    if let Some(cb) = &on_backup {
-                        cb();
-                    }
+                if perform_batch_backups(&save_dir, &pending_games, limit.load(Ordering::SeqCst))
+                    && let Some(cb) = &on_backup
+                {
+                    cb();
                 }
                 pending_games.clear();
                 pending_change = false;
@@ -259,11 +259,11 @@ fn debounce_loop(
             Ok(Ok(event)) => {
                 let mut relevant_event = false;
                 for path in event.paths {
-                    if let Some(info) = filename_utils::parse_path(&path) {
-                        if !info.is_bak {
-                            pending_games.insert(info.game_number);
-                            relevant_event = true;
-                        }
+                    if let Some(info) = filename_utils::parse_path(&path)
+                        && !info.is_bak
+                    {
+                        pending_games.insert(info.game_number);
+                        relevant_event = true;
                     }
                 }
 

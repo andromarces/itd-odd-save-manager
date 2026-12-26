@@ -87,11 +87,11 @@ fn is_valid_path(path: &str) -> bool {
         return true;
     }
     // Only accept non-existent file paths if parent exists
-    if let Some(parent) = p.parent() {
-        if parent.exists() {
-            // Heuristic: if it has an extension, treat as file path
-            return p.extension().is_some();
-        }
+    if let Some(parent) = p.parent()
+        && parent.exists()
+    {
+        // Heuristic: if it has an extension, treat as file path
+        return p.extension().is_some();
     }
     false
 }
