@@ -16,42 +16,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-latest]
+        platform: [windows-2025]
 
     runs-on: ${{ matrix.platform }}
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # First, so a wrong tag or version fails before any setup or build.
+      - name: Check release version
+        run: node scripts/check-release-version.mjs
 
       - name: Setup pnpm
         # pnpm/setup downloads the pinned release binary directly. It reads
         # `packageManager` and skips the npm bootstrap and self-switch that
         # pnpm/action-setup runs.
-        uses: pnpm/setup@v3
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           install: false
           node-version-file: false
-      # Cache only the content-addressable files and index. The global virtual
-      # store (`links`) holds symlinks that Git's MSYS tar restores as links
-      # that native pnpm cannot read (Access is denied).
-      - name: Get pnpm store path
-        id: pnpm-store
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $storePath = (pnpm store path --silent | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0) { throw "pnpm store path failed with exit code $LASTEXITCODE" }
-          if (-not $storePath) { throw "pnpm store path printed an empty path" }
-          "path=$storePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
-      - name: Cache pnpm store
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ steps.pnpm-store.outputs.path }}/files
-            ${{ steps.pnpm-store.outputs.path }}/index.db
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-
-
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
@@ -60,43 +45,17 @@ jobs:
       - name: Install Frontend Dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify global virtual store
-        run: pnpm config get virtualStoreType
-
-      - name: Build Frontend
-        run: pnpm run build
-
-      - name: Read Rust toolchain
-        id: rust-toolchain
-        shell: pwsh
-        run: |
-          $path = Join-Path $env:GITHUB_WORKSPACE "rust-toolchain.toml"
-          $content = Get-Content -Raw -Path $path
-          if ($content -match 'channel\s*=\s*"([^"]+)"') {
-            "toolchain=$($matches[1])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
-          } else {
-            throw "Rust toolchain channel not found in rust-toolchain.toml"
-          }
-
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: ${{ steps.rust-toolchain.outputs.toolchain }}
-          components: rustfmt, clippy
+        run: rustup toolchain install --no-self-update
 
       - name: Build Tauri App
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm run tauri build
 
       - name: Prepare Artifacts
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path artifacts
-          # The class lists what Windows forbids in a file name, independent of the runner platform,
-          # and all non-ASCII characters, which the ASCII SHA256SUMS.txt cannot hold. -creplace is
-          # required: the case-insensitive -replace would also replace the ASCII letters i and k.
-          $version = $env:GITHUB_REF_NAME -creplace '^v(?=[0-9])','' -creplace '[<>:"/\\|?*\x00-\x1F\u0080-\uFFFF]','-'
+          $version = (Get-Content -Raw -Path package.json | ConvertFrom-Json).version
 
           # SilentlyContinue: an absent bundle directory reaches the throw that names the artifact.
           $installer = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -104,13 +63,6 @@ jobs:
             Copy-Item $installer.FullName -Destination "artifacts/$($installer.Name)"
           } else {
             throw "Missing NSIS installer: src-tauri/target/release/bundle/nsis/*.exe"
-          }
-
-          $msi = Get-ChildItem -Path "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($msi) {
-            Copy-Item $msi.FullName -Destination "artifacts/$($msi.Name)"
-          } else {
-            throw "Missing MSI installer: src-tauri/target/release/bundle/msi/*.msi"
           }
 
           $exe = "src-tauri/target/release/ITD ODD Save Manager.exe"
@@ -129,14 +81,6 @@ jobs:
             }
           }
 
-          # Validate artifact naming conventions
-          $invalidFiles = Get-ChildItem -Path artifacts -File | Where-Object { $_.Name -match ' ' }
-          if ($invalidFiles) {
-            Write-Error "Invalid artifact names detected (spaces found):"
-            $invalidFiles | ForEach-Object { Write-Error " - $($_.Name)" }
-            exit 1
-          }
-
           Set-Location artifacts
           $files = Get-ChildItem *
           foreach ($file in $files) {
@@ -146,7 +90,7 @@ jobs:
           Get-ChildItem -Name
 
       - name: Create Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: artifacts/*

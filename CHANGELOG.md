@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SHA-256 hex validation test for backup file hashing.
 - `.gitattributes` file.
 - Arrow, Home, and End keys move between the tabs.
+- Release builds write a local log at level `info`, capped at about 1 MB. It holds times, file and folder paths (which can include the Windows user name), and game settings values. It records what the app does, such as backups made, restored, or deleted, game launch, start, and exit, and errors. It does not hold note text, and it is not transmitted.
+- Weekly and manual `cargo audit` workflow that fails on a vulnerable Rust dependency.
 
 ### Changed
 
@@ -28,9 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backup index persistence prunes entries for deleted backups.
 - Batch backup logic in the watcher fetches backups per game number.
 - Backup list loading deduplicates requests and limits concurrency.
+- `jiff` replaces the unmaintained `chrono` crate for backup timestamps. A backup folder named with a local time that a clock change skips is now listed. A backup folder named under another time zone offset now takes its time from the saved file, if that file time is finer than 10 ms, as an NTFS drive stores it; otherwise from the folder name.
 - Watcher reliability and state consistency are improved.
 - Backup file hashing is improved.
 - Linux support is removed. The application targets Windows only.
+- The backup index and the settings file are not written again when their content is unchanged.
+- The content security policy is tighter: it no longer allows asset URLs or inline styles.
 - Dependencies are updated through Dependabot.
 
 ### Fixed
@@ -43,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backups made around the end of daylight saving time are listed and pruned in the correct order.
 - Row integrity regression after a failed backup list load.
 - False-positive suppression detection for regex literals and prose comments in the pre-push script.
+- A left click on the tray icon opens only the window, not also the menu.
+- Auto-close backs up the current saves before the app exits, a save made just before the game closed included.
+- A save or `.bak` file that cannot be checked fails the backup of its game with a log entry, and is not treated as missing.
 - `rand` is updated to 0.9.3 and 0.8.6 in `Cargo.lock`.
 - Deleting a backup also removes its note row from the backup list.
 - Settings and the backup index are saved through a temporary file that then replaces the target, so an interrupted save does not leave a partly written settings file or index. A damaged settings file or index is copied to a `<name>.corrupt-*` file before a save replaces it.
@@ -58,7 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard focus stays on the row button when the backup list is rebuilt.
 - Batch delete runs only in the save folder that the list showed when the dialog opened. It deletes nothing when another save path is configured at the start of the delete.
 - A note edit is rejected when the backup is not in the configured save folder.
+- A backup that runs at the same time as a note edit, lock change, restore, or delete no longer overwrites that change, and a lock change no longer falls inside a delete.
+- A note edit no longer creates the `.backups` folder.
+- A note edit checks that the backup folder exists. When the check does not find it, for example after a delete, the edit returns an error and stores nothing.
 - The batch delete dialog always opens with "Delete all except latest" and "Exclude locked backups" selected.
+- A batch delete that cannot delete every backup shows an error with the number deleted and the number failed, and reloads the list.
 - Launch Game, Set Path, and Auto Detect Save Path keep the keyboard focus after their action, unless the focus moved to another control during the action. Launch Game shows "Launching..." and is disabled while the launch request runs.
 - The Log tab opens at the newest entry.
 - A failure to watch for backup updates is written to the activity log.
@@ -67,6 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - Unused `save_config` function and the Vite icon reference.
+- Unused webview permissions for opening URLs and sending notifications.
+- The MSI installer is no longer published. To move from the MSI to the NSIS installer, do these steps in this order. To keep the settings, first copy `ITD ODD Save Manager.config.json` out of the old installation folder. Then uninstall the MSI version, run the NSIS installer, and, with the app closed, copy the file into the new installation folder.
 
 ## [1.0.0] - 2026-01-31
 
