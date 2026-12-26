@@ -58,12 +58,12 @@ jobs:
       - name: Run clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      - name: Run cargo tests
+        run: cargo test --locked --all --verbose
+
       # The only step that compiles the `cfg(not(debug_assertions))` code.
       - name: Run clippy on the release configuration
         run: cargo clippy --locked --release -- -D warnings
-
-      - name: Run cargo tests
-        run: cargo test --locked --all --verbose
 
   frontend-build:
     name: frontend-build

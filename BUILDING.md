@@ -134,7 +134,7 @@ Run these commands in `src-tauri`:
 ```bash
 cargo test
 cargo clippy --all-targets -- -D warnings
-cargo clippy --release -- -D warnings
+cargo clippy --locked --release -- -D warnings
 ```
 
 ## Updating Vite+
