@@ -843,13 +843,15 @@ mod tests {
         let save_dir = dir.path();
         let main_sav = save_dir.join("gamesave_0.sav");
 
-        write_at(&main_sav, "first", epoch(1_700_000_000));
+        // Equal sizes: only the fraction of the second and the content differ.
+        let at_millis = |millis| epoch(1_700_000_000) + std::time::Duration::from_millis(millis);
+        write_at(&main_sav, "first", at_millis(100));
         let first = perform_backup_for_game(save_dir, 0, 100).unwrap().unwrap();
         set_backup_lock(&first, true).unwrap();
 
-        write_at(&main_sav, "second save", epoch(1_700_000_000));
+        write_at(&main_sav, "other", at_millis(200));
         let second = perform_backup_for_game(save_dir, 0, 100).unwrap().unwrap();
-        write_at(&main_sav, "the third save", epoch(1_700_000_000));
+        write_at(&main_sav, "third", at_millis(300));
         let third = perform_backup_for_game(save_dir, 0, 100).unwrap().unwrap();
 
         let base = first.file_name().unwrap().to_string_lossy().into_owned();
@@ -934,6 +936,55 @@ mod tests {
             store.index.games[&0].last_backup_path,
             second.file_name().unwrap().to_string_lossy()
         );
+    }
+
+    /// Requirement: within one second, the later modified time is the newer backup.
+    /// Not redundant: the other order tests use equal instants or different seconds.
+    #[test]
+    fn test_same_second_orders_by_modified_fraction() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let at_millis = |millis| epoch(1_700_000_000) + std::time::Duration::from_millis(millis);
+        let base = crate::filename_utils::format_backup_folder_name(
+            0,
+            chrono::DateTime::<chrono::Local>::from(epoch(1_700_000_000)),
+        );
+        let reused = base.clone();
+        let suffixed = format!("{base} (2)");
+        for (name, millis) in [(&reused, 800), (&suffixed, 200)] {
+            let folder = save_dir.join(BACKUP_DIR_NAME).join(name);
+            fs::create_dir_all(&folder).unwrap();
+            write_at(&folder.join("gamesave_0.sav"), "data", at_millis(millis));
+        }
+
+        let listed: Vec<String> = get_backups(save_dir, false, None)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.filename)
+            .collect();
+        assert_eq!(listed, [reused, suffixed]);
+    }
+
+    /// Requirement: a lock set after the backups were listed still protects the backup.
+    /// Not redundant: the other lock tests lock before the listing.
+    #[test]
+    fn test_prune_keeps_backup_locked_after_listing() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        let main_sav = save_dir.join("gamesave_0.sav");
+
+        write_at(&main_sav, "first", epoch(1_700_000_000));
+        let first = perform_backup_for_game(save_dir, 0, 1).unwrap().unwrap();
+        let stale = get_backups(save_dir, true, Some(0)).unwrap();
+        set_backup_lock(&first, true).unwrap();
+
+        write_at(&main_sav, "second save", epoch(1_700_000_100));
+        let mut store = BackupStore::new(save_dir).unwrap();
+        perform_backup_for_game_internal(save_dir, &store.root, 0, &mut store.index, 1, &stale)
+            .unwrap()
+            .unwrap();
+
+        assert!(first.join("gamesave_0.sav").exists());
     }
 
     /// Requirement: a folder with a suffix works like any other backup.

@@ -350,7 +350,8 @@ mod tests {
         std::fs::write(save_dir.join("gamesave_0.sav"), "data").unwrap();
         let backup_root = ensure_backup_root(save_dir).unwrap();
 
-        let leftover = backup_root.join(".staging-4242-7");
+        let other_process = std::process::id() + 1;
+        let leftover = backup_root.join(format!(".staging-{other_process}-7"));
         let kept = [
             "my folder",
             ".staging-notes",
@@ -376,8 +377,8 @@ mod tests {
         assert!(file.exists());
     }
 
-    /// Requirement: a leftover that cannot be removed neither stops the batch nor mixes into the
-    /// new backup. Not redundant: only an open handle without sharing makes the removal fail.
+    /// Requirement: a leftover that cannot be removed does not stop the batch.
+    /// Not redundant: only an open handle without sharing makes the removal fail.
     #[cfg(windows)]
     #[test]
     fn test_batch_continues_when_a_leftover_cannot_be_removed() {
@@ -388,8 +389,8 @@ mod tests {
         std::fs::write(save_dir.join("gamesave_0.sav"), "data").unwrap();
         let backup_root = ensure_backup_root(save_dir).unwrap();
 
-        // The first staging name of this process, held open.
-        let leftover = backup_root.join(format!(".staging-{}-1", std::process::id()));
+        // A leftover of another process, held open.
+        let leftover = backup_root.join(format!(".staging-{}-1", std::process::id() + 1));
         std::fs::create_dir_all(&leftover).unwrap();
         std::fs::write(leftover.join("stray"), "old").unwrap();
         let _held = std::fs::OpenOptions::new()
@@ -404,6 +405,32 @@ mod tests {
         assert_eq!(backups.len(), 1);
         assert!(!Path::new(&backups[0].path).join("stray").exists());
         assert!(leftover.join("stray").exists());
+    }
+
+    /// Requirement: a batch leaves the staging folders of its own process, which an overlapping
+    /// batch can still be copying into, and never reuses one.
+    /// Not redundant: the other leftover tests use folders of another process.
+    #[test]
+    fn test_batch_keeps_staging_folder_of_own_process() {
+        let dir = tempdir().unwrap();
+        let save_dir = dir.path();
+        std::fs::write(save_dir.join("gamesave_0.sav"), "data").unwrap();
+        let backup_root = ensure_backup_root(save_dir).unwrap();
+
+        let live = backup_root.join(format!(".staging-{}-1", std::process::id()));
+        let leftover = backup_root.join(format!(".staging-{}-1", std::process::id() + 1));
+        for folder in [&live, &leftover] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("stray"), "partial").unwrap();
+        }
+
+        assert!(perform_batch_backups(save_dir, &HashSet::from([0]), 100));
+
+        assert!(live.join("stray").exists(), "live folder must survive");
+        assert!(!leftover.exists(), "leftover of another process must go");
+        let backups = crate::backup::get_backups(save_dir, false, None).unwrap();
+        assert_eq!(backups.len(), 1);
+        assert!(!Path::new(&backups[0].path).join("stray").exists());
     }
 
     /// Verifies that FileWatcher can start and stop without error.

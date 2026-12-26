@@ -17,7 +17,7 @@ pub struct BackupInfo {
     pub original_path: String,
     /// The size of the save file in bytes.
     pub size: u64,
-    /// The instant of the backup (RFC 3339, local offset).
+    /// The instant of the backup (RFC 3339, local offset, with a fraction of a second if known).
     pub modified: String,
     /// The game number (0-based for internal logic).
     pub game_number: u32,

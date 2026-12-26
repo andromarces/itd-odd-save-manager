@@ -113,10 +113,11 @@ where
     )
 }
 
-/// Resolves the instant of a backup, to the second.
+/// Resolves the instant of a backup.
 ///
-/// Returns `modified` (the modified time of the copied main save) when it formats to `base_name`,
-/// the folder name without its suffix. Otherwise returns `named`, the instant read from the name,
+/// Returns `modified` (the modified time of the copied main save), with its fraction of a second,
+/// when it formats to `base_name`, the folder name without its suffix. The name has a resolution of
+/// one second, and so has the comparison. Otherwise returns `named`, the instant read from the name,
 /// because an archive or sync tool can change a file time. Only the file time tells the two passes
 /// of the hour that repeats when daylight saving time ends apart.
 pub(crate) fn resolve_backup_instant<Tz: TimeZone>(
@@ -129,10 +130,7 @@ where
     Tz::Offset: std::fmt::Display,
 {
     modified
-        .and_then(|time| {
-            DateTime::from_timestamp(DateTime::<Utc>::from(time).timestamp(), 0)
-                .map(|utc| utc.with_timezone(&named.timezone()))
-        })
+        .map(|time| DateTime::<Utc>::from(time).with_timezone(&named.timezone()))
         .filter(|time| format_backup_folder_name(game_number, time.clone()) == base_name)
         .unwrap_or(named)
 }
@@ -368,7 +366,7 @@ mod tests {
     fn test_repeated_hour_resolves_from_modified_time() {
         assert_eq!(
             resolve("01-30-00 AM", Some("2026-11-01T06:30:00.750Z")),
-            "2026-11-01T01:30:00-05:00"
+            "2026-11-01T01:30:00.750-05:00"
         );
         assert_eq!(
             resolve("01-30-00 AM", Some("2026-11-01T05:30:00Z")),
