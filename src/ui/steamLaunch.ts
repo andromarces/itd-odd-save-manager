@@ -47,7 +47,6 @@ export async function setupSteamLaunch({
   let cancelRequest: (() => void) | null = null;
   let readAccount: string | null = null;
   let restoreReadFocus: (() => void) | null = null;
-  let accountsLoaded = false;
 
   // A newer event can cancel the wait; a reply that arrives later is ignored.
   async function attempt<T>(request: Promise<T>): Promise<Answer<T> | Canceled> {
@@ -69,8 +68,28 @@ export async function setupSteamLaunch({
     }
   }
 
-  // Runs one refresh at a time. An event during a request makes its result stale, so the pass
-  // repeats. A save pauses the runner and runs it again after the save and its alert.
+  // Keeps the selected account when the new list holds it; otherwise the first option is the
+  // default. An unchanged list keeps its option elements, so an open list and focus stay undisturbed.
+  function updateAccounts(accounts: SteamAccount[]): void {
+    const selected = accountSelect.value;
+    const unchanged =
+      accountSelect.options.length === accounts.length &&
+      accounts.every((account, index) => {
+        const option = accountSelect.options[index];
+        return option.value === account.id && option.text === `${account.name} (${account.id})`;
+      });
+    if (!unchanged) {
+      accountSelect.replaceChildren(
+        ...accounts.map(({ id, name }) => new Option(`${name} (${id})`, id)),
+      );
+      if (accounts.some(({ id }) => id === selected)) accountSelect.value = selected;
+    }
+    accountRow.hidden = accounts.length < 2;
+  }
+
+  // Runs one refresh at a time: account list, then selected account state. An event during a request
+  // makes its result stale, so the pass repeats. A save pauses the runner and runs it again after
+  // the save and its alert.
   async function runRefresh(): Promise<void> {
     if (running) return activeRun ?? Promise.resolve();
     running = true;
@@ -78,23 +97,16 @@ export async function setupSteamLaunch({
       try {
         while (refreshNeeded && !busy) {
           refreshNeeded = false;
-          if (!accountsLoaded) {
-            const result = await attempt(invoke<SteamAccount[]>("get_steam_accounts"));
-            if (result === CANCELED) continue;
-            if (!result.ok) {
-              if (refreshNeeded) continue;
-              box.disabled = true;
-              accountSelect.disabled = false;
-              showUnknown(result.error);
-              return;
-            }
-            accountSelect.replaceChildren(
-              ...result.value.map(({ id, name }) => new Option(`${name} (${id})`, id)),
-            );
-            accountRow.hidden = result.value.length < 2;
-            accountsLoaded = true;
-            refreshNeeded = false;
+          const accounts = await attempt(invoke<SteamAccount[]>("get_steam_accounts"));
+          if (accounts === CANCELED) continue;
+          if (refreshNeeded) continue;
+          if (!accounts.ok) {
+            box.disabled = true;
+            accountSelect.disabled = false;
+            showUnknown(accounts.error);
+            return;
           }
+          updateAccounts(accounts.value);
           const account = accountSelect.value;
           if (!account) {
             box.disabled = true;

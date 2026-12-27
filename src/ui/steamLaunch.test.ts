@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 const ONE = [{ id: "1", name: "First" }];
 const TWO = [...ONE, { id: "2", name: "Second" }];
+const THREE = [...TWO, { id: "3", name: "Third" }];
 
 /**
  * Answers the commands from a list of accounts and one launch state per account. An `Error` rejects
@@ -352,11 +353,11 @@ describe("setupSteamLaunch", () => {
 
   // Requirement: focus before the account list resolves does not send an empty account id.
   it("does not read launch state with an empty account while accounts are loading", async () => {
-    let finishAccounts: (value: unknown) => void = () => {};
+    const finishAccounts: Array<(value: unknown) => void> = [];
     vi.mocked(invoke).mockImplementation((command: string) => {
       if (command === "get_steam_accounts")
         return new Promise((resolve) => {
-          finishAccounts = resolve;
+          finishAccounts.push(resolve);
         });
       return Promise.resolve("off");
     });
@@ -366,8 +367,13 @@ describe("setupSteamLaunch", () => {
     window.dispatchEvent(new Event("focus"));
     await Promise.resolve();
     expect(vi.mocked(invoke)).not.toHaveBeenCalledWith("get_steam_launch", { account: "" });
+    expect(finishAccounts).toHaveLength(1);
 
-    finishAccounts(ONE);
+    finishAccounts[0](ONE);
+    await vi.waitFor(() => expect(finishAccounts).toHaveLength(2));
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith("get_steam_launch", { account: "" });
+
+    finishAccounts[1](ONE);
     await pending;
     await vi.waitFor(() => expect(elements.steamLaunchCheck.disabled).toBe(false));
     expect(vi.mocked(invoke)).not.toHaveBeenCalledWith("get_steam_launch", { account: "" });
@@ -453,6 +459,110 @@ describe("setupSteamLaunch", () => {
     expect(accountCalls).toBe(3);
   });
 
+  // Requirement: a focus event reads the account list again, shows an added account, and keeps the
+  // selected account when the new list still holds it.
+  it("reads the account list on focus and keeps the selected account", async () => {
+    stubBackend(TWO, { 1: "off", 2: "on" });
+    const elements = renderAppShell();
+    const { steamAccountSelect: select, steamLaunchCheck: box } = elements;
+    await setupSteamLaunch(elements);
+    select.value = "2";
+    select.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(box.checked).toBe(true));
+
+    let listCalls = 0;
+    vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
+      const { account } = (args ?? {}) as { account?: string };
+      if (command === "get_steam_accounts") {
+        listCalls++;
+        return Promise.resolve(THREE);
+      }
+      if (command === "get_steam_launch") return Promise.resolve(account === "2" ? "on" : "off");
+      return Promise.resolve(TWO);
+    });
+
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(listCalls).toBe(1));
+    await vi.waitFor(() =>
+      expect([...select.options].map((o) => o.text)).toEqual([
+        "First (1)",
+        "Second (2)",
+        "Third (3)",
+      ]),
+    );
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(select.value).toBe("2");
+    expect(elements.steamAccountRow.hidden).toBe(false);
+    expect(box.checked).toBe(true);
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("get_steam_launch", { account: "2" });
+  });
+
+  // Requirement: focus during a list request makes that success stale, so a newer list read runs and
+  // its options show.
+  it("reads the account list again when focus arrives during a successful list read", async () => {
+    stubBackend(ONE, { 1: "off" });
+    const elements = renderAppShell();
+    const { steamAccountSelect: select, steamLaunchCheck: box } = elements;
+    await setupSteamLaunch(elements);
+    expect(box.disabled).toBe(false);
+
+    let finishList: (accounts: unknown) => void = () => {};
+    let listCalls = 0;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts") {
+        listCalls++;
+        if (listCalls === 1)
+          return new Promise((resolve) => {
+            finishList = resolve;
+          });
+        return Promise.resolve(THREE);
+      }
+      if (command === "get_steam_launch") return Promise.resolve("off");
+      return Promise.resolve(ONE);
+    });
+
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(listCalls).toBe(1));
+    window.dispatchEvent(new Event("focus"));
+    finishList(TWO);
+    await vi.waitFor(() => expect(listCalls).toBe(2));
+    await vi.waitFor(() =>
+      expect([...select.options].map((o) => o.text)).toEqual([
+        "First (1)",
+        "Second (2)",
+        "Third (3)",
+      ]),
+    );
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(select.value).toBe("1");
+  });
+
+  // Requirement: when the selected account disappears from the list read, the selected account falls
+  // back to the first account of the new list.
+  it("falls back to the first account when the selected account disappears", async () => {
+    stubBackend(TWO, { 1: "off", 2: "on" });
+    const elements = renderAppShell();
+    const { steamAccountSelect: select, steamLaunchCheck: box } = elements;
+    await setupSteamLaunch(elements);
+    select.value = "2";
+    select.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(box.checked).toBe(true));
+
+    vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
+      const { account } = (args ?? {}) as { account?: string };
+      if (command === "get_steam_accounts") return Promise.resolve(ONE);
+      if (command === "get_steam_launch") return Promise.resolve(account === "1" ? "off" : "on");
+      return Promise.resolve(ONE);
+    });
+
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect([...select.options].map((o) => o.text)).toEqual(["First (1)"]));
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(select.value).toBe("1");
+    expect(box.checked).toBe(false);
+    expect(elements.steamAccountRow.hidden).toBe(true);
+  });
+
   // Requirement: a reply to a read that started before an edit does not change the display after the
   // edit completes.
   it("ignores a read reply that arrives after an edit", async () => {
@@ -463,16 +573,21 @@ describe("setupSteamLaunch", () => {
     expect(box.checked).toBe(false);
 
     let finishRead: (value: string) => void = () => {};
+    let reads = 0;
     vi.mocked(invoke).mockImplementation((command: string) => {
-      if (command === "get_steam_launch")
+      if (command === "get_steam_accounts") return Promise.resolve(ONE);
+      if (command === "get_steam_launch") {
+        reads++;
         return new Promise((resolve) => {
           finishRead = resolve;
         });
+      }
       if (command === "set_steam_launch") return Promise.resolve("on");
       return Promise.resolve(ONE);
     });
 
     window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(reads).toBe(1));
     box.checked = true;
     box.dispatchEvent(new Event("change"));
     await vi.waitFor(() => expect(box.disabled).toBe(false));
