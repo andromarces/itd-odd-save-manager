@@ -27,6 +27,18 @@ function stubBackend(accounts: unknown, states: Record<string, string | Error>):
 
 const focusListeners: EventListener[] = [];
 
+/**
+ * Moves a focused element out of the document and back, as a browser drops focus from a disabled
+ * control.
+ */
+function dropFocus(element: HTMLElement): void {
+  const parent = element.parentNode;
+  const next = element.nextSibling;
+  if (!parent) return;
+  element.remove();
+  parent.insertBefore(element, next);
+}
+
 describe("setupSteamLaunch", () => {
   beforeEach(() => {
     vi.stubGlobal("alert", vi.fn());
@@ -696,6 +708,208 @@ describe("setupSteamLaunch", () => {
     expect(box.checked).toBe(false);
     expect(select.value).toBe("2");
     expect(saveCalls).toBe(0);
+  });
+
+  // Requirement: account selection clears the previous account state and shows a neutral hint until
+  // the selected account state arrives.
+  it("clears the checkbox and hint after account selection", async () => {
+    stubBackend(TWO, { 1: "on", 2: "off" });
+    const elements = renderAppShell();
+    const { steamAccountSelect: select, steamLaunchCheck: box } = elements;
+    await setupSteamLaunch(elements);
+    expect(box.checked).toBe(true);
+    expect(elements.steamLaunchHint.textContent).toContain("Exit Steam");
+
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts") return new Promise(() => {});
+      return Promise.resolve(TWO);
+    });
+    select.value = "2";
+    select.dispatchEvent(new Event("change"));
+    expect(box.disabled).toBe(true);
+    expect(box.checked).toBe(false);
+    expect(elements.steamLaunchHint.textContent).toBe("Reading the Steam launch option.");
+  });
+
+  // Requirement: when the selected account disappears from the list, the checkbox is cleared and
+  // disabled with a neutral hint until the fallback account state arrives.
+  it("clears the checkbox and hint during an account fallback", async () => {
+    stubBackend(TWO, { 1: "off", 2: "on" });
+    const elements = renderAppShell();
+    const { steamAccountSelect: select, steamLaunchCheck: box } = elements;
+    await setupSteamLaunch(elements);
+    select.value = "2";
+    select.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(box.checked).toBe(true));
+
+    let finishState: (state: string) => void = () => {};
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts") return Promise.resolve(ONE);
+      if (command === "get_steam_launch")
+        return new Promise((resolve) => {
+          finishState = resolve;
+        });
+      return Promise.resolve(ONE);
+    });
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(select.value).toBe("1"));
+    await vi.waitFor(() => expect(box.disabled).toBe(true));
+    expect(box.checked).toBe(false);
+    expect(elements.steamLaunchHint.textContent).toBe("Reading the Steam launch option.");
+
+    finishState("off");
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(select.value).toBe("1");
+    expect(box.checked).toBe(false);
+    expect(elements.steamLaunchHint.textContent).toContain("Exit Steam");
+  });
+
+  // Requirement: during the alert of a refused save, the attempted checkmark is cleared and the
+  // disabled checkbox shows a neutral hint until the refresh after the alert replies.
+  it("clears the checkbox and hint during the alert of a refused save", async () => {
+    stubBackend(ONE, { 1: "off" });
+    const elements = renderAppShell();
+    const box = elements.steamLaunchCheck;
+    await setupSteamLaunch(elements);
+    expect(box.checked).toBe(false);
+
+    let alertDisabled: boolean | undefined;
+    let alertChecked: boolean | undefined;
+    let alertHint: string | null | undefined;
+    vi.mocked(alert).mockImplementation(() => {
+      alertDisabled = box.disabled;
+      alertChecked = box.checked;
+      alertHint = elements.steamLaunchHint.textContent;
+    });
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts") return Promise.resolve(ONE);
+      if (command === "set_steam_launch") return Promise.reject("Steam is running.");
+      if (command === "get_steam_launch") return Promise.resolve("off");
+      return Promise.resolve(ONE);
+    });
+
+    box.click();
+    await vi.waitFor(() => expect(alert).toHaveBeenCalled(), { timeout: 3000 });
+    expect(alertDisabled).toBe(true);
+    expect(alertChecked).toBe(false);
+    expect(alertHint).toBe("Reading the Steam launch option.");
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(false);
+    expect(elements.steamLaunchHint.textContent).toContain("Exit Steam");
+  });
+
+  // Requirement: a refused save holds the checkbox focus through its refresh and restores it when
+  // the checkbox is enabled again.
+  it("restores focus after a refused save and its refresh", async () => {
+    stubBackend(ONE, { 1: "on" });
+    const elements = renderAppShell();
+    const box = elements.steamLaunchCheck;
+    await setupSteamLaunch(elements);
+    expect(box.checked).toBe(true);
+
+    let finishState: (state: string) => void = () => {};
+    let stateCalls = 0;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts") return Promise.resolve(ONE);
+      if (command === "set_steam_launch") return Promise.reject("Steam is running.");
+      if (command === "get_steam_launch") {
+        stateCalls++;
+        return new Promise((resolve) => {
+          finishState = resolve;
+        });
+      }
+      return Promise.resolve(ONE);
+    });
+
+    box.focus();
+    expect(document.activeElement).toBe(box);
+    box.click();
+    expect(box.disabled).toBe(true);
+    dropFocus(box);
+    expect(document.activeElement).toBe(document.body);
+
+    await vi.waitFor(() => expect(stateCalls).toBe(1), { timeout: 3000 });
+    expect(document.activeElement).toBe(document.body);
+    finishState("on");
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(true);
+    expect(document.activeElement).toBe(box);
+  });
+
+  // Requirement: after a successful save, focus returns after the refresh falls back to another
+  // account and enables the checkbox again.
+  it("restores focus after a successful save and account fallback", async () => {
+    stubBackend(TWO, { 1: "off", 2: "on" });
+    const elements = renderAppShell();
+    const { steamAccountSelect: select, steamLaunchCheck: box } = elements;
+    await setupSteamLaunch(elements);
+    select.value = "2";
+    select.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(box.checked).toBe(true));
+    expect(box.disabled).toBe(false);
+
+    let finishList: ((accounts: unknown) => void) | undefined;
+    let finishState: (state: string) => void = () => {};
+    let stateCalls = 0;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts")
+        return new Promise((resolve) => {
+          finishList = resolve;
+        });
+      if (command === "set_steam_launch") return Promise.resolve("on");
+      if (command === "get_steam_launch") {
+        stateCalls++;
+        return new Promise((resolve) => {
+          finishState = resolve;
+        });
+      }
+      return Promise.resolve(TWO);
+    });
+
+    box.focus();
+    box.click();
+    expect(box.disabled).toBe(true);
+    dropFocus(box);
+    await vi.waitFor(() => expect(finishList).toBeDefined(), { timeout: 3000 });
+    finishList?.(ONE);
+    await vi.waitFor(() => expect(box.disabled).toBe(true));
+    await vi.waitFor(() => expect(stateCalls).toBe(1));
+    finishState("off");
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(select.value).toBe("1");
+    expect(box.checked).toBe(false);
+    expect(document.activeElement).toBe(box);
+  });
+
+  // Requirement: focus moved to another control during a save refresh stays there.
+  it("leaves focus on another control moved during a save refresh", async () => {
+    stubBackend(ONE, { 1: "on" });
+    const elements = renderAppShell();
+    const { launchGameButton: other, steamLaunchCheck: box } = elements;
+    await setupSteamLaunch(elements);
+
+    let finishState: ((state: string) => void) | undefined;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts") return Promise.resolve(ONE);
+      if (command === "set_steam_launch") return Promise.reject("Steam is running.");
+      if (command === "get_steam_launch")
+        return new Promise((resolve) => {
+          finishState = resolve;
+        });
+      return Promise.resolve(ONE);
+    });
+
+    box.focus();
+    box.click();
+    expect(box.disabled).toBe(true);
+    dropFocus(box);
+    await vi.waitFor(() => expect(finishState).toBeDefined(), { timeout: 3000 });
+    other.focus();
+    expect(document.activeElement).toBe(other);
+    finishState?.("on");
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(true);
+    expect(document.activeElement).toBe(other);
   });
 
   // Requirement: a save always refreshes the full account list and state after it ends, so a new

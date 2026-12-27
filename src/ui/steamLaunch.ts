@@ -12,6 +12,7 @@ const HINT =
   "Exit Steam before you change this. Clear it before you move, delete, or uninstall this app, or the game will not start from Steam. Steam shows the game as running until this app closes, so also select 'Close app when game exits'.";
 const OTHER_COPY_HINT =
   "Steam starts another copy of this app. Exit Steam and select this to use this copy.";
+const READING_HINT = "Reading the Steam launch option.";
 
 /**
  * Sets up the checkbox for the Steam launch option of the game, and the choice of the Steam account
@@ -27,20 +28,17 @@ export async function setupSteamLaunch({
 }: SteamLaunchElements): Promise<void> {
   function show(state: SteamLaunch): void {
     box.checked = state === "on";
-    hint.textContent = state === "other_copy" ? OTHER_COPY_HINT : HINT;
-  }
-
-  function showUnknown(error: unknown): void {
-    console.error("Failed to read the Steam launch option:", error);
-    box.checked = false;
-    hint.textContent = getInvokeErrorMessage(error);
+    const text = state === "other_copy" ? OTHER_COPY_HINT : HINT;
+    if (hint.textContent !== text) hint.textContent = text;
   }
 
   const CANCELED = Symbol("canceled");
+  const NO_ERROR = Symbol("no-error");
   type Canceled = typeof CANCELED;
   type Answer<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
   let shownAccount: string | null = null;
+  let saveFocus: (() => void) | null = null;
   let busy = false;
   let refreshNeeded = false;
   let running = false;
@@ -49,6 +47,22 @@ export async function setupSteamLaunch({
 
   function updateControls(): void {
     box.disabled = busy || shownAccount === null || shownAccount !== accountSelect.value;
+  }
+
+  // Sets the shown account and, when it is none, clears the state display in one place.
+  function setShownAccount(account: string | null, error: unknown = NO_ERROR): void {
+    shownAccount = account;
+    if (account === null) {
+      box.checked = false;
+      if (error === NO_ERROR) {
+        if (hint.textContent !== READING_HINT) hint.textContent = READING_HINT;
+      } else {
+        console.error("Failed to read the Steam launch option:", error);
+        const text = getInvokeErrorMessage(error);
+        if (hint.textContent !== text) hint.textContent = text;
+      }
+    }
+    updateControls();
   }
 
   // A newer event or a save can cancel the wait; a reply that arrives later is ignored.
@@ -88,10 +102,7 @@ export async function setupSteamLaunch({
       if (accounts.some(({ id }) => id === selected)) accountSelect.value = selected;
     }
     accountRow.hidden = accounts.length < 2;
-    if (accountSelect.value !== selected) {
-      shownAccount = null;
-      updateControls();
-    }
+    if (accountSelect.value !== selected) setShownAccount(null);
   }
 
   // Runs one pass at a time: account list, then the selected account state. A newer event repeats
@@ -106,29 +117,23 @@ export async function setupSteamLaunch({
           const accounts = await attempt(invoke<SteamAccount[]>("get_steam_accounts"));
           if (accounts === CANCELED) continue;
           if (!accounts.ok) {
-            shownAccount = null;
-            showUnknown(accounts.error);
-            updateControls();
+            setShownAccount(null, accounts.error);
             return;
           }
           updateAccounts(accounts.value);
           const account = accountSelect.value;
           if (!account) {
-            shownAccount = null;
-            updateControls();
+            setShownAccount(null);
             return;
           }
           const result = await attempt(invoke<SteamLaunch>("get_steam_launch", { account }));
           if (result === CANCELED) continue;
           if (!result.ok) {
-            shownAccount = null;
-            showUnknown(result.error);
-            updateControls();
+            setShownAccount(null, result.error);
             return;
           }
-          shownAccount = account;
           show(result.value);
-          updateControls();
+          setShownAccount(account);
         }
       } finally {
         running = false;
@@ -150,10 +155,11 @@ export async function setupSteamLaunch({
     if (busy) return;
     const account = shownAccount;
     if (account === null || account !== accountSelect.value) return;
+    saveFocus?.();
     busy = true;
     cancelRequest?.();
     const enabled = box.checked;
-    const restoreFocus = holdFocus(box);
+    saveFocus = holdFocus(box);
     accountSelect.disabled = true;
     updateControls();
     try {
@@ -164,35 +170,36 @@ export async function setupSteamLaunch({
           actionName: "change the Steam launch option",
           successLog: `Updated the Steam launch option: ${enabled ? "on" : "off"}`,
           alertOnError: true,
-          onError: () => {
-            shownAccount = null;
-            updateControls();
-          },
+          onError: () => setShownAccount(null),
         },
       );
       if (state && accountSelect.value === account) {
-        shownAccount = account;
         show(state);
+        setShownAccount(account);
       } else {
-        shownAccount = null;
+        setShownAccount(null);
       }
-      updateControls();
     } finally {
       busy = false;
       accountSelect.disabled = false;
       updateControls();
-      restoreFocus();
-      void requestRefresh();
+      const restoreFocus = saveFocus;
+      const releaseFocus = (): void => {
+        if (saveFocus === restoreFocus) {
+          saveFocus = null;
+          restoreFocus?.();
+        }
+      };
+      void requestRefresh().then(releaseFocus, releaseFocus);
     }
   }
 
   box.addEventListener("change", () => void save());
   accountSelect.addEventListener("change", () => {
-    shownAccount = null;
-    updateControls();
+    setShownAccount(null);
     void requestRefresh();
   });
   window.addEventListener("focus", () => void requestRefresh());
-  updateControls();
+  setShownAccount(null);
   await requestRefresh();
 }
