@@ -1080,48 +1080,77 @@ mod tests {
         }
     }
 
-    /// Requirement: a backup of another name, with a time between those of two backups of one
-    /// second, sorts after both for each input order, when the older of the two has an intact time
-    /// and the newer one a rounded time.
-    /// Not redundant: only here does another backup have a time between the times of the two.
+    /// Requirement: a backup of another name in the second of a group sorts against the latest
+    /// intact instant of the group, or against its latest instant when none is intact, and each
+    /// input order gives the same list.
+    /// Not redundant: only here does a backup of another name meet a name and second with two
+    /// backups.
     #[test]
     fn test_third_backup_of_a_near_time_keeps_one_order() {
         let older = "Game 1 - 15-Jul-2026 01-30-00 PM";
         let newer = "Game 1 - 15-Jul-2026 01-30-00 PM (2)";
-        // Named at another zone offset, with a fine file time.
         let third = "Game 1 - 15-Jul-2026 12-30-00 PM";
-        let backups = [
-            (older, "2026-07-15T17:30:00.8001234Z"),
-            (newer, "2026-07-15T17:30:02Z"),
-            (third, "2026-07-15T17:30:00.5001234Z"),
-        ]
-        .map(|(name, time)| {
-            let time = time.parse::<Timestamp>().unwrap();
-            listed_with(
-                Path::new(name),
+        // With the setting off, `01-30-00 PM` reads late and `third` matches its file time.
+        let setting_off = choose_folder_name_zone(Some((true, 300)), us_eastern());
+        for (zone, older_time, newer_time, third_time, listed_order) in [
+            // The newer time is rounded to the start of the second.
+            (
                 us_eastern(),
-                &us_eastern(),
-                SystemTime::try_from(time).unwrap(),
-            )
-        });
-
-        for input in [
-            [0, 1, 2],
-            [0, 2, 1],
-            [1, 0, 2],
-            [1, 2, 0],
-            [2, 0, 1],
-            [2, 1, 0],
-        ] {
-            let mut listed = input.map(|index| backups[index].clone());
-
-            sort_newest_first(&mut listed);
-
-            assert_eq!(
-                listed.map(|backup| backup.filename),
+                "2026-07-15T17:30:00.8001234Z",
+                "2026-07-15T17:30:02Z",
+                "2026-07-15T17:30:00.5001234Z",
                 [newer, older, third],
-                "{input:?}"
-            );
+            ),
+            // The older time is rounded to the end of the second, after the third one.
+            (
+                setting_off.clone(),
+                "2026-07-15T17:30:02Z",
+                "2026-07-15T17:30:00.8001234Z",
+                "2026-07-15T17:30:00.9001234Z",
+                [third, newer, older],
+            ),
+            // No time of the group is intact: the end and the start of the second.
+            (
+                setting_off,
+                "2026-07-15T17:30:02Z",
+                "2026-07-15T17:30:00Z",
+                "2026-07-15T17:30:00.5001234Z",
+                [newer, older, third],
+            ),
+        ] {
+            let backups = [
+                (older, older_time),
+                (newer, newer_time),
+                (third, third_time),
+            ]
+            .map(|(name, time)| {
+                let time = time.parse::<Timestamp>().unwrap();
+                listed_with(
+                    Path::new(name),
+                    zone.clone(),
+                    &us_eastern(),
+                    SystemTime::try_from(time).unwrap(),
+                )
+            });
+
+            for input in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let mut listed = input.map(|index| backups[index].clone());
+
+                sort_newest_first(&mut listed);
+
+                assert_eq!(
+                    listed.map(|backup| backup.filename),
+                    listed_order,
+                    "{older_time} {newer_time} {input:?}"
+                );
+            }
         }
     }
 

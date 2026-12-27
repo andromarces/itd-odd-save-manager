@@ -122,8 +122,7 @@ pub(super) fn list_folders(
 /// time, in steps of 100 ns, is never 999_999_999 ns.
 pub(crate) fn sort_newest_first(backups: &mut [BackupInfo]) {
     // known-limit: the offset in `modified` has whole minutes, so the order is exact only for dates
-    // after January 1972. Before 1970 the fraction of a `Timestamp` is negative, so the groups below
-    // can also be wrong.
+    // after January 1972.
     let instant = |backup: &BackupInfo| backup.modified.parse::<Timestamp>().ok();
     let group = |backup: &BackupInfo, time: Timestamp| {
         let base =
