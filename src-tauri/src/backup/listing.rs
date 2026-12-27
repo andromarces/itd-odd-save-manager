@@ -4,7 +4,7 @@ use super::index::BackupStore;
 use crate::filename_utils;
 use jiff::{Timestamp, tz::TimeZone};
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -112,13 +112,41 @@ pub(super) fn list_folders(
 /// Orders backups newest first, by instant and not by the text of `modified`. Equal instants, such
 /// as names in one skipped hour, are ordered by the local date and time of the folder name, then by
 /// folder suffix as a number, then by folder name.
+///
+/// Backups of one game with the same name before the suffix and an instant in the same second are
+/// one group. When a time of a group of two or more is not intact, each of them sorts as the start
+/// of that second, so the suffix decides. A time is not intact when its fraction of a second is 0 or
+/// 999_999_999 ns: each rounded or name-only result of `resolve_backup_instant` is such a time, a
+/// file time in whole seconds counts too, and an NTFS time, in steps of 100 ns, is never
+/// 999_999_999 ns.
 pub(crate) fn sort_newest_first(backups: &mut [BackupInfo]) {
+    let name = |backup: &BackupInfo| filename_utils::split_backup_name(&backup.filename);
+    // known-limit: the offset in `modified` has whole minutes, so the order is exact only for dates
+    // after January 1972.
+    let instant = |backup: &BackupInfo| backup.modified.parse::<Timestamp>().ok();
+
+    // By name and second: whether two or more backups share it, and whether a time is not intact.
+    let mut groups = HashMap::new();
+    for backup in backups.iter() {
+        if let Some(time) = instant(backup) {
+            let lost = matches!(time.subsec_nanosecond(), 0 | 999_999_999);
+            groups
+                .entry((name(backup), time.as_second()))
+                .and_modify(|(shared, any_lost)| (*shared, *any_lost) = (true, *any_lost || lost))
+                .or_insert((false, lost));
+        }
+    }
+
     backups.sort_by_cached_key(|backup| {
+        let name = name(backup);
+        let time = instant(backup).map(|time| {
+            let second = time.as_second();
+            let common = groups.get(&(name, second)) == Some(&(true, true));
+            (second, if common { 0 } else { time.subsec_nanosecond() })
+        });
         Reverse((
-            // known-limit: the offset in `modified` has whole minutes, so the order is exact only for
-            // dates after January 1972.
-            backup.modified.parse::<Timestamp>().ok(),
-            filename_utils::split_backup_name(&backup.filename).map(|(_, local)| local),
+            time,
+            name.map(|(_, local)| local),
             filename_utils::split_backup_suffix(&backup.filename).map(|(_, suffix)| suffix),
             backup.filename.clone(),
         ))
