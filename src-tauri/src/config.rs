@@ -310,8 +310,9 @@ pub(crate) fn apply_save_path(
     Ok(final_path_str)
 }
 
-/// Signals the monitor when `auto_close` changes: a change to disabled sets the flag that
-/// invalidates its game-running state, and a change to enabled ends its disabled wait.
+/// Signals the monitor on every `auto_close` change: both directions set the flag that clears
+/// game-running state and a pending wrapper launch before the next decision, and a change to
+/// enabled also ends the disabled wait.
 ///
 /// No-op without a change (`false→false`, `true→true`).
 pub(crate) fn signal_monitor(
@@ -319,9 +320,11 @@ pub(crate) fn signal_monitor(
     now_enabled: bool,
     invalidator: &MonitorInvalidator,
 ) {
-    if was_enabled && !now_enabled {
-        invalidator.0.store(true, Ordering::Relaxed);
-    } else if !was_enabled && now_enabled {
+    if was_enabled == now_enabled {
+        return;
+    }
+    invalidator.0.store(true, Ordering::Relaxed);
+    if !was_enabled && now_enabled {
         invalidator.wake();
     }
 }
@@ -903,15 +906,17 @@ mod tests {
         assert!(!inv.0.load(Ordering::Relaxed));
     }
 
-    /// Verifies enabling auto_close does not set the invalidation flag.
+    /// Requirement: every auto_close transition, including enable, sets the shared invalidation
+    /// flag so a pending wrapper launch clears and the main behavior applies after the change.
+    /// Not redundant: no other config test checks the enable transition flag.
     #[test]
-    fn test_signal_invalidator_flag_stays_unset_on_enable() {
+    fn test_signal_invalidator_set_on_enable() {
         use crate::game_manager::MonitorInvalidator;
         use std::sync::atomic::Ordering;
 
         let inv = MonitorInvalidator::default();
         signal_monitor(false, true, &inv);
-        assert!(!inv.0.load(Ordering::Relaxed));
+        assert!(inv.0.load(Ordering::Relaxed));
     }
 
     /// Verifies the invalidator is not signaled when auto_close remains enabled.

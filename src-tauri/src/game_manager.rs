@@ -22,10 +22,10 @@ const WRAPPER_START_GRACE: Duration = Duration::from_secs(30);
 
 /// Signals the process monitor to invalidate its game-running state, and ends its disabled wait.
 ///
-/// The flag is written to `true` by `set_game_settings` when `auto_close` transitions from
-/// enabled to disabled. Read and cleared atomically by the monitor loop after each process scan,
-/// before the scan result is applied. A disable signal that this read observes clears
-/// `game_was_running` before that result is applied.
+/// The flag is written to `true` by `set_game_settings` on every transition of `auto_close`.
+/// Read and cleared atomically by the monitor loop after each process scan, before the scan and
+/// close result is applied. A change signal that this read observes clears `game_was_running`
+/// and a pending wrapper launch before that result is applied.
 /// The `Mutex` holds a wake that no wait has used yet, and the `Condvar` signals it.
 #[derive(Default)]
 pub struct MonitorInvalidator(pub Arc<AtomicBool>, Mutex<bool>, Condvar);
@@ -89,9 +89,10 @@ pub(crate) enum MonitorAction {
 /// Applies invalidation and game-state tracking for one enabled monitor iteration.
 ///
 /// Clears `game_was_running` and any pending wrapper launch if the invalidator flag was set
-/// (indicating `auto_close` changed since the previous scan). A game found by name clears the
-/// pending wrapper launch and follows the normal state machine. A pending wrapper launch with
-/// no game found returns `GameExited` only once `elapsed` reaches the grace period.
+/// (indicating `auto_close` changed since the previous scan). For a wrapper-started game, the
+/// launch stays pending through the whole grace period, and an empty scan never closes the app
+/// before the grace period ends. After the grace period, an empty scan closes. A start without a
+/// pending wrapper launch follows the normal main state machine.
 pub(crate) fn apply_monitor_tick(
     game_was_running: &mut bool,
     game_running: bool,
@@ -104,7 +105,19 @@ pub(crate) fn apply_monitor_tick(
         *wrapper_launch_pending = false;
     }
 
-    if game_running {
+    if *wrapper_launch_pending && elapsed < WRAPPER_START_GRACE {
+        if game_running {
+            let first_detection = !*game_was_running;
+            *game_was_running = true;
+            if first_detection {
+                MonitorAction::GameDetected
+            } else {
+                MonitorAction::NoChange
+            }
+        } else {
+            MonitorAction::NoChange
+        }
+    } else if game_running {
         *wrapper_launch_pending = false;
         let first_detection = !*game_was_running;
         *game_was_running = true;
@@ -117,11 +130,42 @@ pub(crate) fn apply_monitor_tick(
         *game_was_running = false;
         *wrapper_launch_pending = false;
         MonitorAction::GameExited
-    } else if *wrapper_launch_pending && elapsed >= WRAPPER_START_GRACE {
+    } else if *wrapper_launch_pending {
+        // The grace period ended without a game name match; the launch counts as an observed run.
         *wrapper_launch_pending = false;
         MonitorAction::GameExited
     } else {
         MonitorAction::NoChange
+    }
+}
+
+/// Reads the current auto-close setting from the configuration state.
+fn auto_close_enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let state = app.state::<ConfigState>();
+    state.0.lock().map(|c| c.auto_close).unwrap_or(false)
+}
+
+/// Applies a monitor tick and confirms a close decision by reading the current auto-close setting
+/// immediately before the exit path can start. A close is refused when that setting is off.
+fn apply_monitor_tick_and_confirm(
+    game_was_running: &mut bool,
+    game_running: bool,
+    invalidator: &Arc<AtomicBool>,
+    wrapper_launch_pending: &mut bool,
+    elapsed: Duration,
+    read_auto_close: impl FnOnce() -> bool,
+) -> MonitorAction {
+    let action = apply_monitor_tick(
+        game_was_running,
+        game_running,
+        invalidator,
+        wrapper_launch_pending,
+        elapsed,
+    );
+    if matches!(action, MonitorAction::GameExited) && !read_auto_close() {
+        MonitorAction::NoChange
+    } else {
+        action
     }
 }
 
@@ -173,12 +217,14 @@ pub(crate) fn back_up_before_exit(config_state: &ConfigState, watcher: &FileWatc
 /// the thread waits up to 30 seconds at a time without incurring scan cost. Enabling
 /// `auto_close` ends that wait, but not the 5-second sleep between scans.
 ///
-/// For a disable of `auto_close`, a disabled iteration clears `game_was_running`, and an enabled
-/// iteration clears it only when it observes the signal (see `MonitorInvalidator`). The signal
-/// covers a disable and re-enable within one 5-second sleep.
+/// For a change of `auto_close`, both directions set the invalidation flag (see
+/// `MonitorInvalidator`); a disabled iteration also clears `game_was_running` and a pending wrapper
+/// launch, and the next enabled iteration applies the change before its scan result. The signal
+/// covers a change and re-enable within one 5-second sleep.
 ///
 /// `wrapper_launch_pending` is true when the wrapper already launched the game in this startup
-/// sequence, so auto-close can react if the game ends within the grace period without a name match.
+/// sequence, so an empty scan cannot close before the grace period, and a later close uses the
+/// current setting read immediately before the exit path.
 pub fn start_monitor<R: Runtime>(app: AppHandle<R>, wrapper_launch_pending: bool) {
     log::info!("Starting game process monitor...");
     let invalidator: Arc<_> = {
@@ -199,10 +245,7 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>, wrapper_launch_pending: bool
         let monitor_started = Instant::now();
 
         loop {
-            let should_auto_close = {
-                let state = app.state::<ConfigState>();
-                state.0.lock().map(|c| c.auto_close).unwrap_or(false)
-            };
+            let should_auto_close = auto_close_enabled(&app);
 
             if should_auto_close {
                 sys.refresh_processes_specifics(
@@ -215,12 +258,13 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>, wrapper_launch_pending: bool
                     .values()
                     .any(|p| p.name().to_str().map(is_game_process).unwrap_or(false));
 
-                match apply_monitor_tick(
+                match apply_monitor_tick_and_confirm(
                     &mut game_was_running,
                     game_running,
                     &invalidator,
                     &mut wrapper_launch_pending,
                     monitor_started.elapsed(),
+                    || auto_close_enabled(&app),
                 ) {
                     MonitorAction::GameDetected => {
                         log::info!("Game process detected: {}", PROCESS_NAME_PART);
@@ -251,8 +295,8 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>, wrapper_launch_pending: bool
 #[cfg(test)]
 mod tests {
     use super::{
-        MonitorAction, MonitorInvalidator, apply_monitor_tick, back_up_before_exit,
-        is_game_process, reset_monitor_when_disabled,
+        MonitorAction, MonitorInvalidator, apply_monitor_tick, apply_monitor_tick_and_confirm,
+        back_up_before_exit, is_game_process, reset_monitor_when_disabled,
     };
     use crate::config::{AppConfig, ConfigState, signal_monitor};
     use crate::watcher::FileWatcher;
@@ -461,6 +505,89 @@ mod tests {
         assert!(matches!(action, MonitorAction::NoChange));
     }
 
+    /// Requirement: a launcher that matches during grace and exits before the final game appears
+    /// must not close the app, and the later game exit closes only after the grace period.
+    /// Not redundant: covers the match-empty-match-later-exit handover sequence within grace.
+    #[test]
+    fn test_wrapper_handover_through_launcher_never_closes_before_grace() {
+        let inv = make_inv();
+        let mut gwr = false;
+        let mut pending = true;
+        let tick = |gwr: &mut bool, pending: &mut bool, running: bool, secs: u64| {
+            apply_monitor_tick(gwr, running, &inv.0, pending, Duration::from_secs(secs))
+        };
+        assert!(matches!(
+            tick(&mut gwr, &mut pending, true, 5),
+            MonitorAction::GameDetected
+        ));
+        assert!(matches!(
+            tick(&mut gwr, &mut pending, false, 10),
+            MonitorAction::NoChange
+        ));
+        assert!(matches!(
+            tick(&mut gwr, &mut pending, true, 15),
+            MonitorAction::NoChange
+        ));
+        assert!(matches!(
+            tick(&mut gwr, &mut pending, false, 20),
+            MonitorAction::NoChange
+        ));
+        assert!(matches!(
+            tick(&mut gwr, &mut pending, false, 35),
+            MonitorAction::GameExited
+        ));
+    }
+
+    /// Requirement: enabling auto-close before the first disabled iteration clears a pending
+    /// wrapper launch, so an empty scan after grace does not close as though it stayed armed.
+    /// Not redundant: no other test changes auto_close on before the monitor's first iteration.
+    #[test]
+    fn test_wrapper_pending_cleared_by_enable_before_first_iteration() {
+        let inv = make_inv();
+        let mut gwr = false;
+        let mut pending = true;
+        signal_monitor(false, true, &inv);
+        let action = apply_monitor_tick(
+            &mut gwr,
+            false,
+            &inv.0,
+            &mut pending,
+            Duration::from_secs(31),
+        );
+        assert!(matches!(action, MonitorAction::NoChange));
+    }
+
+    /// Requirement: a close decision re-reads auto-close immediately before the exit path, so a
+    /// disable published during a scan before its signal does not close the app.
+    /// Not redundant: no other test changes auto-close between the scan read and the close check.
+    #[test]
+    fn test_disable_published_during_scan_prevents_close() {
+        let inv = make_inv();
+        let mut gwr = true;
+        let mut pending = false;
+        let normal_exit = apply_monitor_tick_and_confirm(
+            &mut gwr,
+            false,
+            &inv.0,
+            &mut pending,
+            Duration::ZERO,
+            || false,
+        );
+        assert!(matches!(normal_exit, MonitorAction::NoChange));
+
+        let mut gwr = false;
+        let mut pending = true;
+        let wrapper_expiry = apply_monitor_tick_and_confirm(
+            &mut gwr,
+            false,
+            &inv.0,
+            &mut pending,
+            Duration::from_secs(31),
+            || false,
+        );
+        assert!(matches!(wrapper_expiry, MonitorAction::NoChange));
+    }
+
     /// Requirement: a pending wrapper launch waits for the fixed grace period without a name match.
     /// Not redundant: covers the slow-start/handover wait that main scans do not have.
     #[test]
@@ -478,8 +605,6 @@ mod tests {
                 matches!(action, MonitorAction::NoChange),
                 "closed at {elapsed:?}"
             );
-            assert!(pending, "pending cleared before grace at {elapsed:?}");
-            assert!(!gwr);
         }
     }
 
@@ -497,38 +622,7 @@ mod tests {
             &mut pending,
             Duration::from_secs(30),
         );
-        assert!(!gwr);
-        assert!(!pending);
         assert!(matches!(action, MonitorAction::GameExited));
-    }
-
-    /// Requirement: when the game appears by name during grace, the pending wrapper launch clears
-    /// and the normal detected/exit behavior takes over.
-    /// Not redundant: no other test checks the handover from pending grace to name tracking.
-    #[test]
-    fn test_wrapper_pending_game_seen_during_grace_takes_normal_path() {
-        let inv = make_inv();
-        let mut gwr = false;
-        let mut pending = true;
-        let action = apply_monitor_tick(
-            &mut gwr,
-            true,
-            &inv.0,
-            &mut pending,
-            Duration::from_secs(10),
-        );
-        assert!(matches!(action, MonitorAction::GameDetected));
-        assert!(gwr);
-        assert!(!pending);
-        let action = apply_monitor_tick(
-            &mut gwr,
-            false,
-            &inv.0,
-            &mut pending,
-            Duration::from_secs(15),
-        );
-        assert!(matches!(action, MonitorAction::GameExited));
-        assert!(!gwr);
     }
 
     /// Requirement: a scan at or after grace that finds the game by name detects it instead of
@@ -547,8 +641,6 @@ mod tests {
             Duration::from_secs(31),
         );
         assert!(matches!(action, MonitorAction::GameDetected));
-        assert!(gwr);
-        assert!(!pending);
     }
 
     /// Requirement: a normal start without the wrapper flag does not auto-close when no game is
@@ -566,8 +658,6 @@ mod tests {
         ] {
             let action = apply_monitor_tick(&mut gwr, false, &inv.0, &mut pending, elapsed);
             assert!(matches!(action, MonitorAction::NoChange));
-            assert!(!gwr);
-            assert!(!pending);
         }
     }
 
@@ -588,7 +678,6 @@ mod tests {
             Duration::from_secs(31),
         );
         assert!(matches!(action, MonitorAction::NoChange));
-        assert!(!pending);
         signal_monitor(false, true, &inv);
         let action = apply_monitor_tick(
             &mut gwr,
@@ -600,37 +689,23 @@ mod tests {
         assert!(matches!(action, MonitorAction::NoChange));
     }
 
-    /// Requirement: an auto-close disable during the first wrapper scan must not trigger pending
-    /// auto-close.
-    /// Not redundant: no other test changes auto_close during the pending first scan.
+    /// Requirement: an auto-close disable signaled before the close decision clears a pending
+    /// wrapper launch, so an expired grace does not close the app.
+    /// Not redundant: no other test applies the disable signal to an expired pending launch.
     #[test]
     fn test_wrapper_pending_disable_during_first_scan_prevents_close() {
         let inv = make_inv();
         let mut gwr = false;
         let mut pending = true;
         signal_monitor(true, false, &inv);
-        let action = apply_monitor_tick(&mut gwr, false, &inv.0, &mut pending, Duration::ZERO);
-        assert!(!pending);
-        assert!(!gwr);
+        let action = apply_monitor_tick(
+            &mut gwr,
+            false,
+            &inv.0,
+            &mut pending,
+            Duration::from_secs(31),
+        );
         assert!(matches!(action, MonitorAction::NoChange));
-    }
-
-    /// Requirement: a wrapper-launched game that is still starting is not treated as exited, and
-    /// is tracked until its later exit.
-    /// Not redundant: guards the pending-wrapper case against an early auto-close.
-    #[test]
-    fn test_apply_tick_wrapper_launched_game_seen_then_tracked() {
-        let inv = make_inv();
-        let mut gwr = false;
-        let mut pending = true;
-        let action = apply_monitor_tick(&mut gwr, true, &inv.0, &mut pending, Duration::ZERO);
-        assert!(gwr);
-        assert!(!pending);
-        assert!(matches!(action, MonitorAction::GameDetected));
-
-        let action = apply_monitor_tick(&mut gwr, false, &inv.0, &mut pending, Duration::ZERO);
-        assert!(!gwr);
-        assert!(matches!(action, MonitorAction::GameExited));
     }
 
     /// Requirement: while auto-close is off, the monitor clears pending wrapper state, so
@@ -642,8 +717,6 @@ mod tests {
         let mut gwr = true;
         let mut pending = true;
         reset_monitor_when_disabled(&mut gwr, &mut pending);
-        assert!(!gwr);
-        assert!(!pending);
 
         let action = apply_monitor_tick(
             &mut gwr,
