@@ -1,0 +1,55 @@
+name: staged-rust-macos
+
+on:
+  push:
+    branches: [batch/20261227-003338-b9d29516/361]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  staged-rust:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup pnpm
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          install: false
+          node-version-file: false
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Setup Rust
+        run: rustup toolchain install --no-self-update
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run the test of the staged task
+        run: node node_modules/vite-plus/bin/vp test run vite.config.test.ts
+      - name: Run a commit through the hook
+        run: |
+          git config user.name ci
+          git config user.email ci@example.invalid
+          git config core.hooksPath
+          echo '// staged comment' >> src-tauri/src/lib.rs
+          echo 'fn  unstaged_badly_formatted( ) {   }' >> src-tauri/src/tray.rs
+          printf 'fn  staged_part( ) {}\n' >> src-tauri/src/main.rs
+          git add src-tauri/src/lib.rs src-tauri/src/main.rs
+          { echo '// unstaged part of main'; cat src-tauri/src/main.rs; } > "$RUNNER_TEMP/main.rs"
+          cp "$RUNNER_TEMP/main.rs" src-tauri/src/main.rs
+          cp src-tauri/src/tray.rs "$RUNNER_TEMP/tray.before"
+          git commit -m trial
+          git show --stat HEAD
+          git status --porcelain
+          [[ "$(git show --format= --name-only HEAD | tr '\n' ' ')" == "src-tauri/src/lib.rs src-tauri/src/main.rs " ]]
+          git show HEAD:src-tauri/src/main.rs | grep -qx 'fn staged_part() {}'
+          ! git show HEAD:src-tauri/src/main.rs | grep -q 'unstaged part'
+          cmp src-tauri/src/tray.rs "$RUNNER_TEMP/tray.before"
+          cmp src-tauri/src/main.rs <({ echo '// unstaged part of main'; git show HEAD:src-tauri/src/main.rs; })
+          [[ "$(git status --porcelain)" == " M src-tauri/src/main.rs
+           M src-tauri/src/tray.rs" ]]
