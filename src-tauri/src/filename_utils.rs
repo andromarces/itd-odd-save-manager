@@ -1000,8 +1000,9 @@ mod tests {
     }
 
     /// Requirement: two backups of one second are listed in the order of their suffixes when the
-    /// file time of only one of them is rounded, cut to a whole second, or accepted by no rule.
-    /// Not redundant: one file time is intact and the other is not, within one named second.
+    /// file time of one or both is rounded, cut to a whole second, or accepted by no rule.
+    /// Not redundant: its rows vary which file time is not intact, how it was lost, and the side to
+    /// which the name alone reads.
     #[test]
     fn test_rounded_time_keeps_the_order_within_its_second() {
         for (zone, name, older_time, newer_time) in [
@@ -1049,6 +1050,14 @@ mod tests {
                 "2026-11-01T05:30:00.800Z",
                 "2026-11-01T05:30:00Z",
             ),
+            // No time is intact. The setting is off and the name alone reads late, so the rounded
+            // older time is the end of the second. The newer copy cut its time to a whole second.
+            (
+                choose_folder_name_zone(Some((true, 300)), us_eastern()),
+                "Game 1 - 15-Jul-2026 01-30-00 PM",
+                "2026-07-15T17:30:02Z",
+                "2026-07-15T17:30:00Z",
+            ),
         ] {
             let [older, newer] = [name.to_string(), format!("{name} (2)")];
             let mut backups = [(&older, older_time), (&newer, newer_time)].map(|(name, time)| {
@@ -1071,8 +1080,9 @@ mod tests {
         }
     }
 
-    /// Requirement: an older backup of another name, with a time between those of two backups of
-    /// one second, sorts after both for each input order.
+    /// Requirement: a backup of another name, with a time between those of two backups of one
+    /// second, sorts after both for each input order, when the older of the two has an intact time
+    /// and the newer one a rounded time.
     /// Not redundant: only here does another backup have a time between the times of the two.
     #[test]
     fn test_third_backup_of_a_near_time_keeps_one_order() {
@@ -1115,9 +1125,10 @@ mod tests {
         }
     }
 
-    /// Requirement: a name and second with no intact file time sorts as its latest instant, so a
-    /// rounded backup keeps its order by name against an intact backup of another name.
-    /// Not redundant: only here does the order need the instant of a time that is not intact.
+    /// Requirement: a backup alone in its name and second keeps its own instant when its time is
+    /// not intact.
+    /// Not redundant: only here does the order need such a backup to keep an instant at the end of
+    /// its second.
     #[test]
     fn test_rounded_time_of_a_single_name_keeps_its_instant() {
         // The setting is off and the name alone reads late, so the time is the end of the second.
@@ -1142,12 +1153,12 @@ mod tests {
         assert_eq!(backups.map(|backup| backup.filename), [newer, older]);
     }
 
-    /// Requirement: folder names that differ, here by a no-break space, do not share a suffix
-    /// order, though they state the same local time.
+    /// Requirement: folder names that differ, here by a no-break space, do not form a group,
+    /// though they state the same local time.
     /// Not redundant: the other tests of one second use names with ordinary spaces.
     #[test]
-    fn test_names_with_another_space_do_not_share_a_suffix_order() {
-        // A renamed folder, which no file time matches.
+    fn test_names_with_another_space_do_not_form_a_group() {
+        // A renamed folder, with a file time that no rule accepts.
         let older = "Game 1 - 01-Nov-2026 01-30-00\u{a0}AM";
         let newer = "Game 1 - 01-Nov-2026 01-30-00 AM";
         let mut backups = [
@@ -1172,7 +1183,7 @@ mod tests {
     /// Requirement: a rounded file time in the second pass of a repeated hour does not change the
     /// order of the same name in the first pass.
     /// Not redundant: only here do two seconds of one name have backups, so the second must be part
-    /// of what decides which backups share a suffix order.
+    /// of what decides which backups form one group.
     #[test]
     fn test_passes_of_a_repeated_hour_do_not_share_a_second() {
         // The name without a suffix was reused in the first pass, so it is newer than ` (2)`.
