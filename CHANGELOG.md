@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A lock, note, delete, batch delete, or settings save that returns an error shows an alert and one log entry. After a failed settings save, the controls show the settings in use, and a limit that is being typed stays.
 - Backup rows show the current list after a lock, note, or delete, and repeated clicks on a backup send one request. A list that was requested before a batch delete is not shown after it.
 - The backup list updates while the path field is empty.
-- Two backups of one second keep the right order in the backup list, for the backup limit, and for "Delete all except latest" when a copy rounded or lost the file time of only one of them.
+- Backups that have the same name before the suffix and are listed at the same second are ordered by their suffix, in the backup list, for the backup limit, and for "Delete all except latest", when a copy rounded or lost the file time of one of them.
 - Keyboard focus stays on the row button when the backup list is rebuilt.
 - Batch delete runs only in the save folder that the list showed when the dialog opened. It deletes nothing when another save path is configured at the start of the delete.
 - A note edit is rejected when the backup is not in the configured save folder.

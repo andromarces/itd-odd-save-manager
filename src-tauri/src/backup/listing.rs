@@ -113,40 +113,49 @@ pub(super) fn list_folders(
 /// as names in one skipped hour, are ordered by the local date and time of the folder name, then by
 /// folder suffix as a number, then by folder name.
 ///
-/// Backups of one game with the same name before the suffix and an instant in the same second are
-/// one group. When a time of a group of two or more is not intact, each of them sorts as the start
-/// of that second, so the suffix decides. A time is not intact when its fraction of a second is 0 or
-/// 999_999_999 ns: each rounded or name-only result of `resolve_backup_instant` is such a time, a
-/// file time in whole seconds counts too, and an NTFS time, in steps of 100 ns, is never
-/// 999_999_999 ns.
+/// Backups with the same folder name before the suffix and an instant in the same second are one
+/// group. When a time of a group is not intact, each backup of the group sorts as its latest intact
+/// instant, or as its latest instant when none is intact, so the suffix decides. The newest backup
+/// of a group is not older than its latest intact time. A time is not intact when its fraction of a
+/// second is 0 or 999_999_999 ns: each rounded or name-only result of `resolve_backup_instant` is
+/// such a time, a file time in whole seconds counts too, and an NTFS time, in steps of 100 ns, is
+/// never 999_999_999 ns.
 pub(crate) fn sort_newest_first(backups: &mut [BackupInfo]) {
-    let name = |backup: &BackupInfo| filename_utils::split_backup_name(&backup.filename);
     // known-limit: the offset in `modified` has whole minutes, so the order is exact only for dates
     // after January 1972.
     let instant = |backup: &BackupInfo| backup.modified.parse::<Timestamp>().ok();
+    let group = |backup: &BackupInfo, time: Timestamp| {
+        let base =
+            filename_utils::split_backup_suffix(&backup.filename).map(|(base, _)| base.to_string());
+        (base, time.as_second())
+    };
 
-    // By name and second: whether two or more backups share it, and whether a time is not intact.
+    // known-limit: a backup of another name in the same second can sort above the newest backup of
+    // a group, when that one is rounded to the end of the second and the group has an intact time.
+    // Two names in one second need a change of the zone within it, or a renamed folder.
+    // Per group: whether a time is not intact, and the largest (intact, nanosecond).
     let mut groups = HashMap::new();
     for backup in backups.iter() {
         if let Some(time) = instant(backup) {
-            let lost = matches!(time.subsec_nanosecond(), 0 | 999_999_999);
-            groups
-                .entry((name(backup), time.as_second()))
-                .and_modify(|(shared, any_lost)| (*shared, *any_lost) = (true, *any_lost || lost))
-                .or_insert((false, lost));
+            let nanosecond = time.subsec_nanosecond();
+            let own = (!matches!(nanosecond, 0 | 999_999_999), nanosecond);
+            let (lost, latest) = groups.entry(group(backup, time)).or_insert((false, own));
+            *lost |= !own.0;
+            *latest = own.max(*latest);
         }
     }
 
     backups.sort_by_cached_key(|backup| {
-        let name = name(backup);
         let time = instant(backup).map(|time| {
-            let second = time.as_second();
-            let common = groups.get(&(name, second)) == Some(&(true, true));
-            (second, if common { 0 } else { time.subsec_nanosecond() })
+            let nanosecond = match groups.get(&group(backup, time)) {
+                Some(&(true, (_, latest))) => latest,
+                _ => time.subsec_nanosecond(),
+            };
+            (time.as_second(), nanosecond)
         });
         Reverse((
             time,
-            name.map(|(_, local)| local),
+            filename_utils::split_backup_name(&backup.filename).map(|(_, local)| local),
             filename_utils::split_backup_suffix(&backup.filename).map(|(_, suffix)| suffix),
             backup.filename.clone(),
         ))
