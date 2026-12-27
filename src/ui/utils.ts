@@ -124,12 +124,12 @@ export async function safeInvoke<T>(
 }
 
 /**
- * Keeps the keyboard focus across a time in which a button is disabled. Call it before the button
- * is disabled, and call the returned function after the button has its final state. That function
- * gives the focus back to an enabled button that had it, unless another element received the focus
+ * Keeps the keyboard focus across a time in which a control is disabled. Call it before the control
+ * is disabled, and call the returned function after the control has its final state. That function
+ * gives the focus back to an enabled control that had it, unless another element received the focus
  * in between, even one that lost it again. It also removes the focus listener.
  */
-export function holdFocus(btn: HTMLButtonElement): () => void {
+export function holdFocus(btn: HTMLButtonElement | HTMLInputElement): () => void {
   const hadFocus = document.activeElement === btn;
   let focusMoved = false;
   const trackFocus = (event: FocusEvent): void => {
@@ -138,7 +138,7 @@ export function holdFocus(btn: HTMLButtonElement): () => void {
   if (hadFocus) document.addEventListener("focusin", trackFocus, true);
   return () => {
     document.removeEventListener("focusin", trackFocus, true);
-    // A browser moves the focus from a disabled button to the body.
+    // A browser moves the focus from a disabled control to the body.
     const active = document.activeElement;
     const free = !active || active === document.body || active === btn;
     if (hadFocus && !focusMoved && !btn.disabled && free) {

@@ -11,7 +11,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_opener::OpenerExt;
 
-const GAME_APP_ID: &str = "2239710";
+pub(crate) const GAME_APP_ID: &str = "2239710";
 // Matches "IntoTheDead" case-insensitively. This is a heuristic and relies on the
 // executable name containing this substring. If the game executable is renamed
 // or differs significantly, detection will fail.

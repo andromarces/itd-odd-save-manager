@@ -5,6 +5,9 @@ export interface AppConfig {
   max_backups_per_game: number;
 }
 
+/** Whether Steam starts this app with the game. `other_copy`: it starts a copy at another path. */
+export type SteamLaunch = "on" | "off" | "other_copy";
+
 export interface BackupInfo {
   path: string;
   filename: string;

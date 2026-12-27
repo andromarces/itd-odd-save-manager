@@ -2,6 +2,7 @@ use crate::backup::{self, BackupInfo, verify_backup_path};
 use crate::config::{self, AppConfig, ConfigState, read_config, start_configured_watcher};
 use crate::game_manager::{self, MonitorInvalidator};
 use crate::save_paths;
+use crate::steam_launch::{self, SteamLaunch};
 use crate::watcher::FileWatcher;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -267,6 +268,18 @@ pub async fn set_game_settings(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn launch_game<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     game_manager::launch_game(app).await
+}
+
+/// Reads whether Steam starts this app with the game.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_steam_launch() -> Result<SteamLaunch, String> {
+    run_blocking(steam_launch::get).await
+}
+
+/// Sets or clears the Steam launch option, and returns the state that Steam then has.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_steam_launch(enabled: bool) -> Result<SteamLaunch, String> {
+    run_blocking(move || steam_launch::set(enabled)).await
 }
 
 #[cfg(test)]

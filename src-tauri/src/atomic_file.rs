@@ -116,6 +116,12 @@ fn write_atomic_with_stamp<T: DeserializeOwned>(
         }
     }
 
+    replace_file(path, contents)
+}
+
+/// Replaces `path` through a flushed sibling temporary file and a rename, with no check of the old
+/// content. A failure leaves `path` untouched.
+pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     let (mut file, tmp_path) = create_temp(path)?;
     let result = file
         .write_all(contents)
