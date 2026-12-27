@@ -6,7 +6,7 @@ export interface SafeInvokeOptions {
   successLog?: string;
   successAlert?: string;
   alertOnError?: boolean;
-  onError?: (error: unknown) => void;
+  onError?: (error: unknown) => void | Promise<void>;
 }
 
 /**
@@ -81,8 +81,8 @@ function waitForPaint(): Promise<void> {
 
 /**
  * Helper to safely invoke Tauri commands with standardized logging and error handling.
- * `onError` runs before the error alert. With both options, the alert first waits for
- * `waitForPaint`. The alert opens also when `onError` throws.
+ * `onError` runs before the error alert and is awaited when it returns a promise. With both
+ * options, the alert first waits for `waitForPaint`. The alert opens also when `onError` throws.
  */
 export async function safeInvoke<T>(
   command: string,
@@ -109,7 +109,7 @@ export async function safeInvoke<T>(
     logActivity(`${msg}: ${errorStr}`);
 
     try {
-      options.onError?.(error);
+      await options.onError?.(error);
     } finally {
       // Also after a throw of `onError`.
       if (options.alertOnError) {

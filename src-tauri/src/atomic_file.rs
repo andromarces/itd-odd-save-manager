@@ -122,24 +122,23 @@ fn write_atomic_with_stamp<T: DeserializeOwned>(
 /// A temporary file written and flushed, ready to replace a target file.
 pub(crate) struct PreparedReplace {
     tmp_path: PathBuf,
+    renamed: bool,
 }
 
 impl PreparedReplace {
     /// Renames the temporary file over `target`.
-    pub(crate) fn commit(self, target: &Path) -> io::Result<()> {
+    pub(crate) fn commit(mut self, target: &Path) -> io::Result<()> {
         let result = fs::rename(&self.tmp_path, target);
-        if result.is_err() {
-            let _ = fs::remove_file(&self.tmp_path);
-        }
-        // Drop also tries to remove; harmless after rename or after the removal above.
-        std::mem::forget(self);
+        self.renamed = result.is_ok();
         result
     }
 }
 
 impl Drop for PreparedReplace {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.tmp_path);
+        if !self.renamed {
+            let _ = fs::remove_file(&self.tmp_path);
+        }
     }
 }
 
@@ -152,7 +151,10 @@ pub(crate) fn prepare_replace(path: &Path, contents: &[u8]) -> io::Result<Prepar
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
     }
-    Ok(PreparedReplace { tmp_path })
+    Ok(PreparedReplace {
+        tmp_path,
+        renamed: false,
+    })
 }
 
 /// Replaces `path` through a flushed sibling temporary file and a rename, with no check of the old

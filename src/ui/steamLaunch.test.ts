@@ -286,6 +286,70 @@ describe("setupSteamLaunch", () => {
     expect(box.checked).toBe(true);
   });
 
+  // Requirement: a refused save reads the stored state again, shows it, and keeps the save error.
+  it("reads the stored state after a refused save", async () => {
+    let reads = 0;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts") return Promise.resolve(ONE);
+      if (command === "get_steam_launch") {
+        reads++;
+        return Promise.resolve(reads === 1 ? "on" : "off");
+      }
+      if (command === "set_steam_launch")
+        return Promise.reject(
+          "The Steam settings file changed while this app was reading it. Try again.",
+        );
+      return Promise.resolve(ONE);
+    });
+    const elements = renderAppShell();
+    const box = elements.steamLaunchCheck;
+    await setupSteamLaunch(elements);
+    expect(box.checked).toBe(true);
+
+    box.click();
+
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(reads).toBe(2);
+    expect(box.checked).toBe(false);
+    expect(elements.steamLaunchHint.textContent).toContain("Exit Steam");
+    expect(alert).toHaveBeenCalledWith(
+      expect.stringContaining("The Steam settings file changed while this app was reading it."),
+    );
+  });
+
+  // Requirement: when the read after a failed save fails, the checkbox shows the unavailable state
+  // and the failed save error stays visible.
+  it("shows the unavailable state when the read after a failed save fails", async () => {
+    let reads = 0;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts") return Promise.resolve(ONE);
+      if (command === "get_steam_launch") {
+        reads++;
+        return reads === 1
+          ? Promise.resolve("on")
+          : Promise.reject("The Steam settings file cannot be read.");
+      }
+      if (command === "set_steam_launch")
+        return Promise.reject("The Steam settings file cannot be read after the change.");
+      return Promise.resolve(ONE);
+    });
+    const elements = renderAppShell();
+    const box = elements.steamLaunchCheck;
+    await setupSteamLaunch(elements);
+    expect(box.checked).toBe(true);
+
+    box.click();
+    await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+
+    expect(reads).toBe(2);
+    expect(box.disabled).toBe(true);
+    expect(box.checked).toBe(false);
+    expect(elements.steamLaunchHint.textContent).toBe("The Steam settings file cannot be read.");
+    expect(alert).toHaveBeenCalledWith(
+      expect.stringContaining("The Steam settings file cannot be read after the change."),
+    );
+  });
+
   // Requirement: a refused edit returns the checkbox to the stored state before the alert opens.
   // The only check of a failed edit.
   it("returns to the stored state when the edit fails", async () => {

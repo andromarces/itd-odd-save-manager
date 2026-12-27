@@ -63,6 +63,21 @@ export async function setupSteamLaunch({
     return accountsPromise;
   }
 
+  // Reads the launch state for `account` and updates the display only if `id` and the selected
+  // account still match. Returns whether the display updated.
+  async function readLaunch(account: string, id: number): Promise<boolean> {
+    try {
+      const state = await invoke<SteamLaunch>("get_steam_launch", { account });
+      if (id !== loadId || accountSelect.value !== account) return false;
+      show(state);
+      return true;
+    } catch (error) {
+      if (id !== loadId || accountSelect.value !== account) return false;
+      showUnknown(error);
+      return false;
+    }
+  }
+
   async function load(): Promise<void> {
     if (busy) return;
     if (!accountsLoaded) {
@@ -75,15 +90,8 @@ export async function setupSteamLaunch({
     const restoreFocus = holdFocus(accountSelect);
     box.disabled = true;
     accountSelect.disabled = true;
-    try {
-      const state = await invoke<SteamLaunch>("get_steam_launch", { account });
-      if (id !== loadId || busy || accountSelect.value !== account) return;
-      show(state);
-      box.disabled = false;
-    } catch (error) {
-      if (id !== loadId || busy || accountSelect.value !== account) return;
-      showUnknown(error);
-    }
+    const ok = await readLaunch(account, id);
+    if (ok && id === loadId && !busy) box.disabled = false;
     if (id === loadId && !busy) {
       accountSelect.disabled = false;
       restoreFocus();
@@ -100,6 +108,8 @@ export async function setupSteamLaunch({
     const restoreFocus = holdFocus(box);
     box.disabled = true;
     accountSelect.disabled = true;
+    let failed = false;
+    let readOk = false;
     const state = await safeInvoke<SteamLaunch>(
       "set_steam_launch",
       { account, enabled },
@@ -107,12 +117,20 @@ export async function setupSteamLaunch({
         actionName: "change the Steam launch option",
         successLog: `Updated the Steam launch option: ${enabled ? "on" : "off"}`,
         alertOnError: true,
-        onError: () => (box.checked = !enabled),
+        onError: async () => {
+          failed = true;
+          readOk = await readLaunch(account, ++loadId);
+        },
       },
     );
-    if (state) show(state);
+    if (state) {
+      show(state);
+      readOk = true;
+    } else if (!failed) {
+      readOk = await readLaunch(account, ++loadId);
+    }
     busy = false;
-    box.disabled = false;
+    box.disabled = !readOk;
     accountSelect.disabled = false;
     restoreFocus();
   }
