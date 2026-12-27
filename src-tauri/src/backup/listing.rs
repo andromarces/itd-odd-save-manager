@@ -8,30 +8,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-#[cfg(test)]
-thread_local! {
-    /// Games whose backup folders fail the metadata read, simulating a per-folder I/O error.
-    pub(crate) static FAILING_GAMES: std::cell::RefCell<HashSet<u32>> =
-        std::cell::RefCell::new(HashSet::new());
-}
-
-/// Why a listing failed.
-#[derive(Debug)]
-pub enum ListingError {
-    /// `.backups` itself is missing or could not be read.
-    Root(String),
-    /// One backup folder in it could not be read.
-    Folder(String),
-}
-
-impl From<ListingError> for String {
-    fn from(error: ListingError) -> Self {
-        match error {
-            ListingError::Root(message) | ListingError::Folder(message) => message,
-        }
-    }
-}
-
 /// Lists all backups available in the .backups directory, newest first.
 pub fn get_backups(
     save_dir: &Path,
@@ -46,14 +22,14 @@ pub fn get_backups(
 /// directory.
 ///
 /// Each entry still gets a directory check. Folders of other games are then rejected before the
-/// per-folder reads: main-save existence check, metadata read, locked-marker check, and hash read.
+/// per-folder reads: main-save metadata read, locked-marker check, and hash read.
 ///
 /// Does not read the index, so `note` is `None` for each backup. A missing `.backups` is an error.
 pub fn get_backups_for_games(
     save_dir: &Path,
     include_hash: bool,
     games: &HashSet<u32>,
-) -> Result<Vec<BackupInfo>, ListingError> {
+) -> Result<Vec<BackupInfo>, String> {
     list_folders(&save_dir.join(BACKUP_DIR_NAME), include_hash, Some(games))
 }
 
@@ -82,10 +58,9 @@ pub(super) fn list_folders(
     backup_root: &Path,
     include_hash: bool,
     game_filter: Option<&HashSet<u32>>,
-) -> Result<Vec<BackupInfo>, ListingError> {
+) -> Result<Vec<BackupInfo>, String> {
     let mut backups = Vec::new();
-    let root_error =
-        |e: std::io::Error| ListingError::Root(format!("The backup folder could not be read: {e}"));
+    let root_error = |e: std::io::Error| format!("The backup folder could not be read: {e}");
     #[cfg(test)]
     crate::atomic_file::failing_reads::check(backup_root).map_err(root_error)?;
 
@@ -97,7 +72,6 @@ pub(super) fn list_folders(
             let folder_name = entry.file_name().to_string_lossy().to_string();
             if let Some(info) =
                 backup_info_from_folder(&path, &folder_name, include_hash, game_filter)
-                    .map_err(ListingError::Folder)?
             {
                 backups.push(info);
             }
@@ -125,39 +99,48 @@ pub(crate) fn sort_newest_first(backups: &mut [BackupInfo]) {
     });
 }
 
-/// Builds a BackupInfo from a backup folder if it matches the naming contract.
+/// Builds a BackupInfo from a backup folder if it matches the naming contract. A folder whose main
+/// save metadata cannot be read is skipped with a warning.
 pub(crate) fn backup_info_from_folder(
     path: &Path,
     folder_name: &str,
     include_hash: bool,
     game_filter: Option<&HashSet<u32>>,
-) -> Result<Option<BackupInfo>, String> {
-    let Some(info) = filename_utils::parse_backup_folder_name(folder_name) else {
-        return Ok(None);
-    };
+) -> Option<BackupInfo> {
+    let info = filename_utils::parse_backup_folder_name(folder_name)?;
 
     if let Some(filter) = game_filter
         && !filter.contains(&info.game_number)
     {
-        return Ok(None);
+        return None;
     }
 
     let main_filename = filename_utils::save_file_name(info.game_number);
     let main_file_path = path.join(&main_filename);
-    if !main_file_path.exists() {
-        log::warn!(
-            "Skipping backup folder {:?} because main save is missing.",
-            path
-        );
-        return Ok(None);
-    }
+    let read_metadata = || {
+        #[cfg(test)]
+        crate::atomic_file::failing_reads::check(&main_file_path)?;
+        fs::metadata(&main_file_path)
+    };
+    let metadata = match read_metadata() {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            log::warn!(
+                "Skipping backup folder {:?} because main save is missing.",
+                path
+            );
+            return None;
+        }
+        Err(e) => {
+            log::warn!(
+                "Skipping backup folder {:?} because main save cannot be read: {}",
+                path,
+                e
+            );
+            return None;
+        }
+    };
 
-    #[cfg(test)]
-    if FAILING_GAMES.with(|games| games.borrow().contains(&info.game_number)) {
-        return Err(format!("injected metadata failure for {:?}", path));
-    }
-
-    let metadata = fs::metadata(&main_file_path).map_err(|e| e.to_string())?;
     let base_name =
         filename_utils::split_backup_suffix(folder_name).map_or(folder_name, |(base, _)| base);
     let instant = filename_utils::resolve_backup_instant(
@@ -177,7 +160,7 @@ pub(crate) fn backup_info_from_folder(
         String::new()
     };
 
-    Ok(Some(BackupInfo {
+    Some(BackupInfo {
         path: path.to_string_lossy().to_string(),
         filename: folder_name.to_string(),
         original_filename: main_filename,
@@ -186,5 +169,5 @@ pub(crate) fn backup_info_from_folder(
         locked,
         hash,
         note: None,
-    }))
+    })
 }

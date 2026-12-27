@@ -49,7 +49,7 @@ fn test_backup_info_from_folder_ignores_invalid_name() {
     let invalid_folder = backup_root.join("not-a-backup");
     fs::create_dir_all(&invalid_folder).unwrap();
 
-    let result = backup_info_from_folder(&invalid_folder, "not-a-backup", true, None).unwrap();
+    let result = backup_info_from_folder(&invalid_folder, "not-a-backup", true, None);
     assert!(result.is_none());
 }
 
@@ -85,6 +85,52 @@ fn test_get_backups_for_games_empty_set_returns_nothing() {
 
     let backups = get_backups_for_games(save_dir, true, &HashSet::new()).unwrap();
     assert!(backups.is_empty());
+}
+
+/// Requirement: a folder whose main save metadata cannot be read, or whose main save is missing,
+/// is skipped with one warning, and the other backups of its game and of other games are listed.
+/// Not redundant: no other test fails the metadata read of one backup folder.
+#[test]
+fn test_listing_skips_a_folder_whose_main_save_cannot_be_read() {
+    let dir = tempdir().unwrap();
+    let save_dir = dir.path();
+    let backup_root = save_dir.join(BACKUP_DIR_NAME);
+    let [unreadable, missing, same_game, other_game] = [
+        (0, "Game 1 - 01-Jan-2020 10-00-00 AM"),
+        (0, "Game 1 - 01-Jan-2021 10-00-00 AM"),
+        (0, "Game 1 - 01-Jan-2022 10-00-00 AM"),
+        (1, "Game 2 - 01-Jan-2020 10-00-00 AM"),
+    ]
+    .map(|(game, name)| {
+        let folder = backup_root.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(format!("gamesave_{game}.sav")), "data").unwrap();
+        folder
+    });
+    fs::remove_file(missing.join("gamesave_0.sav")).unwrap();
+
+    let (backups, entries) = crate::test_log::capture(|| {
+        let _fail = failing_reads::inject(&unreadable.join("gamesave_0.sav"), 0, usize::MAX);
+        get_backups(save_dir, false, None)
+    });
+
+    let listed: HashSet<String> = backups.unwrap().into_iter().map(|b| b.filename).collect();
+    assert_eq!(
+        listed,
+        HashSet::from([folder_name(&same_game), folder_name(&other_game)])
+    );
+    for (folder, reason) in [
+        (&unreadable, "injected read failure"),
+        (&missing, "main save is missing"),
+    ] {
+        let name = folder_name(folder);
+        let named: Vec<_> = entries
+            .iter()
+            .filter(|(level, m)| *level == log::Level::Warn && m.contains(&name))
+            .collect();
+        assert_eq!(named.len(), 1, "{entries:#?}");
+        assert!(named[0].1.contains(reason), "{entries:#?}");
+    }
 }
 
 /// Tests the complete backup flow including folder creation, deduplication, and file copying.

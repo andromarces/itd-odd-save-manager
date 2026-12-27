@@ -1,8 +1,8 @@
 // ITD ODD Save Manager by andromarces
 
 use crate::backup::{
-    BACKUP_DIR_NAME, ListingError, ensure_backup_root, load_index, lock_store,
-    perform_backup_for_game_internal, remove_stale_staging_dirs, save_index,
+    BACKUP_DIR_NAME, ensure_backup_root, load_index, lock_store, perform_backup_for_game_internal,
+    remove_stale_staging_dirs, save_index,
 };
 use crate::filename_utils;
 use log::{error, info, warn};
@@ -160,7 +160,6 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &mut HashSet<u32>, limit
     }
 
     let mut backups_created = false;
-    let mut unchecked = HashSet::new();
     if let Ok(backup_root) = ensure_backup_root(save_dir).inspect_err(|e| {
         error!(
             "Failed to create the backup folder in {:?}: {}",
@@ -178,57 +177,25 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &mut HashSet<u32>, limit
         let loaded = index.clone();
 
         // One enumeration for the whole batch. Each game only reads and prunes its own
-        // backups, so the shared list stays valid across iterations.
-        let shared = crate::backup::get_backups_for_games(save_dir, true, game_numbers);
+        // backups, so the list stays valid across iterations.
         // An unreadable `.backups` must not count as an empty one: the batch would then make a
         // duplicate and skip the limit.
-        if let Err(ListingError::Root(e)) = &shared {
-            error!("No backup is made until the next change: {}", e);
-            return false;
-        }
-        if let Err(ListingError::Folder(e)) = &shared {
-            warn!(
-                "Shared backup listing failed ({}); listing each game separately.",
-                e
-            );
-        }
+        let backups = match crate::backup::get_backups_for_games(save_dir, true, game_numbers) {
+            Ok(backups) => backups,
+            Err(e) => {
+                error!("No backup is made until the next change: {}", e);
+                return false;
+            }
+        };
 
         for &game_number in game_numbers.iter() {
-            // A listing error must only affect the game that owns the failing folder, so on
-            // failure each game lists on its own, as before the shared listing.
-            let own_listing;
-            let backups = match &shared {
-                Ok(all) => all,
-                Err(_) => {
-                    own_listing = match crate::backup::get_backups_for_games(
-                        save_dir,
-                        true,
-                        &HashSet::from([game_number]),
-                    ) {
-                        Ok(backups) => backups,
-                        Err(ListingError::Folder(e)) => {
-                            warn!("Backup listing failed for game {}: {}", game_number, e);
-                            Vec::new()
-                        }
-                        Err(ListingError::Root(e)) => {
-                            error!(
-                                "No backup for game {} until the next change: {}",
-                                game_number, e
-                            );
-                            unchecked.insert(game_number);
-                            continue;
-                        }
-                    };
-                    &own_listing
-                }
-            };
             match perform_backup_for_game_internal(
                 save_dir,
                 &backup_root,
                 game_number,
                 &mut index,
                 limit,
-                backups,
+                &backups,
             ) {
                 Ok(Some(_)) => backups_created = true,
                 Ok(None) => {}
@@ -240,7 +207,7 @@ fn perform_batch_backups(save_dir: &Path, game_numbers: &mut HashSet<u32>, limit
         {
             error!("Failed to persist backup index: {}", e);
         }
-        game_numbers.retain(|game| unchecked.contains(game));
+        game_numbers.clear();
     }
     backups_created
 }
@@ -353,46 +320,32 @@ mod tests {
     use crate::game_manager::back_up_before_exit;
     use tempfile::tempdir;
 
-    /// Clears the failure seam on drop, so a panic cannot leak it to a later test on this thread.
-    struct ClearFailingGames;
-    impl Drop for ClearFailingGames {
-        fn drop(&mut self) {
-            crate::backup::FAILING_GAMES.with(|games| games.borrow_mut().clear());
-        }
-    }
-
-    /// Verifies that a listing error in one game's backup folder does not disable the retention
-    /// limit for a healthy game in the same batch.
-    /// Not redundant: no other test combines a failing folder with a multi-game batch.
+    /// Requirement: the backup limit does not delete a folder that the listing skips because its
+    /// main save cannot be read, and still deletes an old listed backup of the same game.
+    /// Not redundant: no other test applies the limit next to a skipped folder.
     #[test]
-    fn test_batch_listing_error_in_one_game_keeps_other_game_limit() {
-        use crate::backup::FAILING_GAMES;
-        use jiff::{civil::date, tz::TimeZone};
-
+    fn test_limit_keeps_a_skipped_folder() {
         let dir = tempdir().unwrap();
         let save_dir = dir.path();
-        std::fs::write(save_dir.join("gamesave_0.sav"), "new data 0").unwrap();
-        std::fs::write(save_dir.join("gamesave_1.sav"), "new data 1").unwrap();
-
+        std::fs::write(save_dir.join("gamesave_0.sav"), "new data").unwrap();
         let backup_root = ensure_backup_root(save_dir).unwrap();
-        for (game, year) in [(0, 2020), (0, 2021), (1, 2020)] {
-            let stamp = date(year, 1, 1)
-                .at(10, 0, 0, 0)
-                .to_zoned_datetime(TimeZone::system())
-                .unwrap();
-            let folder = backup_root.join(filename_utils::format_backup_folder_name(game, &stamp));
+        let [skipped, old, recent] = [2019, 2020, 2021].map(|year| {
+            let folder = backup_root.join(format!("Game 1 - 01-Jan-{year} 10-00-00 AM"));
             std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join(format!("gamesave_{game}.sav")), "old").unwrap();
-            std::fs::write(folder.join(".hash"), format!("old-{game}-{year}")).unwrap();
-        }
+            std::fs::write(folder.join("gamesave_0.sav"), "old").unwrap();
+            std::fs::write(folder.join(".hash"), format!("old-{year}")).unwrap();
+            folder
+        });
 
-        let _reset = ClearFailingGames;
-        FAILING_GAMES.with(|games| games.borrow_mut().insert(1));
-        let created = perform_batch_backups(save_dir, &mut HashSet::from([0, 1]), 2);
+        let _fail = failing_reads::inject(&skipped.join("gamesave_0.sav"), 0, usize::MAX);
+        assert!(perform_batch_backups(save_dir, &mut HashSet::from([0]), 2));
 
-        assert!(created);
-        let game_0 = crate::backup::get_backups(save_dir, true, Some(0)).unwrap();
-        assert_eq!(game_0.len(), 2, "limit must still prune the healthy game");
+        assert!(
+            skipped.exists(),
+            "the oldest folder is skipped, so it stays"
+        );
+        assert!(!old.exists(), "the limit still prunes the listed backups");
+        assert!(recent.exists());
     }
 
     /// Requirement: a batch removes staging folders that a crash left behind, and nothing else.
@@ -766,42 +719,23 @@ mod tests {
         );
     }
 
-    /// Requirement: a batch logs a missing index once, also when each game lists on its own.
-    /// Not redundant: no other test counts the missing-index log entries of a batch, here on the
-    /// normal listing path and on the per-game fallback path.
+    /// Requirement: a batch logs a missing index once.
+    /// Not redundant: no other test counts the missing-index log entries of a batch.
     #[test]
     fn test_scan_logs_missing_index_once() {
-        use crate::backup::FAILING_GAMES;
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("gamesave_0.sav"), "data0").unwrap();
+        std::fs::write(dir.path().join("gamesave_1.sav"), "data1").unwrap();
 
-        let _reset = ClearFailingGames;
-        for failing_listing in [false, true] {
-            let dir = tempdir().unwrap();
-            std::fs::write(dir.path().join("gamesave_0.sav"), "data0").unwrap();
-            std::fs::write(dir.path().join("gamesave_1.sav"), "data1").unwrap();
-            if failing_listing {
-                let folder = dir
-                    .path()
-                    .join(".backups")
-                    .join("Game 2 - 01-Jan-2020 10-00-00 AM");
-                std::fs::create_dir_all(&folder).unwrap();
-                std::fs::write(folder.join("gamesave_1.sav"), "old").unwrap();
-                FAILING_GAMES.with(|games| games.borrow_mut().insert(1));
-            }
+        let (created, entries) =
+            crate::test_log::capture(|| scan_and_backup_existing(dir.path(), 100));
 
-            let (created, entries) =
-                crate::test_log::capture(|| scan_and_backup_existing(dir.path(), 100));
-
-            assert!(created);
-            let fallback = entries
-                .iter()
-                .any(|(_, m)| m.starts_with("Shared backup listing failed"));
-            assert_eq!(fallback, failing_listing, "{entries:#?}");
-            let missing = entries
-                .iter()
-                .filter(|(_, m)| m.starts_with("Backup index file not found"))
-                .count();
-            assert_eq!(missing, 1, "{entries:#?}");
-        }
+        assert!(created);
+        let missing = entries
+            .iter()
+            .filter(|(_, m)| m.starts_with("Backup index file not found"))
+            .count();
+        assert_eq!(missing, 1, "{entries:#?}");
     }
 
     /// Requirement: the log names the scan at watcher start and the scan before auto-close by
@@ -984,40 +918,25 @@ mod tests {
     }
 
     /// Requirement: a batch that cannot read `.backups` makes no backup, skips no limit, and keeps
-    /// its games pending, also when the failure comes at the listing of one game.
-    /// Not redundant: the other listing test fails one backup folder, not `.backups`.
+    /// its games pending.
+    /// Not redundant: the other unreadable batch tests fail the index, not `.backups`.
     #[test]
     fn test_batch_with_unreadable_backup_folder_keeps_games() {
-        use crate::backup::FAILING_GAMES;
+        let (dir, index_path) = folder_with_noted_backup_and_new_save();
+        let save_dir = dir.path();
+        let backup_root = save_dir.join(".backups");
+        let folders = || std::fs::read_dir(&backup_root).unwrap().count();
+        let (before_folders, before_index) = (folders(), std::fs::read(&index_path).unwrap());
+        let mut pending = HashSet::from([0]);
 
-        let _reset = ClearFailingGames;
+        let created = {
+            let _fail = failing_reads::inject(&backup_root, 0, usize::MAX);
+            perform_batch_backups(save_dir, &mut pending, 1)
+        };
 
-        // With a failing folder of game 1, the shared listing passes the root and each game then
-        // lists alone, which fails the root.
-        for (failing_folder, passing_reads) in [(false, 0), (true, 1)] {
-            let (dir, index_path) = folder_with_noted_backup_and_new_save();
-            let save_dir = dir.path();
-            let backup_root = save_dir.join(".backups");
-            let mut games = HashSet::from([0]);
-            if failing_folder {
-                std::fs::write(save_dir.join("gamesave_1.sav"), "one").unwrap();
-                perform_batch_backups(save_dir, &mut HashSet::from([1]), 100);
-                FAILING_GAMES.with(|failing| failing.borrow_mut().insert(1));
-                games.insert(1);
-            }
-            let folders = || std::fs::read_dir(&backup_root).unwrap().count();
-            let (before_folders, before_index) = (folders(), std::fs::read(&index_path).unwrap());
-            let mut pending = games.clone();
-
-            let created = {
-                let _fail = failing_reads::inject(&backup_root, passing_reads, usize::MAX);
-                perform_batch_backups(save_dir, &mut pending, 1)
-            };
-
-            assert!(!created, "failing folder: {failing_folder}");
-            assert_eq!(pending, games);
-            assert_eq!(folders(), before_folders);
-            assert_eq!(std::fs::read(&index_path).unwrap(), before_index);
-        }
+        assert!(!created);
+        assert_eq!(pending, HashSet::from([0]));
+        assert_eq!(folders(), before_folders);
+        assert_eq!(std::fs::read(&index_path).unwrap(), before_index);
     }
 }
