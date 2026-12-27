@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_opener::OpenerExt;
 
@@ -87,17 +87,20 @@ pub(crate) enum MonitorAction {
 ///
 /// Clears `game_was_running` if the invalidator flag was set (indicating `auto_close`
 /// was disabled since the previous scan), then derives the appropriate `MonitorAction`
-/// from the current `game_running` observation.
+/// from the current `game_running` observation. `wrapper_game_pending` marks a game that the
+/// wrapper already launched but this process has not observed running yet.
 pub(crate) fn apply_monitor_tick(
     game_was_running: &mut bool,
     game_running: bool,
     invalidator: &Arc<AtomicBool>,
+    wrapper_game_pending: &mut bool,
 ) -> MonitorAction {
     if invalidator.swap(false, Ordering::Relaxed) {
         *game_was_running = false;
     }
 
     if game_running {
+        *wrapper_game_pending = false;
         let first_detection = !*game_was_running;
         *game_was_running = true;
         if first_detection {
@@ -107,10 +110,44 @@ pub(crate) fn apply_monitor_tick(
         }
     } else if *game_was_running {
         *game_was_running = false;
+        *wrapper_game_pending = false;
+        MonitorAction::GameExited
+    } else if *wrapper_game_pending {
+        // The wrapper launched the game, but this process never observed it running.
+        *wrapper_game_pending = false;
         MonitorAction::GameExited
     } else {
         MonitorAction::NoChange
     }
+}
+
+/// Returns whether the game is running, using the wrapper-launched PID until the name scan sees
+/// the game or that PID exits. Clears the PID once it is resolved.
+fn observe_game_running(
+    wrapper_game_pid: &mut Option<u32>,
+    named_game_running: bool,
+    is_pid_alive: impl FnOnce(u32) -> bool,
+) -> bool {
+    let wrapper_game_running = match *wrapper_game_pid {
+        Some(pid) => is_pid_alive(pid),
+        None => false,
+    };
+    if named_game_running || !wrapper_game_running {
+        *wrapper_game_pid = None;
+    }
+    named_game_running || wrapper_game_running
+}
+
+/// Clears monitor state while auto-close is disabled, so a stale game state cannot close the app
+/// when auto-close is enabled again.
+fn reset_monitor_when_disabled(
+    game_was_running: &mut bool,
+    wrapper_game_pending: &mut bool,
+    wrapper_game_pid: &mut Option<u32>,
+) {
+    *game_was_running = false;
+    *wrapper_game_pending = false;
+    *wrapper_game_pid = None;
 }
 
 /// Stops the watcher and backs up the saves of the configured save path once, so that a save
@@ -157,7 +194,10 @@ pub(crate) fn back_up_before_exit(config_state: &ConfigState, watcher: &FileWatc
 /// For a disable of `auto_close`, a disabled iteration clears `game_was_running`, and an enabled
 /// iteration clears it only when it observes the signal (see `MonitorInvalidator`). The signal
 /// covers a disable and re-enable within one 5-second sleep.
-pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
+///
+/// `wrapper_game_pid` is the game process that the wrapper already launched in this startup
+/// sequence, so auto-close can react if the game exits before the first scan observes it.
+pub fn start_monitor<R: Runtime>(app: AppHandle<R>, wrapper_game_pid: Option<u32>) {
     log::info!("Starting game process monitor...");
     let invalidator: Arc<_> = {
         let state = app.state::<MonitorInvalidator>();
@@ -173,6 +213,8 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
             }
         };
         let mut game_was_running = false;
+        let mut wrapper_game_pid = wrapper_game_pid;
+        let mut wrapper_game_pending = wrapper_game_pid.is_some();
 
         loop {
             let should_auto_close = {
@@ -186,12 +228,21 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
                     true,
                     ProcessRefreshKind::nothing(),
                 );
-                let game_running = sys
+                let named_game_running = sys
                     .processes()
                     .values()
                     .any(|p| p.name().to_str().map(is_game_process).unwrap_or(false));
+                let game_running =
+                    observe_game_running(&mut wrapper_game_pid, named_game_running, |pid| {
+                        sys.process(Pid::from_u32(pid)).is_some()
+                    });
 
-                match apply_monitor_tick(&mut game_was_running, game_running, &invalidator) {
+                match apply_monitor_tick(
+                    &mut game_was_running,
+                    game_running,
+                    &invalidator,
+                    &mut wrapper_game_pending,
+                ) {
                     MonitorAction::GameDetected => {
                         log::info!("Game process detected: {}", PROCESS_NAME_PART);
                     }
@@ -210,7 +261,11 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
 
                 thread::sleep(Duration::from_secs(5));
             } else {
-                game_was_running = false;
+                reset_monitor_when_disabled(
+                    &mut game_was_running,
+                    &mut wrapper_game_pending,
+                    &mut wrapper_game_pid,
+                );
                 app.state::<MonitorInvalidator>()
                     .wait(Duration::from_secs(30));
             }
@@ -221,7 +276,8 @@ pub fn start_monitor<R: Runtime>(app: AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        MonitorAction, MonitorInvalidator, apply_monitor_tick, back_up_before_exit, is_game_process,
+        MonitorAction, MonitorInvalidator, apply_monitor_tick, back_up_before_exit,
+        is_game_process, observe_game_running, reset_monitor_when_disabled,
     };
     use crate::config::{AppConfig, ConfigState, signal_monitor};
     use crate::watcher::FileWatcher;
@@ -391,7 +447,8 @@ mod tests {
     fn test_apply_tick_game_detected() {
         let inv = make_inv();
         let mut gwr = false;
-        let action = apply_monitor_tick(&mut gwr, true, &inv.0);
+        let mut pending = false;
+        let action = apply_monitor_tick(&mut gwr, true, &inv.0, &mut pending);
         assert!(gwr);
         assert!(matches!(action, MonitorAction::GameDetected));
     }
@@ -401,7 +458,8 @@ mod tests {
     fn test_apply_tick_game_already_running() {
         let inv = make_inv();
         let mut gwr = true;
-        let action = apply_monitor_tick(&mut gwr, true, &inv.0);
+        let mut pending = false;
+        let action = apply_monitor_tick(&mut gwr, true, &inv.0, &mut pending);
         assert!(gwr);
         assert!(matches!(action, MonitorAction::NoChange));
     }
@@ -411,7 +469,8 @@ mod tests {
     fn test_apply_tick_game_exited() {
         let inv = make_inv();
         let mut gwr = true;
-        let action = apply_monitor_tick(&mut gwr, false, &inv.0);
+        let mut pending = false;
+        let action = apply_monitor_tick(&mut gwr, false, &inv.0, &mut pending);
         assert!(!gwr);
         assert!(matches!(action, MonitorAction::GameExited));
     }
@@ -421,8 +480,101 @@ mod tests {
     fn test_apply_tick_no_game_no_change() {
         let inv = make_inv();
         let mut gwr = false;
-        let action = apply_monitor_tick(&mut gwr, false, &inv.0);
+        let mut pending = false;
+        let action = apply_monitor_tick(&mut gwr, false, &inv.0, &mut pending);
         assert!(!gwr);
+        assert!(matches!(action, MonitorAction::NoChange));
+    }
+
+    /// Requirement: when the wrapper already launched the game, a game that exits before the
+    /// first scan is treated as an exit so auto-close does not leave the app running.
+    /// Not redundant: covers the detached-wrapper fast-exit case that normal scans never see.
+    #[test]
+    fn test_apply_tick_wrapper_launched_game_already_exited() {
+        let inv = make_inv();
+        let mut gwr = false;
+        let mut pending = true;
+        let action = apply_monitor_tick(&mut gwr, false, &inv.0, &mut pending);
+        assert!(!gwr);
+        assert!(!pending);
+        assert!(matches!(action, MonitorAction::GameExited));
+    }
+
+    /// Requirement: a wrapper-launched game that is still starting is not treated as exited, and
+    /// is tracked until its later exit.
+    /// Not redundant: guards the pending-wrapper case against an early auto-close.
+    #[test]
+    fn test_apply_tick_wrapper_launched_game_seen_then_tracked() {
+        let inv = make_inv();
+        let mut gwr = false;
+        let mut pending = true;
+        let action = apply_monitor_tick(&mut gwr, true, &inv.0, &mut pending);
+        assert!(gwr);
+        assert!(!pending);
+        assert!(matches!(action, MonitorAction::GameDetected));
+
+        let action = apply_monitor_tick(&mut gwr, false, &inv.0, &mut pending);
+        assert!(!gwr);
+        assert!(matches!(action, MonitorAction::GameExited));
+    }
+
+    /// Requirement: a wrapper-launched game whose process is still alive is reported running even
+    /// when the name scan has not seen it, so a slow start does not auto-close early.
+    /// Not redundant: covers the injected PID-liveness observation path.
+    #[test]
+    fn test_observe_game_running_keeps_alive_wrapper_pid() {
+        let mut pid = Some(4321);
+        let running = observe_game_running(&mut pid, false, |p| {
+            assert_eq!(p, 4321);
+            true
+        });
+        assert!(running);
+        assert_eq!(pid, Some(4321));
+    }
+
+    /// Requirement: a wrapper-launched game whose process has exited is reported not running, its
+    /// PID is cleared, and the monitor tick auto-closes.
+    /// Not redundant: covers the game exiting before the first scan with an injected PID check.
+    #[test]
+    fn test_observe_game_running_reports_exited_wrapper_pid() {
+        let inv = make_inv();
+        let mut gwr = false;
+        let mut pending = true;
+        let mut pid = Some(4321);
+        let running = observe_game_running(&mut pid, false, |_| false);
+        assert!(!running);
+        assert_eq!(pid, None);
+
+        let action = apply_monitor_tick(&mut gwr, running, &inv.0, &mut pending);
+        assert!(matches!(action, MonitorAction::GameExited));
+    }
+
+    /// Requirement: once the normal name scan sees the game, the wrapper PID is dropped and the
+    /// name scan tracks the exit unchanged.
+    /// Not redundant: no other test checks the handoff from the wrapper PID to name detection.
+    #[test]
+    fn test_observe_game_running_name_scan_takes_over() {
+        let mut pid = Some(4321);
+        let running = observe_game_running(&mut pid, true, |_| true);
+        assert!(running);
+        assert_eq!(pid, None);
+    }
+
+    /// Requirement: while auto-close is off, the wrapper game state is cleared, so enabling
+    /// auto-close after the game is gone does not close the app.
+    /// Not redundant: covers the disabled branch that the enabled tick tests never run.
+    #[test]
+    fn test_reset_monitor_when_disabled_prevents_later_close() {
+        let inv = make_inv();
+        let mut gwr = true;
+        let mut pending = true;
+        let mut pid = Some(4321);
+        reset_monitor_when_disabled(&mut gwr, &mut pending, &mut pid);
+        assert!(!gwr);
+        assert!(!pending);
+        assert_eq!(pid, None);
+
+        let action = apply_monitor_tick(&mut gwr, false, &inv.0, &mut pending);
         assert!(matches!(action, MonitorAction::NoChange));
     }
 
@@ -438,7 +590,8 @@ mod tests {
 
         // Monitor tick: game is no longer running, but invalidation signal must clear
         // gwr before the exit check, so the result must be NoChange not GameExited.
-        let action = apply_monitor_tick(&mut gwr, false, &inv.0);
+        let mut pending = false;
+        let action = apply_monitor_tick(&mut gwr, false, &inv.0, &mut pending);
 
         assert!(
             !gwr,
@@ -466,7 +619,8 @@ mod tests {
         signal_monitor(true, false, &inv);
 
         // First tick: game still running, signal consumed and clears gwr (was already false)
-        apply_monitor_tick(&mut gwr, true, &inv.0);
+        let mut pending = false;
+        apply_monitor_tick(&mut gwr, true, &inv.0, &mut pending);
         // gwr is now true (game detected)
         assert!(gwr);
         assert!(
@@ -475,7 +629,7 @@ mod tests {
         );
 
         // Second tick: game exits with no outstanding signal
-        let action = apply_monitor_tick(&mut gwr, false, &inv.0);
+        let action = apply_monitor_tick(&mut gwr, false, &inv.0, &mut pending);
         assert!(!gwr);
         assert!(matches!(action, MonitorAction::GameExited));
     }

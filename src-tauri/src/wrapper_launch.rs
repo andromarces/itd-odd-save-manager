@@ -38,14 +38,49 @@ pub(crate) fn debug_output(msg: &str) {
     let _ = writeln!(std::io::stderr(), "{}", msg);
 }
 
-/// Flag passed to the detached app instance so it skips `auto_launch_game`.
+/// Prefix of the flag passed to the detached app instance so it skips `auto_launch_game`.
+/// The wrapper appends `=<game_pid>` so the detached instance can observe the game process.
 pub(crate) const DETACHED_LAUNCH_FLAG: &str = "--launched-from-wrapper";
+
+/// Builds the detached-launch argument that carries the wrapper-launched game PID.
+fn detached_launch_arg(game_pid: u32) -> String {
+    format!("{DETACHED_LAUNCH_FLAG}={game_pid}")
+}
+
+/// Returns the wrapper-launched game PID for a detached launch argument.
+fn parse_detached_launch_arg(arg: &OsStr) -> Option<Option<u32>> {
+    let text = arg.to_str()?;
+    if text == DETACHED_LAUNCH_FLAG {
+        return Some(None);
+    }
+    let pid = text.strip_prefix(DETACHED_LAUNCH_FLAG)?.strip_prefix('=')?;
+    Some(pid.parse::<u32>().ok().filter(|pid| *pid != 0))
+}
+
+/// A message to log after the Tauri logger is initialized.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WrapperLog {
+    pub level: WrapperLogLevel,
+    pub message: String,
+}
+
+/// Severity for a deferred wrapper log message.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WrapperLogLevel {
+    Error,
+    Warn,
+}
 
 /// Outcome of inspecting startup arguments for wrapper mode.
 #[derive(Debug, PartialEq, Eq)]
 pub enum WrapperLaunchAction {
     /// Continue starting the Tauri application in this process.
-    RunApp { skip_auto_launch: bool },
+    RunApp {
+        skip_auto_launch: bool,
+        deferred_log: Option<WrapperLog>,
+        /// Game process already launched by the wrapper, when known.
+        wrapper_game_pid: Option<u32>,
+    },
     /// The game and a detached app instance were started; exit this wrapper process.
     ExitWrapper,
 }
@@ -94,7 +129,7 @@ where
     }
 
     // Never treat the detached-launch flag as a game executable.
-    if args_vec[1] == DETACHED_LAUNCH_FLAG {
+    if parse_detached_launch_arg(&args_vec[1]).is_some() {
         return None;
     }
 
@@ -115,11 +150,11 @@ where
     })
 }
 
-/// Executes the wrapper launch plan by spawning the game process.
+/// Executes the wrapper launch plan by spawning the game process and returns its PID.
 ///
 /// This function spawns the game process and returns immediately without waiting.
 /// Uses debug_output for logging since the Tauri logger plugin is not yet initialized.
-pub fn launch_wrapper_plan(plan: &WrapperLaunchPlan) -> Result<(), String> {
+pub fn launch_wrapper_plan(plan: &WrapperLaunchPlan) -> Result<u32, String> {
     debug_output(&format!(
         "Wrapper mode: Launching game: {:?} with {} args",
         plan.program,
@@ -129,21 +164,26 @@ pub fn launch_wrapper_plan(plan: &WrapperLaunchPlan) -> Result<(), String> {
     let mut cmd = Command::new(&plan.program);
     cmd.args(&plan.args);
 
-    cmd.spawn()
+    let child = cmd
+        .spawn()
         .map_err(|e| format!("Failed to spawn game process: {}", e))?;
+    let game_pid = child.id();
 
-    debug_output("Game process spawned successfully");
-    Ok(())
+    debug_output(&format!(
+        "Game process spawned successfully (pid {game_pid})"
+    ));
+    Ok(game_pid)
 }
 
-/// Returns whether `args` indicate a detached app instance spawned by the wrapper.
-fn is_detached_launch_args(args: &[OsString]) -> bool {
-    args.get(1).is_some_and(|arg| arg == DETACHED_LAUNCH_FLAG)
+/// Returns the wrapper-launched game PID when `args` indicate a detached app instance.
+fn detached_launch_game_pid(args: &[OsString]) -> Option<Option<u32>> {
+    args.get(1).and_then(|arg| parse_detached_launch_arg(arg))
 }
 
 /// Starts a fresh instance of this executable through `explorer.exe` via Shell COM so that the
 /// process has `explorer.exe` as its parent, inherits a clean user environment without Steam
-/// variables, and stays outside Steam's game process tracking.
+/// variables, and stays outside Steam's game process tracking. `flag` carries the detached-launch
+/// flag with the wrapper-launched game PID.
 #[cfg(target_os = "windows")]
 fn spawn_detached_app(flag: &str) -> Result<(), String> {
     use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
@@ -247,20 +287,57 @@ fn spawn_detached_app(_flag: &str) -> Result<(), String> {
     Err("Detached desktop shell launch is only supported on Windows".to_string())
 }
 
+/// Returns whether the current process runs with an elevated token.
+#[cfg(target_os = "windows")]
+fn is_process_elevated() -> Result<bool, String> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = HANDLE::default(); // noscan: Windows API handle name
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+            .map_err(|e| format!("OpenProcessToken failed: {e}"))?;
+
+        let mut elevation = TOKEN_ELEVATION::default(); // noscan: Windows API constant name
+        let mut size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+        let result = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut _ as *mut _),
+            size,
+            &mut size,
+        );
+        let _ = CloseHandle(token);
+        result.map_err(|e| format!("GetTokenInformation failed: {e}"))?;
+        Ok(elevation.TokenIsElevated != 0)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_process_elevated() -> Result<bool, String> {
+    Ok(false)
+}
+
 /// Resolves wrapper-mode startup using injectable launchers for testing.
 fn handle_wrapper_args<G, D>(
     args: &[OsString],
     launch_game: G,
     launch_detached: D,
+    elevation: Result<bool, String>,
 ) -> WrapperLaunchAction
 where
-    G: FnOnce(&WrapperLaunchPlan) -> Result<(), String>,
+    G: FnOnce(&WrapperLaunchPlan) -> Result<u32, String>,
     D: FnOnce(&str) -> Result<(), String>,
 {
-    if is_detached_launch_args(args) {
+    if let Some(wrapper_game_pid) = detached_launch_game_pid(args) {
         debug_output("Detached wrapper launch flag detected; skipping auto-launch");
         return WrapperLaunchAction::RunApp {
             skip_auto_launch: true,
+            deferred_log: None,
+            wrapper_game_pid,
         };
     }
 
@@ -268,24 +345,60 @@ where
         debug_output("Wrapper mode detected");
 
         match launch_game(&plan) {
-            Ok(()) => {
+            Ok(game_pid) => {
                 debug_output("Wrapper launch completed successfully");
-                match launch_detached(DETACHED_LAUNCH_FLAG) {
+                let skip_message = match elevation {
+                    Ok(true) => Some((
+                        WrapperLogLevel::Warn,
+                        "Wrapper mode: process is elevated; skipping detached handoff and continuing in-process so the app keeps the caller elevation. Steam may track the app until it exits.".to_string(),
+                    )),
+                    Err(e) => Some((
+                        WrapperLogLevel::Error,
+                        format!(
+                            "Wrapper mode: could not determine process elevation; skipping detached handoff and continuing in-process so the app keeps the caller access (Steam may track the app until it exits): {e}"
+                        ),
+                    )),
+                    Ok(false) => None,
+                };
+                if let Some((level, msg)) = skip_message {
+                    debug_output(&msg);
+                    return WrapperLaunchAction::RunApp {
+                        skip_auto_launch: true,
+                        deferred_log: Some(WrapperLog {
+                            level,
+                            message: msg,
+                        }),
+                        wrapper_game_pid: Some(game_pid),
+                    };
+                }
+                match launch_detached(&detached_launch_arg(game_pid)) {
                     Ok(()) => return WrapperLaunchAction::ExitWrapper,
                     Err(e) => {
-                        debug_output(&format!(
-                            "Detached app launch failed; continuing in-process: {e}"
-                        ));
+                        let msg = format!(
+                            "Detached app launch failed; continuing in-process (Steam may track the app until it exits): {e}"
+                        );
+                        debug_output(&msg);
                         return WrapperLaunchAction::RunApp {
                             skip_auto_launch: true,
+                            deferred_log: Some(WrapperLog {
+                                level: WrapperLogLevel::Error,
+                                message: msg,
+                            }),
+                            wrapper_game_pid: Some(game_pid),
                         };
                     }
                 }
             }
             Err(e) => {
-                debug_output(&format!("Wrapper launch failed: {e}"));
+                let msg = format!("Wrapper launch failed: {e}");
+                debug_output(&msg);
                 return WrapperLaunchAction::RunApp {
                     skip_auto_launch: false,
+                    deferred_log: Some(WrapperLog {
+                        level: WrapperLogLevel::Error,
+                        message: msg,
+                    }),
+                    wrapper_game_pid: None,
                 };
             }
         }
@@ -293,6 +406,8 @@ where
 
     WrapperLaunchAction::RunApp {
         skip_auto_launch: false,
+        deferred_log: None,
+        wrapper_game_pid: None,
     }
 }
 
@@ -303,7 +418,12 @@ where
 /// In Windows release builds, output is sent to OutputDebugString (viewable via DebugView).
 pub fn maybe_launch_from_wrapper_args() -> WrapperLaunchAction {
     let args: Vec<OsString> = std::env::args_os().collect();
-    handle_wrapper_args(&args, launch_wrapper_plan, spawn_detached_app)
+    handle_wrapper_args(
+        &args,
+        launch_wrapper_plan,
+        spawn_detached_app,
+        is_process_elevated(),
+    )
 }
 
 #[cfg(test)]
@@ -416,18 +536,59 @@ mod tests {
             &args,
             |_| {
                 game_called = true;
-                Ok(())
+                Ok(1)
             },
             |_| {
                 detached_called = true;
                 Ok(())
             },
+            Ok(false),
         );
 
         assert_eq!(
             action,
             WrapperLaunchAction::RunApp {
-                skip_auto_launch: true
+                skip_auto_launch: true,
+                deferred_log: None,
+                wrapper_game_pid: None,
+            }
+        );
+        assert!(!game_called);
+        assert!(!detached_called);
+    }
+
+    /// Requirement: a detached instance started with the wrapper's game PID reports that PID to
+    /// the monitor while skipping auto-launch; other launchers do not run.
+    /// Not redundant: no other test checks the PID carried by the detached-launch flag.
+    #[test]
+    fn detached_launch_flag_carries_wrapper_game_pid() {
+        let args = vec![
+            OsString::from("C:\\Manager.exe"),
+            OsString::from(detached_launch_arg(4321)),
+        ];
+        assert_eq!(parse_wrapper_args_os(args.clone()), None);
+
+        let mut game_called = false;
+        let mut detached_called = false;
+        let action = handle_wrapper_args(
+            &args,
+            |_| {
+                game_called = true;
+                Ok(1)
+            },
+            |_| {
+                detached_called = true;
+                Ok(())
+            },
+            Ok(false),
+        );
+
+        assert_eq!(
+            action,
+            WrapperLaunchAction::RunApp {
+                skip_auto_launch: true,
+                deferred_log: None,
+                wrapper_game_pid: Some(4321),
             }
         );
         assert!(!game_called);
@@ -453,12 +614,13 @@ mod tests {
                     plan.program.to_string_lossy(),
                     plan.args
                 ));
-                Ok(())
+                Ok(42)
             },
             |flag| {
                 events.borrow_mut().push(format!("detached:{flag}"));
                 Ok(())
             },
+            Ok(false),
         );
 
         assert_eq!(action, WrapperLaunchAction::ExitWrapper);
@@ -466,7 +628,7 @@ mod tests {
             events.into_inner(),
             vec![
                 "game:C:\\Game.exe:[\"-windowed\"]".to_string(),
-                format!("detached:{DETACHED_LAUNCH_FLAG}"),
+                format!("detached:{}", detached_launch_arg(42)),
             ]
         );
     }
@@ -482,14 +644,20 @@ mod tests {
         ];
         let action = handle_wrapper_args(
             &args,
-            |_| Ok(()),
+            |_| Ok(42),
             |_| Err("desktop shell unavailable".to_string()),
+            Ok(false),
         );
 
         assert_eq!(
             action,
             WrapperLaunchAction::RunApp {
-                skip_auto_launch: true
+                skip_auto_launch: true,
+                deferred_log: Some(WrapperLog {
+                    level: WrapperLogLevel::Error,
+                    message: "Detached app launch failed; continuing in-process (Steam may track the app until it exits): desktop shell unavailable".to_string(),
+                }),
+                wrapper_game_pid: Some(42),
             }
         );
     }
@@ -511,12 +679,18 @@ mod tests {
                 detached_called = true;
                 Ok(())
             },
+            Ok(false),
         );
 
         assert_eq!(
             action,
             WrapperLaunchAction::RunApp {
-                skip_auto_launch: false
+                skip_auto_launch: false,
+                deferred_log: Some(WrapperLog {
+                    level: WrapperLogLevel::Error,
+                    message: "Wrapper launch failed: not found".to_string(),
+                }),
+                wrapper_game_pid: None,
             }
         );
         assert!(!detached_called);
@@ -534,21 +708,98 @@ mod tests {
             &args,
             |_| {
                 game_called = true;
-                Ok(())
+                Ok(7)
             },
             |_| {
                 detached_called = true;
                 Ok(())
             },
+            Ok(false),
         );
 
         assert_eq!(
             action,
             WrapperLaunchAction::RunApp {
-                skip_auto_launch: false
+                skip_auto_launch: false,
+                deferred_log: None,
+                wrapper_game_pid: None,
             }
         );
         assert!(!game_called);
+        assert!(!detached_called);
+    }
+
+    /// Requirement: when the wrapper runs elevated, the game still launches but the detached
+    /// unelevated handoff is skipped and the wrapper stays in-process so the app keeps elevation.
+    /// Not redundant: covers the elevation guard that no other test exercises.
+    #[test]
+    fn wrapper_mode_skips_handoff_when_elevated() {
+        let args = vec![
+            OsString::from("C:\\Manager.exe"),
+            OsString::from("C:\\Game.exe"),
+            OsString::from("-windowed"),
+        ];
+        let events = std::cell::RefCell::new(Vec::new());
+        let action = handle_wrapper_args(
+            &args,
+            |plan| {
+                events
+                    .borrow_mut()
+                    .push(format!("game:{}", plan.program.to_string_lossy()));
+                Ok(42)
+            },
+            |_| {
+                events.borrow_mut().push("detached".to_string());
+                Ok(())
+            },
+            Ok(true),
+        );
+
+        assert_eq!(
+            action,
+            WrapperLaunchAction::RunApp {
+                skip_auto_launch: true,
+                deferred_log: Some(WrapperLog {
+                    level: WrapperLogLevel::Warn,
+                    message: "Wrapper mode: process is elevated; skipping detached handoff and continuing in-process so the app keeps the caller elevation. Steam may track the app until it exits.".to_string(),
+                }),
+                wrapper_game_pid: Some(42),
+            }
+        );
+        assert_eq!(events.into_inner(), vec!["game:C:\\Game.exe".to_string()]);
+    }
+
+    /// Requirement: when the process elevation cannot be determined, the wrapper keeps the
+    /// caller access by skipping the detached handoff and logs the failure as an error.
+    /// Not redundant: covers the elevation-query failure path that no other test exercises.
+    #[test]
+    fn wrapper_mode_skips_handoff_when_elevation_check_fails() {
+        let args = vec![
+            OsString::from("C:\\Manager.exe"),
+            OsString::from("C:\\Game.exe"),
+        ];
+        let mut detached_called = false;
+        let action = handle_wrapper_args(
+            &args,
+            |_| Ok(42),
+            |_| {
+                detached_called = true;
+                Ok(())
+            },
+            Err("OpenProcessToken failed".to_string()),
+        );
+
+        assert_eq!(
+            action,
+            WrapperLaunchAction::RunApp {
+                skip_auto_launch: true,
+                deferred_log: Some(WrapperLog {
+                    level: WrapperLogLevel::Error,
+                    message: "Wrapper mode: could not determine process elevation; skipping detached handoff and continuing in-process so the app keeps the caller access (Steam may track the app until it exits): OpenProcessToken failed".to_string(),
+                }),
+                wrapper_game_pid: Some(42),
+            }
+        );
         assert!(!detached_called);
     }
 }
