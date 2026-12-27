@@ -281,10 +281,11 @@ pub(crate) fn apply_save_path(
     // First, so that a settings file that was not read is the one cause, also for a mistyped path.
     read_config(config_state)?;
 
-    // A file path, or a missing path with an extension, stands for its parent, which must exist.
+    // A file path, or a missing path with an extension, stands for its parent, which must be an
+    // existing folder.
     let Some(final_path) = crate::filename_utils::normalize_to_directory(Path::new(path))
         .ok()
-        .filter(|folder| folder.exists())
+        .filter(|folder| folder.is_dir())
     else {
         log::warn!(
             "Validation failed: Path (or its parent) does not exist or is an invalid directory entry"
@@ -374,8 +375,9 @@ mod tests {
     }
 
     /// Requirement: Set Path accepts an existing folder, an existing file, and a new `.sav` file in
-    /// an existing folder. It rejects a missing folder, a file in a missing folder, an invalid or
-    /// empty text, and a bare file name with one message.
+    /// an existing folder. It rejects a missing folder, a file in a missing folder, a missing path
+    /// under an existing file, an invalid or empty text, and a bare file name with one message. A
+    /// rejected path leaves the stored save path as it is, in memory and in the settings file.
     /// Not redundant: no other test sends these input classes through the path validation.
     #[test]
     fn test_save_path_validation_by_input_class() {
@@ -390,7 +392,7 @@ mod tests {
 
         for accepted in [
             temp.path().to_path_buf(),
-            file,
+            file.clone(),
             temp.path().join("future.sav"),
         ] {
             let accepted = accepted.to_string_lossy();
@@ -400,9 +402,11 @@ mod tests {
 
         let missing_folder = temp.path().join("future_dir");
         let missing_parent = temp.path().join("missing").join("future.sav");
+        let under_file = file.join("other.sav");
         for rejected in [
             missing_folder.to_string_lossy().as_ref(),
             missing_parent.to_string_lossy().as_ref(),
+            under_file.to_string_lossy().as_ref(),
             "::invalid::path::??",
             "",
             "future.sav",
@@ -416,6 +420,16 @@ mod tests {
                      directory."
                         .to_string()
                 ),
+                "{rejected:?}"
+            );
+            assert_eq!(
+                read_config(&cs).unwrap().save_path.as_ref(),
+                Some(&folder),
+                "{rejected:?}"
+            );
+            assert_eq!(
+                load_config_from_path(&config_path).save_path.as_ref(),
+                Some(&folder),
                 "{rejected:?}"
             );
         }
@@ -891,7 +905,7 @@ mod tests {
 
     /// Verifies enabling auto_close does not set the invalidation flag.
     #[test]
-    fn test_signal_invalidator_no_op_false_to_true() {
+    fn test_signal_invalidator_flag_stays_unset_on_enable() {
         use crate::game_manager::MonitorInvalidator;
         use std::sync::atomic::Ordering;
 

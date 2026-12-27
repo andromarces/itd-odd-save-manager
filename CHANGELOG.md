@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After "Adjust for daylight saving time automatically" changes while the app runs, backup times in the list and in the restore and delete confirmations use the same clock as new backup folder names, from the next load of the list, with no restart of the app.
 - The backup list keeps refreshing after the save path or the backup limit changes.
 - A backup limit change or a failed path change while the save folder is missing no longer clears the save path.
+- Set Path rejects a missing path under an existing file, such as `gamesave_0.sav\other.sav`, and keeps the saved path. Before, it saved the path of the file as the save folder.
 - Starting the app with a missing save folder reports a watcher error instead of success.
 - A backup no longer overwrites an existing backup, a locked one included. A second backup of the same second gets the suffix ` (2)`, then ` (3)`.
 - The backup limit deletes old backups only after the new backup is complete. A failed backup keeps the old backups and never appears as a backup. Its staging folder is removed; one that cannot be removed is logged, and a batch of a later app start tries to remove it again.
