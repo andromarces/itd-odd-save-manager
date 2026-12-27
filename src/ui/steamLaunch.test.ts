@@ -24,14 +24,22 @@ function stubBackend(accounts: unknown, states: Record<string, string | Error>):
   });
 }
 
+const focusListeners: EventListener[] = [];
+
 describe("setupSteamLaunch", () => {
   beforeEach(() => {
     vi.stubGlobal("alert", vi.fn());
     vi.spyOn(console, "error").mockImplementation(() => {});
+    const addEventListener = window.addEventListener.bind(window);
+    vi.spyOn(window, "addEventListener").mockImplementation((type, listener, options) => {
+      if (type === "focus") focusListeners.push(listener as EventListener);
+      return addEventListener(type, listener, options);
+    });
     document.body.innerHTML = '<div id="app"></div>';
   });
 
   afterEach(() => {
+    for (const listener of focusListeners.splice(0)) window.removeEventListener("focus", listener);
     vi.mocked(invoke).mockReset();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -159,13 +167,122 @@ describe("setupSteamLaunch", () => {
     box.click();
     expect(box.disabled).toBe(true);
     expect(elements.steamAccountSelect.disabled).toBe(true);
+    const readCallsBefore = vi
+      .mocked(invoke)
+      .mock.calls.filter((c) => c[0] === "get_steam_launch").length;
     window.dispatchEvent(new Event("focus"));
-    // The pending change keeps control.
+    // The pending change keeps control and no read starts.
     expect(box.disabled).toBe(true);
     expect(elements.steamAccountSelect.disabled).toBe(true);
+    expect(vi.mocked(invoke).mock.calls.filter((c) => c[0] === "get_steam_launch").length).toBe(
+      readCallsBefore,
+    );
 
     finish("on");
     await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(true);
+  });
+
+  // Requirement: an old reply for one account does not overwrite the account that is selected now.
+  it("ignores a stale account reply after the selection changes", async () => {
+    stubBackend(TWO, { 1: "on", 2: "on" });
+    const elements = renderAppShell();
+    const { steamAccountSelect: select, steamLaunchCheck: box } = elements;
+    await setupSteamLaunch(elements);
+    expect(box.checked).toBe(true);
+
+    let finishOld: (value: string) => void = () => {};
+    vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
+      const { account } = (args ?? {}) as { account: string };
+      if (command === "get_steam_accounts") return Promise.resolve(TWO);
+      if (command === "get_steam_launch" && account === "1")
+        return new Promise((resolve) => {
+          finishOld = resolve;
+        });
+      if (command === "get_steam_launch") return Promise.resolve("off");
+      return Promise.resolve(TWO);
+    });
+
+    select.value = "1";
+    select.dispatchEvent(new Event("change"));
+    select.value = "2";
+    select.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(box.checked).toBe(false));
+
+    finishOld("on");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(box.checked).toBe(false);
+    expect(select.value).toBe("2");
+  });
+
+  // Requirement: focus before the account list resolves does not send an empty account id.
+  it("does not read launch state with an empty account while accounts are loading", async () => {
+    let finishAccounts: (value: unknown) => void = () => {};
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts")
+        return new Promise((resolve) => {
+          finishAccounts = resolve;
+        });
+      return Promise.resolve("off");
+    });
+    const elements = renderAppShell();
+    const pending = setupSteamLaunch(elements);
+
+    window.dispatchEvent(new Event("focus"));
+    await Promise.resolve();
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith("get_steam_launch", { account: "" });
+
+    finishAccounts(ONE);
+    await pending;
+    await vi.waitFor(() => expect(elements.steamLaunchCheck.disabled).toBe(false));
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith("get_steam_launch", { account: "" });
+  });
+
+  // Requirement: after a failed account list, focus reads the list again and no request uses an
+  // empty account id.
+  it("retries loading accounts on focus after the account list failed", async () => {
+    stubBackend(new Error("Steam was not found"), {});
+    const elements = renderAppShell();
+    await setupSteamLaunch(elements);
+    expect(elements.steamLaunchCheck.disabled).toBe(true);
+
+    stubBackend(ONE, { 1: "off" });
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(elements.steamLaunchCheck.disabled).toBe(false));
+    expect(elements.steamLaunchCheck.checked).toBe(false);
+    expect(elements.steamAccountSelect.value).toBe("1");
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith("get_steam_launch", { account: "" });
+  });
+
+  // Requirement: a reply to a read that started before an edit does not change the display after the
+  // edit completes.
+  it("ignores a read reply that arrives after an edit", async () => {
+    stubBackend(ONE, { 1: "off" });
+    const elements = renderAppShell();
+    const box = elements.steamLaunchCheck;
+    await setupSteamLaunch(elements);
+    expect(box.checked).toBe(false);
+
+    let finishRead: (value: string) => void = () => {};
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_launch")
+        return new Promise((resolve) => {
+          finishRead = resolve;
+        });
+      if (command === "set_steam_launch") return Promise.resolve("on");
+      return Promise.resolve(ONE);
+    });
+
+    window.dispatchEvent(new Event("focus"));
+    box.checked = true;
+    box.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(true);
+
+    finishRead("off");
+    await Promise.resolve();
+    await Promise.resolve();
     expect(box.checked).toBe(true);
   });
 

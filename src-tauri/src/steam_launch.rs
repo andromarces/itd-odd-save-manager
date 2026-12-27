@@ -174,8 +174,9 @@ fn read_state(config: &Path, exe: &str) -> Result<SteamLaunch, String> {
 }
 
 /// Writes the launch option if it differs, after a copy of the old file to
-/// `localconfig.vdf.itd-odd-save-manager.bak`, and returns the state read from the file.
-// known-limit: Steam can start or write the file in the interval between the final check and the
+/// `localconfig.vdf.itd-odd-save-manager.bak`, and returns the state read from the file. The backup
+/// copy may be written before a late refusal; localconfig.vdf is not changed by that refusal.
+// known-limit: Steam can start or write the file in the interval between the final checks and the
 // rename. The app cannot close that interval without a lock that Steam honors.
 fn change(
     config: &Path,
@@ -192,6 +193,10 @@ fn change(
         if running {
             return Err("Steam is running. Exit Steam, then try again.".to_string());
         }
+        replace_file(&config.with_extension("vdf.itd-odd-save-manager.bak"), &old)
+            .map_err(|e| format!("The Steam settings file cannot be copied: {e}"))?;
+        let prepared = crate::atomic_file::prepare_replace(config, &option.replaced(&old, &text))
+            .map_err(|e| format!("The Steam settings file cannot be written: {e}"))?;
         if steam_is_running()? {
             return Err("Steam is running. Exit Steam, then try again.".to_string());
         }
@@ -202,9 +207,8 @@ fn change(
                     .to_string(),
             );
         }
-        replace_file(&config.with_extension("vdf.itd-odd-save-manager.bak"), &old)
-            .map_err(|e| format!("The Steam settings file cannot be copied: {e}"))?;
-        replace_file(config, &option.replaced(&old, &text))
+        prepared
+            .commit(config)
             .map_err(|e| format!("The Steam settings file cannot be written: {e}"))?;
     }
     read_state(config, exe)
@@ -626,50 +630,94 @@ mod tests {
             ),
         ] {
             let (dir, path) = write_config(&contents);
-            let error = change(&path, EXE, true, || Ok(running)).unwrap_err();
+            let calls = std::cell::Cell::new(0u32);
+            let error = change(&path, EXE, true, || {
+                let n = calls.get() + 1;
+                calls.set(n);
+                Ok(running && n == 1)
+            })
+            .unwrap_err();
             assert!(error.contains(message), "{error}");
             assert_eq!(fs::read(&path).unwrap(), contents);
             assert_eq!(file_count(&dir), 1);
         }
     }
 
-    /// Requirement: a change is refused when Steam starts or the settings file changes before the
-    /// replacement, so the app does not overwrite a newer Steam write.
+    /// Requirement: the final Steam and snapshot checks run after the backup and replacement temp file
+    /// are written and flushed. A refusal removes the temp file and leaves localconfig.vdf unchanged;
+    /// the backup copy may already have been written with the snapshot.
     #[test]
-    fn change_is_refused_when_steam_starts_or_file_changes_before_replacement() {
-        // Steam starts between the first check and the replacement.
+    fn late_refusal_happens_after_writes_and_removes_temp() {
+        // Steam starts at the final check.
         let before = with_options("-dx12");
         let (dir, path) = write_config(&before);
         let calls = std::cell::Cell::new(0u32);
+        let path_for_check = path.clone();
+        let before_for_check = before.clone();
         let error = change(&path, EXE, true, || {
             let n = calls.get() + 1;
             calls.set(n);
-            Ok(n > 1)
+            if n > 1 {
+                let bak = path_for_check.with_extension("vdf.itd-odd-save-manager.bak");
+                assert_eq!(fs::read(&bak).unwrap(), before_for_check);
+                let tmp_count = fs::read_dir(path_for_check.parent().unwrap())
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("tmp"))
+                    .count();
+                assert!(tmp_count > 0, "temp file should exist before final check");
+                assert_eq!(fs::read(&path_for_check).unwrap(), before_for_check);
+                return Ok(true);
+            }
+            Ok(false)
         })
         .unwrap_err();
         assert!(error.contains("Exit Steam"), "{error}");
         assert_eq!(fs::read(&path).unwrap(), before);
-        assert_eq!(file_count(&dir), 1);
+        let tmp_count = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("tmp"))
+            .count();
+        assert_eq!(tmp_count, 0, "temp file must be removed on refusal");
+        let bak = dir.path().join("localconfig.vdf.itd-odd-save-manager.bak");
+        assert_eq!(fs::read(&bak).unwrap(), before);
 
-        // The file changes between the read and the replacement.
+        // The file changes at the final check.
         let before = with_options("-dx12");
         let (dir, path) = write_config(&before);
         let changed_by_steam = with_options("-dx12 -new");
         let calls = std::cell::Cell::new(0u32);
-        let path_for_closure = path.clone();
+        let path_for_check = path.clone();
+        let before_for_check = before.clone();
         let changed_for_closure = changed_by_steam.clone();
         let error = change(&path, EXE, true, || {
             let n = calls.get() + 1;
             calls.set(n);
             if n > 1 {
-                fs::write(&path_for_closure, &changed_for_closure).unwrap();
+                let bak = path_for_check.with_extension("vdf.itd-odd-save-manager.bak");
+                assert_eq!(fs::read(&bak).unwrap(), before_for_check);
+                let tmp_count = fs::read_dir(path_for_check.parent().unwrap())
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("tmp"))
+                    .count();
+                assert!(tmp_count > 0, "temp file should exist before final check");
+                fs::write(&path_for_check, &changed_for_closure).unwrap();
             }
             Ok(false)
         })
         .unwrap_err();
         assert!(error.contains("changed"), "{error}");
         assert_eq!(fs::read(&path).unwrap(), changed_by_steam);
-        assert_eq!(file_count(&dir), 1);
+        let tmp_count = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("tmp"))
+            .count();
+        assert_eq!(tmp_count, 0, "temp file must be removed on refusal");
+        let bak = dir.path().join("localconfig.vdf.itd-odd-save-manager.bak");
+        assert_eq!(fs::read(&bak).unwrap(), before);
     }
 
     /// Requirement: the state tells this app, another copy, and no copy apart. The change test reads
@@ -744,9 +792,9 @@ mod tests {
         let cases: Vec<(&str, Vec<u8>)> = vec![
             (
                 "duplicate LaunchOptions key",
-                game_block(&format!(
-                    "{game}\t\t\t\t\t\"2239710\"\n\t\t\t\t\t{{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"-dx12\"\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"-other\"\n\t\t\t\t\t}}\n"
-                )),
+                game_block(
+                    "\t\t\t\t\t\"2239710\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"-dx12\"\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"-other\"\n\t\t\t\t\t}\n",
+                ),
             ),
             (
                 "block-valued LaunchOptions",
@@ -756,19 +804,21 @@ mod tests {
             ),
             (
                 "duplicate game block",
-                game_block(&format!("{game}{game}")),
+                game_block(&format!(
+                    "{game}\t\t\t\t\t\"2239710\"\n\t\t\t\t\t{{\n\t\t\t\t\t\t\"Playtime\"\t\t\"1\"\n\t\t\t\t\t}}\n"
+                )),
             ),
             (
                 "duplicate apps block",
                 format!(
-                    "\"UserLocalConfigStore\"\n{{\n\t\"Software\"\n\t{{\n\t\t\"Valve\"\n\t\t{{\n\t\t\t\"Steam\"\n\t\t\t{{\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n{game}\t\t\t\t}}\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n{game}\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n}}\n"
+                    "\"UserLocalConfigStore\"\n{{\n\t\"Software\"\n\t{{\n\t\t\"Valve\"\n\t\t{{\n\t\t\t\"Steam\"\n\t\t\t{{\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n{game}\t\t\t\t}}\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n\t\t\t\t\t\"2239710\"\n\t\t\t\t\t{{\n\t\t\t\t\t\t\"Playtime\"\t\t\"1\"\n\t\t\t\t\t}}\n\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n}}\n"
                 )
                 .into_bytes(),
             ),
             (
                 "duplicate Steam block",
                 format!(
-                    "\"UserLocalConfigStore\"\n{{\n\t\"Software\"\n\t{{\n\t\t\"Valve\"\n\t\t{{\n\t\t\t\"Steam\"\n\t\t\t{{\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n{game}\t\t\t\t}}\n\t\t\t}}\n\t\t\t\"Steam\"\n\t\t\t{{\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n{game}\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n}}\n"
+                    "\"UserLocalConfigStore\"\n{{\n\t\"Software\"\n\t{{\n\t\t\"Valve\"\n\t\t{{\n\t\t\t\"Steam\"\n\t\t\t{{\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n{game}\t\t\t\t}}\n\t\t\t}}\n\t\t\t\"Steam\"\n\t\t\t{{\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n\t\t\t\t\t\"2239710\"\n\t\t\t\t\t{{\n\t\t\t\t\t\t\"Playtime\"\t\t\"1\"\n\t\t\t\t\t}}\n\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n}}\n"
                 )
                 .into_bytes(),
             ),

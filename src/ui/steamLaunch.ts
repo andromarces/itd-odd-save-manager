@@ -37,32 +37,72 @@ export async function setupSteamLaunch({
   }
 
   let busy = false;
+  let loadId = 0;
+  let accountsLoaded = false;
+  let accountsPromise: Promise<boolean> | null = null;
+
+  async function loadAccounts(): Promise<boolean> {
+    if (accountsPromise) return accountsPromise;
+    accountsPromise = (async () => {
+      try {
+        const accounts = await invoke<SteamAccount[]>("get_steam_accounts");
+        accountSelect.replaceChildren(
+          ...accounts.map(({ id, name }) => new Option(`${name} (${id})`, id)),
+        );
+        accountRow.hidden = accounts.length < 2;
+        accountsLoaded = true;
+        return true;
+      } catch (error) {
+        accountsLoaded = false;
+        showUnknown(error);
+        return false;
+      } finally {
+        accountsPromise = null;
+      }
+    })();
+    return accountsPromise;
+  }
 
   async function load(): Promise<void> {
     if (busy) return;
+    if (!accountsLoaded) {
+      const ok = await loadAccounts();
+      if (!ok || busy) return;
+    }
+    const account = accountSelect.value;
+    if (!account) return;
+    const id = ++loadId;
     const restoreFocus = holdFocus(accountSelect);
     box.disabled = true;
     accountSelect.disabled = true;
     try {
-      show(await invoke<SteamLaunch>("get_steam_launch", { account: accountSelect.value }));
+      const state = await invoke<SteamLaunch>("get_steam_launch", { account });
+      if (id !== loadId || busy || accountSelect.value !== account) return;
+      show(state);
       box.disabled = false;
     } catch (error) {
+      if (id !== loadId || busy || accountSelect.value !== account) return;
       showUnknown(error);
     }
-    accountSelect.disabled = false;
-    restoreFocus();
+    if (id === loadId && !busy) {
+      accountSelect.disabled = false;
+      restoreFocus();
+    }
   }
 
   async function save(): Promise<void> {
     if (busy) return;
+    const account = accountSelect.value;
+    if (!account) return;
     busy = true;
+    loadId++;
     const enabled = box.checked;
     const restoreFocus = holdFocus(box);
     box.disabled = true;
     accountSelect.disabled = true;
     const state = await safeInvoke<SteamLaunch>(
       "set_steam_launch",
-      { account: accountSelect.value, enabled },
+      { account, enabled },
       {
         actionName: "change the Steam launch option",
         successLog: `Updated the Steam launch option: ${enabled ? "on" : "off"}`,
@@ -80,15 +120,5 @@ export async function setupSteamLaunch({
   box.addEventListener("change", () => void save());
   accountSelect.addEventListener("change", () => void load());
   window.addEventListener("focus", () => void load());
-  try {
-    const accounts = await invoke<SteamAccount[]>("get_steam_accounts");
-    accountSelect.replaceChildren(
-      ...accounts.map(({ id, name }) => new Option(`${name} (${id})`, id)),
-    );
-    accountRow.hidden = accounts.length < 2;
-  } catch (error) {
-    showUnknown(error);
-    return;
-  }
   await load();
 }
