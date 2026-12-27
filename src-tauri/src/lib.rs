@@ -67,7 +67,10 @@ fn ignore_tz_variable() {
 pub fn run() {
     // Check for wrapper mode (Steam Launch Options: "Manager.exe" %command%). First, so that the
     // wrapped game inherits the environment unchanged.
-    let launched_via_wrapper = wrapper_launch::maybe_launch_from_wrapper_args();
+    let skip_auto_launch = match wrapper_launch::maybe_launch_from_wrapper_args() {
+        wrapper_launch::WrapperLaunchAction::ExitWrapper => return,
+        wrapper_launch::WrapperLaunchAction::RunApp { skip_auto_launch } => skip_auto_launch,
+    };
 
     // Before a thread starts and before the first use of `jiff`.
     #[cfg(windows)]
@@ -105,7 +108,7 @@ pub fn run() {
             game_manager::start_monitor(app.handle().clone());
 
             // Auto Launch Game if enabled (skip if already launched via wrapper)
-            if auto_launch_game && !launched_via_wrapper {
+            if auto_launch_game && !skip_auto_launch {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(1));

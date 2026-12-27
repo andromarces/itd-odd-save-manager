@@ -97,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - For a settings file that cannot be read, the app puts the error on the page before it opens the startup alert, and Auto Detect or a detected path no longer replaces that error in the status line.
 - The pre-push script and the version check scripts run their checks also when a junction or a symbolic link is in the path to the script. Before, they did nothing and reported success.
 - A commit no longer includes unstaged changes of Rust modules that a staged file declares.
+- Starting the app through the Steam launch option `"<app>" %command%` now hands off the app window to a detached process started through `explorer.exe` and exits the wrapper process, so Steam tracks only the game, runs cloud exit sync as soon as the game exits, and does not terminate the app when **Stop** is clicked in Steam.
 
 ### Removed
 
