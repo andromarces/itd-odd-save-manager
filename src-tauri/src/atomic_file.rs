@@ -131,7 +131,7 @@ fn write_atomic_with_stamp<T: DeserializeOwned>(
 }
 
 /// Injects read failures for one path on the current thread, into `load_json` and the listing of
-/// `.backups`.
+/// `.backups`, which includes the metadata read of each main save.
 #[cfg(test)]
 pub(crate) mod failing_reads {
     use std::cell::RefCell;

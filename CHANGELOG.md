@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A backup folder whose save file details (metadata, such as the modified time) cannot be read is skipped with a log warning, and no longer fails the whole backup list or a batch delete.
 - When "Adjust for daylight saving time automatically" is off in Windows, the names of new backup folders follow the Windows clock.
 - After "Adjust for daylight saving time automatically" changes while the app runs, backup times in the list and in the restore and delete confirmations use the same clock as new backup folder names, from the next load of the list, with no restart of the app.
 - The backup list keeps refreshing after the save path or the backup limit changes.

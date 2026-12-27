@@ -15,7 +15,7 @@ mod tests;
 // Re-export public API to maintain compatibility or ease of use
 pub use cleanup::{delete_backups_batch, delete_verified_backup};
 pub use data::BackupInfo;
-pub use listing::{ListingError, get_backups, get_backups_for_games};
+pub use listing::{get_backups, get_backups_for_games};
 pub use notes::{set_backup_lock, set_backup_note};
 pub use restore::restore_backup;
 
@@ -31,4 +31,4 @@ pub(crate) use cleanup::enforce_backup_limit;
 #[cfg(test)]
 pub(crate) use index::BackupIndex;
 #[cfg(test)]
-pub(crate) use listing::{FAILING_GAMES, sort_newest_first};
+pub(crate) use listing::sort_newest_first;

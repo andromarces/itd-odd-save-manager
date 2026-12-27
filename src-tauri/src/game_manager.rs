@@ -344,6 +344,8 @@ mod tests {
     /// Requirement: turning auto-close on ends one monitor wait, also one that starts later.
     /// Saving settings that do not turn it on ends no wait.
     /// Not redundant: no other test waits on the monitor signal.
+    /// Limit: the last signal can come before the waiter thread waits, so a run does not always
+    /// cover the wake of a running wait.
     #[test]
     fn test_enabling_auto_close_wakes_the_monitor_once() {
         const SHORT: Duration = Duration::from_millis(50);
