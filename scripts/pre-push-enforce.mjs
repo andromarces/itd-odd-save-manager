@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 
 const GIT_COMMAND = process.platform === "win32" ? "git.exe" : "git";
 const RUST_EXT = ".rs";
@@ -549,10 +548,12 @@ export function runEnforce({
   return 0;
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url.startsWith("file:") &&
-  path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])
-) {
+// An older Node has no `import.meta.main`. The script then fails, and never exits 0 without a run.
+if (import.meta.main === undefined) {
+  throw new Error(
+    "The push check did not run: use a Node version that `engines` in package.json allows.",
+  );
+}
+if (import.meta.main) {
   process.exit(runEnforce());
 }

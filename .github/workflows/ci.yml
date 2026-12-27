@@ -22,6 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
       - name: Check Vite+ coupled versions
         run: node scripts/check-vite-plus-alignment.mjs
       - name: Check Tauri crate and API versions

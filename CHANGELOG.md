@@ -92,6 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A backup folder that cannot be read is no longer treated as empty.
 - A settings file that exists but cannot be read at startup is no longer replaced by default settings. The app says so at startup and in each refused settings save, shows no default value as saved, shows an error in place of the backup list, and makes no automatic backup until it is quit from the tray and started again.
 - For a settings file that cannot be read, the app puts the error on the page before it opens the startup alert, and Auto Detect or a detected path no longer replaces that error in the status line.
+- The pre-push script and the version check scripts run their checks also when a junction or a symbolic link is in the path to the script. Before, they did nothing and reported success.
 
 ### Removed
 

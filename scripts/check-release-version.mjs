@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
 /**
  * Compares the app versions of the three manifests, and the tag of a tag build with them.
@@ -58,10 +57,13 @@ export function findVersionProblems({ packageJson, cargoToml, tauriConfig, refTy
   return problems;
 }
 
-if (
-  process.argv[1] &&
-  path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])
-) {
+// An older Node has no `import.meta.main`. The script then fails, and never exits 0 without a run.
+if (import.meta.main === undefined) {
+  throw new Error(
+    "The release version check did not run: use a Node version that `engines` in package.json allows.",
+  );
+}
+if (import.meta.main) {
   const root = path.resolve(process.argv[2] ?? ".");
   const read = (file) => readFileSync(path.join(root, file), "utf8");
   const problems = findVersionProblems({
