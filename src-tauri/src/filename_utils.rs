@@ -68,7 +68,7 @@ pub fn parse_path(path: &Path) -> Option<SaveFileInfo> {
         .and_then(parse_filename)
 }
 
-/// Normalizes a path to a directory.
+/// Maps a path to a candidate directory, without a check of the result.
 ///
 /// Logic:
 /// 1. If path points to an existing file, return its parent.
@@ -83,7 +83,9 @@ pub fn parse_path(path: &Path) -> Option<SaveFileInfo> {
 ///
 /// # Returns
 ///
-/// * `Result<PathBuf, String>` - The normalized directory path.
+/// * `Result<PathBuf, String>` - The normalized path. It is not checked to be an existing folder:
+///   it can be missing, or it can be a file, for example for a missing "other.sav" directly under
+///   an existing file.
 pub fn normalize_to_directory(path: &Path) -> Result<PathBuf, String> {
     if path.is_file() || (!path.exists() && path.extension().is_some()) {
         path.parent()
