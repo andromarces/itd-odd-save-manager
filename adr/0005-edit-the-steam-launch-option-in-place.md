@@ -34,5 +34,6 @@ Rejected:
 ## Links
 
 - Implementing issue: https://github.com/andromarces/itd-odd-save-manager/issues/370
+- Pull request: https://github.com/andromarces/itd-odd-save-manager/pull/372
 - Follow-up issue: https://github.com/andromarces/itd-odd-save-manager/issues/371
 - Code: [`steam_launch.rs`](../src-tauri/src/steam_launch.rs), [`steamLaunch.ts`](../src/ui/steamLaunch.ts), [`hooks.nsh`](../src-tauri/windows/hooks.nsh)
