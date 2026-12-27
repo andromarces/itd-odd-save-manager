@@ -389,6 +389,70 @@ describe("setupSteamLaunch", () => {
     expect(vi.mocked(invoke)).not.toHaveBeenCalledWith("get_steam_launch", { account: "" });
   });
 
+  // Requirement: focus during the first account list request causes one new account list request
+  // when the older request fails, then reads the selected account state.
+  it("retries the account list once when focus arrives during the first failed request", async () => {
+    let finishAccounts: (error: Error) => void = () => {};
+    let accountCalls = 0;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts") {
+        accountCalls++;
+        if (accountCalls === 1)
+          return new Promise((_resolve, reject) => {
+            finishAccounts = reject;
+          });
+        return Promise.resolve(ONE);
+      }
+      if (command === "get_steam_launch") return Promise.resolve("off");
+      return Promise.resolve(ONE);
+    });
+    const elements = renderAppShell();
+    const pending = setupSteamLaunch(elements);
+    await vi.waitFor(() => expect(accountCalls).toBe(1));
+    window.dispatchEvent(new Event("focus"));
+    finishAccounts(new Error("Steam was not found"));
+    await pending;
+    await vi.waitFor(() => expect(accountCalls).toBe(2));
+    await vi.waitFor(() => expect(elements.steamLaunchCheck.disabled).toBe(false));
+    expect(elements.steamLaunchCheck.checked).toBe(false);
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("get_steam_launch", { account: "1" });
+    expect(accountCalls).toBe(2);
+  });
+
+  // Requirement: focus during a retried account list request causes one new account list request
+  // when that retry fails, then reads the selected account state.
+  it("retries the account list once when focus arrives during a failed retry", async () => {
+    let finishRetry: (error: Error) => void = () => {};
+    let accountCalls = 0;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts") {
+        accountCalls++;
+        if (accountCalls === 1) return Promise.reject("Steam was not found");
+        if (accountCalls === 2)
+          return new Promise((_resolve, reject) => {
+            finishRetry = reject;
+          });
+        return Promise.resolve(ONE);
+      }
+      if (command === "get_steam_launch") return Promise.resolve("off");
+      return Promise.resolve(ONE);
+    });
+    const elements = renderAppShell();
+    await setupSteamLaunch(elements);
+    expect(elements.steamLaunchCheck.disabled).toBe(true);
+    expect(accountCalls).toBe(1);
+
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(accountCalls).toBe(2));
+    window.dispatchEvent(new Event("focus"));
+    finishRetry(new Error("Steam was not found"));
+    await vi.waitFor(() => expect(accountCalls).toBe(3));
+    await vi.waitFor(() => expect(elements.steamLaunchCheck.disabled).toBe(false));
+    expect(elements.steamLaunchCheck.checked).toBe(false);
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("get_steam_launch", { account: "1" });
+    expect(accountCalls).toBe(3);
+  });
+
   // Requirement: a reply to a read that started before an edit does not change the display after the
   // edit completes.
   it("ignores a read reply that arrives after an edit", async () => {

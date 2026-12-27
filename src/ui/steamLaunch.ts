@@ -36,82 +36,113 @@ export async function setupSteamLaunch({
     hint.textContent = getInvokeErrorMessage(error);
   }
 
-  let busy = false;
-  let refreshPending = false;
-  let loadId = 0;
-  let accountsLoaded = false;
-  let accountsPromise: Promise<boolean> | null = null;
+  const CANCELED = Symbol("canceled");
+  type Canceled = typeof CANCELED;
+  type Answer<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
-  async function loadAccounts(): Promise<boolean> {
-    if (accountsPromise) return accountsPromise;
-    accountsPromise = (async () => {
+  let busy = false;
+  let refreshNeeded = false;
+  let running = false;
+  let activeRun: Promise<void> | null = null;
+  let cancelRequest: (() => void) | null = null;
+  let readAccount: string | null = null;
+  let restoreReadFocus: (() => void) | null = null;
+  let accountsLoaded = false;
+
+  // A newer event can cancel the wait; a reply that arrives later is ignored.
+  async function attempt<T>(request: Promise<T>): Promise<Answer<T> | Canceled> {
+    let cancel: () => void = () => {};
+    const canceled = new Promise<Canceled>((resolve) => {
+      cancel = () => resolve(CANCELED);
+    });
+    cancelRequest = cancel;
+    try {
+      return await Promise.race([
+        request.then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        ),
+        canceled,
+      ]);
+    } finally {
+      if (cancelRequest === cancel) cancelRequest = null;
+    }
+  }
+
+  // Runs one refresh at a time. An event during a request makes its result stale, so the pass
+  // repeats. A save pauses the runner and runs it again after the save and its alert.
+  async function runRefresh(): Promise<void> {
+    if (running) return activeRun ?? Promise.resolve();
+    running = true;
+    const run = (async () => {
       try {
-        const accounts = await invoke<SteamAccount[]>("get_steam_accounts");
-        accountSelect.replaceChildren(
-          ...accounts.map(({ id, name }) => new Option(`${name} (${id})`, id)),
-        );
-        accountRow.hidden = accounts.length < 2;
-        accountsLoaded = true;
-        return true;
-      } catch (error) {
-        accountsLoaded = false;
-        showUnknown(error);
-        return false;
+        while (refreshNeeded && !busy) {
+          refreshNeeded = false;
+          if (!accountsLoaded) {
+            const result = await attempt(invoke<SteamAccount[]>("get_steam_accounts"));
+            if (result === CANCELED) continue;
+            if (!result.ok) {
+              if (refreshNeeded) continue;
+              box.disabled = true;
+              accountSelect.disabled = false;
+              showUnknown(result.error);
+              return;
+            }
+            accountSelect.replaceChildren(
+              ...result.value.map(({ id, name }) => new Option(`${name} (${id})`, id)),
+            );
+            accountRow.hidden = result.value.length < 2;
+            accountsLoaded = true;
+            refreshNeeded = false;
+          }
+          const account = accountSelect.value;
+          if (!account) {
+            box.disabled = true;
+            accountSelect.disabled = false;
+            return;
+          }
+          if (!restoreReadFocus) restoreReadFocus = holdFocus(accountSelect);
+          box.disabled = true;
+          accountSelect.disabled = true;
+          readAccount = account;
+          const result = await attempt(invoke<SteamLaunch>("get_steam_launch", { account }));
+          readAccount = null;
+          if (result === CANCELED || refreshNeeded) {
+            if (busy && restoreReadFocus) {
+              restoreReadFocus();
+              restoreReadFocus = null;
+            }
+            continue;
+          }
+          if (result.ok) {
+            show(result.value);
+            box.disabled = false;
+          } else {
+            showUnknown(result.error);
+            box.disabled = true;
+          }
+          accountSelect.disabled = false;
+          restoreReadFocus();
+          restoreReadFocus = null;
+        }
       } finally {
-        accountsPromise = null;
+        if (restoreReadFocus) {
+          restoreReadFocus();
+          restoreReadFocus = null;
+        }
+        running = false;
+        activeRun = null;
       }
     })();
-    return accountsPromise;
+    activeRun = run;
+    return run;
   }
 
-  // Reads the launch state for `account` and updates the display only if `id` and the selected
-  // account still match. Returns whether the display updated.
-  async function readLaunch(account: string, id: number): Promise<boolean> {
-    try {
-      const state = await invoke<SteamLaunch>("get_steam_launch", { account });
-      if (id !== loadId || accountSelect.value !== account) return false;
-      show(state);
-      return true;
-    } catch (error) {
-      if (id !== loadId || accountSelect.value !== account) return false;
-      showUnknown(error);
-      return false;
-    }
-  }
-
-  async function load(): Promise<void> {
-    if (busy) {
-      refreshPending = true;
-      return;
-    }
-    if (!accountsLoaded) {
-      const ok = await loadAccounts();
-      if (busy) {
-        refreshPending = true;
-        return;
-      }
-      if (!ok) {
-        box.disabled = true;
-        accountSelect.disabled = false;
-        return;
-      }
-    }
-    const account = accountSelect.value;
-    if (!account) {
-      box.disabled = true;
-      accountSelect.disabled = false;
-      return;
-    }
-    const id = ++loadId;
-    const restoreFocus = holdFocus(accountSelect);
-    box.disabled = true;
-    accountSelect.disabled = true;
-    const ok = await readLaunch(account, id);
-    if (ok && id === loadId && !busy) box.disabled = false;
-    if (id === loadId && !busy) {
-      accountSelect.disabled = false;
-      restoreFocus();
-    }
+  function requestRefresh(): Promise<void> {
+    refreshNeeded = true;
+    if (readAccount !== null && accountSelect.value !== readAccount) cancelRequest?.();
+    if (busy) return activeRun ?? Promise.resolve();
+    return runRefresh();
   }
 
   async function save(): Promise<void> {
@@ -119,7 +150,7 @@ export async function setupSteamLaunch({
     const account = accountSelect.value;
     if (!account) return;
     busy = true;
-    loadId++;
+    cancelRequest?.();
     const enabled = box.checked;
     const restoreFocus = holdFocus(box);
     box.disabled = true;
@@ -136,21 +167,37 @@ export async function setupSteamLaunch({
           alertOnError: true,
           onError: async () => {
             failed = true;
-            readOk = await readLaunch(account, ++loadId);
+            const result = await attempt(invoke<SteamLaunch>("get_steam_launch", { account }));
+            if (result === CANCELED || accountSelect.value !== account) return;
+            if (result.ok) {
+              show(result.value);
+              readOk = true;
+            } else {
+              showUnknown(result.error);
+            }
           },
         },
       );
       if (state) {
-        show(state);
-        readOk = true;
+        if (accountSelect.value === account) {
+          show(state);
+          readOk = true;
+        }
       } else if (!failed) {
-        readOk = await readLaunch(account, ++loadId);
+        const result = await attempt(invoke<SteamLaunch>("get_steam_launch", { account }));
+        if (result !== CANCELED && accountSelect.value === account) {
+          if (result.ok) {
+            show(result.value);
+            readOk = true;
+          } else {
+            showUnknown(result.error);
+          }
+        }
       }
     } finally {
       busy = false;
-      if (refreshPending) {
-        refreshPending = false;
-        await load();
+      if (refreshNeeded) {
+        await runRefresh();
       } else {
         box.disabled = !readOk;
         accountSelect.disabled = false;
@@ -160,7 +207,7 @@ export async function setupSteamLaunch({
   }
 
   box.addEventListener("change", () => void save());
-  accountSelect.addEventListener("change", () => void load());
-  window.addEventListener("focus", () => void load());
-  await load();
+  accountSelect.addEventListener("change", () => void requestRefresh());
+  window.addEventListener("focus", () => void requestRefresh());
+  await requestRefresh();
 }
