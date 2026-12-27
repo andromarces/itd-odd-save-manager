@@ -124,19 +124,13 @@ pub(crate) fn backup_info_from_folder(
     };
     let metadata = match read_metadata() {
         Ok(metadata) => metadata,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            log::warn!(
-                "Skipping backup folder {:?} because main save is missing.",
-                path
-            );
-            return None;
-        }
         Err(e) => {
-            log::warn!(
-                "Skipping backup folder {:?} because main save cannot be read: {}",
-                path,
-                e
-            );
+            let reason = if e.kind() == std::io::ErrorKind::NotFound {
+                "is missing"
+            } else {
+                "cannot be read"
+            };
+            log::warn!("Skipping backup folder {path:?} because main save {reason}: {e}");
             return None;
         }
     };

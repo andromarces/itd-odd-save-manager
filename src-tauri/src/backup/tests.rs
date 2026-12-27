@@ -121,7 +121,7 @@ fn test_listing_skips_a_folder_whose_main_save_cannot_be_read() {
     );
     for (folder, reason) in [
         (&unreadable, "injected read failure"),
-        (&missing, "main save is missing"),
+        (&missing, "main save is missing: "),
     ] {
         let name = folder_name(folder);
         let named: Vec<_> = entries
@@ -130,6 +130,7 @@ fn test_listing_skips_a_folder_whose_main_save_cannot_be_read() {
             .collect();
         assert_eq!(named.len(), 1, "{entries:#?}");
         assert!(named[0].1.contains(reason), "{entries:#?}");
+        assert!(!named[0].1.ends_with(": "), "{entries:#?}");
     }
 }
 

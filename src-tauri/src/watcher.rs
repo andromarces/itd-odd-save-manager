@@ -321,24 +321,32 @@ mod tests {
     use tempfile::tempdir;
 
     /// Requirement: the backup limit does not delete a folder that the listing skips because its
-    /// main save cannot be read, and still deletes an old listed backup of the same game.
-    /// Not redundant: no other test applies the limit next to a skipped folder.
+    /// main save metadata cannot be read, and still deletes old listed backups of that game and of
+    /// another game in the batch.
+    /// Not redundant: no other test applies the limit of one or two games next to a skipped folder.
     #[test]
     fn test_limit_keeps_a_skipped_folder() {
         let dir = tempdir().unwrap();
         let save_dir = dir.path();
-        std::fs::write(save_dir.join("gamesave_0.sav"), "new data").unwrap();
         let backup_root = ensure_backup_root(save_dir).unwrap();
-        let [skipped, old, recent] = [2019, 2020, 2021].map(|year| {
-            let folder = backup_root.join(format!("Game 1 - 01-Jan-{year} 10-00-00 AM"));
+        let backup = |game: u32, year: u32| {
+            let save = format!("gamesave_{game}.sav");
+            std::fs::write(save_dir.join(&save), "new data").unwrap();
+            let folder = backup_root.join(format!("Game {} - 01-Jan-{year} 10-00-00 AM", game + 1));
             std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("gamesave_0.sav"), "old").unwrap();
+            std::fs::write(folder.join(save), "old").unwrap();
             std::fs::write(folder.join(".hash"), format!("old-{year}")).unwrap();
             folder
-        });
+        };
+        let [skipped, old, recent] = [2019, 2020, 2021].map(|year| backup(0, year));
+        let [other_old, other_recent] = [2020, 2021].map(|year| backup(1, year));
 
         let _fail = failing_reads::inject(&skipped.join("gamesave_0.sav"), 0, usize::MAX);
-        assert!(perform_batch_backups(save_dir, &mut HashSet::from([0]), 2));
+        assert!(perform_batch_backups(
+            save_dir,
+            &mut HashSet::from([0, 1]),
+            2
+        ));
 
         assert!(
             skipped.exists(),
@@ -346,6 +354,8 @@ mod tests {
         );
         assert!(!old.exists(), "the limit still prunes the listed backups");
         assert!(recent.exists());
+        assert!(!other_old.exists(), "the limit applies to the other game");
+        assert!(other_recent.exists());
     }
 
     /// Requirement: a batch removes staging folders that a crash left behind, and nothing else.
