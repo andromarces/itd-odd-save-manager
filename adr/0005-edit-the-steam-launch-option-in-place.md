@@ -29,8 +29,10 @@ Rejected:
 
 - A change of the Steam file format can disable the checkbox. The launch option can still be set by hand.
 - After the app is moved, deleted, or uninstalled, the game does not start from Steam until the launch option is cleared or updated. The app shows a hint, and the uninstaller shows a reminder.
+- Steam tracks the app as a process of the game. Until the app closes, Steam shows the game as running and does not start its exit sync of the cloud saves, and **Stop** in Steam ends the app by force. The hint and the README recommend **Close app when game exits**. Issue #371 examines if the app can run outside this tracking.
 
 ## Links
 
 - Implementing issue: https://github.com/andromarces/itd-odd-save-manager/issues/370
+- Follow-up issue: https://github.com/andromarces/itd-odd-save-manager/issues/371
 - Code: [`steam_launch.rs`](../src-tauri/src/steam_launch.rs), [`steamLaunch.ts`](../src/ui/steamLaunch.ts), [`hooks.nsh`](../src-tauri/windows/hooks.nsh)

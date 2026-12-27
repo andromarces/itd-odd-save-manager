@@ -45,6 +45,8 @@ To set the option by hand instead, open the game's Properties in Steam and set t
 
 `"C:\Path\To\ITD ODD Save Manager\ITD ODD Save Manager.exe" %command%`
 
+Steam treats the save manager as part of the game that it started. Until the save manager closes, Steam shows the game as running and does not start its exit sync of the cloud saves, and **Stop** in Steam ends the save manager by force. To prevent this, also select **Close app when game exits**.
+
 ### Steam Cloud Saves
 
 If no existing save is detected in the local folder, disable Steam Cloud for this game and copy the Steam Cloud save files to the local folder before launching the game.
