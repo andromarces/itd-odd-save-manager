@@ -5,7 +5,7 @@ import process from "node:process";
 /**
  * Compares the app versions of the three manifests, and the tag of a tag build with them.
  * Release file names take the app version, so a release needs all of them equal.
- * Uses Node built-ins only, because the release job runs it before any install.
+ * Uses Node built-ins only, because the release job runs it before the dependency install.
  *
  * @param {object} input
  * @param {string} input.packageJson Contents of package.json.
