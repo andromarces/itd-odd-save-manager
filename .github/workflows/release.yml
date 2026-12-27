@@ -25,7 +25,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # First, so a wrong tag or version fails before any setup or build.
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      # Before the other setup, the install, and the build, so a wrong tag or version fails early.
       - name: Check release version
         run: node scripts/check-release-version.mjs
 
@@ -37,10 +42,6 @@ jobs:
         with:
           install: false
           node-version-file: false
-      - name: Setup Node
-        uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
 
       - name: Install Frontend Dependencies
         run: pnpm install --frozen-lockfile
