@@ -183,6 +183,140 @@ describe("setupSteamLaunch", () => {
     expect(box.checked).toBe(true);
   });
 
+  // Requirement: focus during a delayed successful save runs one refresh after the save ends, and
+  // several focus events during that save still cause one refresh.
+  it("runs one refresh after a save that receives focus while pending", async () => {
+    stubBackend(ONE, { 1: "on" });
+    const elements = renderAppShell();
+    const box = elements.steamLaunchCheck;
+    await setupSteamLaunch(elements);
+    expect(box.checked).toBe(true);
+
+    let finish = (_state: string): void => {};
+    let reads = 0;
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "get_steam_accounts") return Promise.resolve(ONE);
+      if (command === "set_steam_launch")
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      if (command === "get_steam_launch") {
+        reads++;
+        return Promise.resolve("off");
+      }
+      return Promise.resolve(ONE);
+    });
+
+    box.click();
+    expect(box.disabled).toBe(true);
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    expect(reads).toBe(0);
+    expect(box.disabled).toBe(true);
+
+    finish("on");
+    await vi.waitFor(() => expect(reads).toBe(1));
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(reads).toBe(1);
+    expect(box.checked).toBe(false);
+  });
+
+  // Requirement: focus during the recovery read after a failed save runs one refresh after the save
+  // ends, whether that recovery read succeeds or fails.
+  it.each(["other_copy", new Error("The Steam settings file cannot be read.")])(
+    "runs one refresh after focus during the recovery read (%s)",
+    async (recovery) => {
+      stubBackend(ONE, { 1: "on" });
+      const elements = renderAppShell();
+      const box = elements.steamLaunchCheck;
+      await setupSteamLaunch(elements);
+      expect(box.checked).toBe(true);
+
+      let finishRecovery: (value: unknown) => void = () => {};
+      let reads = 0;
+      vi.mocked(invoke).mockImplementation((command: string) => {
+        if (command === "get_steam_accounts") return Promise.resolve(ONE);
+        if (command === "set_steam_launch")
+          return Promise.reject(
+            "The Steam settings file changed while this app was reading it. Try again.",
+          );
+        if (command === "get_steam_launch") {
+          reads++;
+          if (reads === 1)
+            return new Promise((resolve, reject) => {
+              finishRecovery = (value) =>
+                value instanceof Error ? reject(value.message) : resolve(value as string);
+            });
+          return Promise.resolve("off");
+        }
+        return Promise.resolve(ONE);
+      });
+
+      box.click();
+      await vi.waitFor(() => expect(reads).toBe(1));
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+      expect(reads).toBe(1);
+
+      finishRecovery(recovery);
+      await vi.waitFor(() => expect(reads).toBe(2), { timeout: 3000 });
+      await vi.waitFor(() => expect(box.disabled).toBe(false));
+      expect(reads).toBe(2);
+      expect(box.checked).toBe(false);
+      expect(elements.steamLaunchHint.textContent).toContain("Exit Steam");
+      expect(alert).toHaveBeenCalledWith(
+        expect.stringContaining("The Steam settings file changed while this app was reading it."),
+      );
+    },
+  );
+
+  // Requirement: focus while the failed-save error alert is open runs one refresh after the alert
+  // closes, whether the recovery read before the alert succeeded or failed.
+  it.each(["off", new Error("The Steam settings file cannot be read.")])(
+    "runs one refresh after focus while the save error alert is open (%s)",
+    async (recovery) => {
+      stubBackend(ONE, { 1: "on" });
+      const elements = renderAppShell();
+      const box = elements.steamLaunchCheck;
+      await setupSteamLaunch(elements);
+      expect(box.checked).toBe(true);
+
+      let reads = 0;
+      let alerts = 0;
+      vi.mocked(alert).mockImplementation(() => {
+        alerts++;
+        window.dispatchEvent(new Event("focus"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      vi.mocked(invoke).mockImplementation((command: string) => {
+        if (command === "get_steam_accounts") return Promise.resolve(ONE);
+        if (command === "set_steam_launch")
+          return Promise.reject(
+            "The Steam settings file changed while this app was reading it. Try again.",
+          );
+        if (command === "get_steam_launch") {
+          reads++;
+          if (reads === 1)
+            return recovery instanceof Error
+              ? Promise.reject(recovery.message)
+              : Promise.resolve(recovery);
+          return Promise.resolve("on");
+        }
+        return Promise.resolve(ONE);
+      });
+
+      box.click();
+      await vi.waitFor(() => expect(reads).toBe(2), { timeout: 3000 });
+      expect(alerts).toBe(1);
+      await vi.waitFor(() => expect(box.disabled).toBe(false));
+      expect(reads).toBe(2);
+      expect(box.checked).toBe(true);
+      expect(alert).toHaveBeenCalledWith(
+        expect.stringContaining("The Steam settings file changed while this app was reading it."),
+      );
+    },
+  );
+
   // Requirement: an old reply for one account does not overwrite the account that is selected now.
   it("ignores a stale account reply after the selection changes", async () => {
     stubBackend(TWO, { 1: "on", 2: "on" });
