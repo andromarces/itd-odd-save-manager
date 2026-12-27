@@ -68,7 +68,15 @@ fn ignore_tz_variable() {
 pub fn run() {
     // Check for wrapper mode (Steam Launch Options: "Manager.exe" %command%). First, so that the
     // wrapped game inherits the environment unchanged.
-    let launched_via_wrapper = wrapper_launch::maybe_launch_from_wrapper_args();
+    let (skip_auto_launch, deferred_wrapper_log, wrapper_launch_pending) =
+        match wrapper_launch::maybe_launch_from_wrapper_args() {
+            wrapper_launch::WrapperLaunchAction::ExitWrapper => return,
+            wrapper_launch::WrapperLaunchAction::RunApp {
+                skip_auto_launch,
+                deferred_log,
+                wrapper_launch_pending,
+            } => (skip_auto_launch, deferred_log, wrapper_launch_pending),
+        };
 
     // Before a thread starts and before the first use of `jiff`.
     #[cfg(windows)]
@@ -90,6 +98,14 @@ pub fn run() {
             }
             let (startup_messages, auto_launch_game) = startup_rx.try_recv()?;
             startup_log::replay(startup_messages);
+            // A second start ended by the single-instance plugin before setup never reaches this;
+            // its failure diagnostic stays in the early debug output.
+            if let Some(entry) = deferred_wrapper_log {
+                match entry.level {
+                    wrapper_launch::WrapperLogLevel::Error => log::error!("{}", entry.message),
+                    wrapper_launch::WrapperLogLevel::Warn => log::warn!("{}", entry.message),
+                }
+            }
 
             // Set before the frontend can start the watcher.
             let app_handle = app.handle().clone();
@@ -103,10 +119,10 @@ pub fn run() {
             tray::create_tray(app.handle())?;
 
             // Start Game Monitor
-            game_manager::start_monitor(app.handle().clone());
+            game_manager::start_monitor(app.handle().clone(), wrapper_launch_pending);
 
             // Auto Launch Game if enabled (skip if already launched via wrapper)
-            if auto_launch_game && !launched_via_wrapper {
+            if auto_launch_game && !skip_auto_launch {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(1));

@@ -45,7 +45,7 @@ To set the option by hand instead, open the game's Properties in Steam and set t
 
 `"C:\Path\To\ITD ODD Save Manager\ITD ODD Save Manager.exe" %command%`
 
-Steam treats the save manager as part of the game that it started. Until the save manager closes, Steam shows the game as running and does not start its exit sync of the cloud saves, and **Stop** in Steam ends the save manager by force. To prevent this, also select **Close app when game exits**.
+In a normal wrapper start, the app hands its window to a detached process through `explorer.exe` and exits the wrapper process, so Steam tracks only the game: the cloud save exit sync runs when the game exits, and **Stop** in Steam does not close the save manager. When the app runs elevated, its elevation cannot be determined, or the detached handoff fails after the game starts, it stays in the Steam wrapper process. Then Steam treats the save manager as part of the game: until it closes, Steam shows the game as running and does not start its exit sync of the cloud saves, and **Stop** in Steam ends the save manager by force. To prevent this in that case, also select **Close app when game exits**.
 
 ### Steam Cloud Saves
 

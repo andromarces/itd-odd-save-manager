@@ -9,7 +9,7 @@ type SteamLaunchElements = Pick<
 >;
 
 const HINT =
-  "Exit Steam before you change this. Clear it before you move, delete, or uninstall this app, or the game will not start from Steam. Steam shows the game as running until this app closes, so also select 'Close app when game exits'.";
+  "Exit Steam before you change this. Clear it before you move, delete, or uninstall this app, or the game will not start from Steam. If the app stays in the Steam wrapper process, Steam shows the game as running until this app closes, so also select 'Close app when game exits'.";
 const OTHER_COPY_HINT =
   "Steam starts another copy of this app. Exit Steam and select this to use this copy.";
 const READING_HINT = "Reading the Steam launch option.";

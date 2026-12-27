@@ -29,11 +29,11 @@ Rejected:
 
 - A change of the Steam file format can disable the checkbox. The launch option can still be set by hand.
 - After the app is moved, deleted, or uninstalled, the game does not start from Steam until the launch option is cleared or updated. The app shows a hint. The uninstaller shows a reminder for an interactive normal uninstall; silent mode skips it. The NSIS installer runs the old uninstaller in place from `$INSTDIR` (including an interactive upgrade that uses "Uninstall before installing" and a same-version "Uninstall" inside the installer), so no reminder is shown when `$EXEDIR == $INSTDIR`. `/UPDATE` and `/P` also skip the reminder.
-- Steam tracks the app as a process of the game. Until the app closes, Steam shows the game as running and does not start its exit sync of the cloud saves, and **Stop** in Steam ends the app by force. The hint and the README recommend **Close app when game exits**. Issue #371 examines if the app can run outside this tracking.
+- Steam tracks the app as a process of the game when the app stays in the Steam wrapper process: when it runs elevated, its elevation cannot be determined, or the detached handoff fails after the game starts. Then, until the app closes, Steam shows the game as running and does not start its exit sync of the cloud saves, and **Stop** in Steam ends the app by force. The hint and the README recommend **Close app when game exits** for that case. PR #373 keeps the app outside Steam process tracking in the normal detached wrapper start.
 
 ## Links
 
 - Implementing issue: https://github.com/andromarces/itd-odd-save-manager/issues/370
 - Pull request: https://github.com/andromarces/itd-odd-save-manager/pull/372
-- Follow-up issue: https://github.com/andromarces/itd-odd-save-manager/issues/371
+- Follow-up issue (resolved by PR #373): https://github.com/andromarces/itd-odd-save-manager/issues/371
 - Code: [`steam_launch.rs`](../src-tauri/src/steam_launch.rs), [`steamLaunch.ts`](../src/ui/steamLaunch.ts), [`hooks.nsh`](../src-tauri/windows/hooks.nsh)
