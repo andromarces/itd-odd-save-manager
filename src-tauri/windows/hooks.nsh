@@ -1,4 +1,7 @@
-; An update keeps the path of the app, so the Steam launch option stays valid.
+; An in-place update keeps the app path, so the Steam launch option stays valid. The uninstaller
+; skips this reminder for /UPDATE and /P. An interactive upgrade that uses "Uninstall before
+; installing" runs the old uninstaller without /UPDATE or /P, so the reminder shows; Cancel aborts
+; that uninstall and returns the installer to the previous-installation page.
 !macro NSIS_HOOK_PREUNINSTALL
   ${If} $UpdateMode <> 1
   ${AndIf} $PassiveMode <> 1

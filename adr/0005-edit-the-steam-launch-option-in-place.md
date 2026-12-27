@@ -13,8 +13,8 @@ Steam starts the app with the game only through the launch option `"<app>" %comm
 A checkbox sets and clears the launch option in `localconfig.vdf`.
 
 - The Steam file is the only stored state. The app settings do not hold it.
-- The app refuses a change while `steam.exe` runs. It does not close Steam.
-- Only the bytes of the value change. The app parses the whole file first and refuses a file with an unexpected format.
+- The app refuses a change while `steam.exe` runs. Before the replacement it checks again that Steam is not running and that the file still equals the snapshot it read. Steam can still start or write the file in the interval between that check and the rename; the app cannot close that interval without a lock that Steam honors. It does not close Steam.
+- Only the launch option value changes. If the game block has no `LaunchOptions` key, the app adds that key (using the file's line ending). A later clear leaves an empty key, which has the same effect in Steam as no key. The app parses the whole file first and refuses a file with an unexpected format, including a duplicate or block-valued item on the path to the value.
 - Before each change, the app copies the file to `localconfig.vdf.itd-odd-save-manager.bak`, which replaces the earlier copy.
 - Existing flags of the game stay. A command of another program is refused.
 - With several accounts, the user selects one. A change goes to the account whose state shows. The account whose file changed last is selected first. In a checked file of a current Steam version, `loginusers.vdf` had no `MostRecent` entry.
@@ -28,7 +28,7 @@ Rejected:
 ## Consequences
 
 - A change of the Steam file format can disable the checkbox. The launch option can still be set by hand.
-- After the app is moved, deleted, or uninstalled, the game does not start from Steam until the launch option is cleared or updated. The app shows a hint, and the uninstaller shows a reminder.
+- After the app is moved, deleted, or uninstalled, the game does not start from Steam until the launch option is cleared or updated. The app shows a hint. The uninstaller shows a reminder for an interactive uninstall. An uninstaller started with `/UPDATE`, `/P`, or silent mode does not wait for it. An interactive upgrade that uses "Uninstall before installing" runs the old uninstaller without `/UPDATE` or `/P`, so the reminder shows; Cancel aborts that uninstall and returns the installer to the previous-installation page.
 - Steam tracks the app as a process of the game. Until the app closes, Steam shows the game as running and does not start its exit sync of the cloud saves, and **Stop** in Steam ends the app by force. The hint and the README recommend **Close app when game exits**. Issue #371 examines if the app can run outside this tracking.
 
 ## Links

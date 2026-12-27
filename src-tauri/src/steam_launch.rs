@@ -175,7 +175,8 @@ fn read_state(config: &Path, exe: &str) -> Result<SteamLaunch, String> {
 
 /// Writes the launch option if it differs, after a copy of the old file to
 /// `localconfig.vdf.itd-odd-save-manager.bak`, and returns the state read from the file.
-// known-limit: Steam can start between the process check and the write, and then drop the change
+// known-limit: Steam can start or write the file in the interval between the final check and the
+// rename. The app cannot close that interval without a lock that Steam honors.
 fn change(
     config: &Path,
     exe: &str,
@@ -190,6 +191,16 @@ fn change(
     if text != option.text {
         if running {
             return Err("Steam is running. Exit Steam, then try again.".to_string());
+        }
+        if steam_is_running()? {
+            return Err("Steam is running. Exit Steam, then try again.".to_string());
+        }
+        let current = read_config(config)?;
+        if current != old {
+            return Err(
+                "The Steam settings file changed while this app was reading it. Try again."
+                    .to_string(),
+            );
         }
         replace_file(&config.with_extension("vdf.itd-odd-save-manager.bak"), &old)
             .map_err(|e| format!("The Steam settings file cannot be copied: {e}"))?;
@@ -253,11 +264,19 @@ struct Found {
     block_start: Option<usize>,
 }
 
-/// Finds the first `key` in the block at `path`. Names match without case. Fails for a file that is
-/// not made only of quoted strings and balanced blocks.
+/// Finds `key` in the block at `path`. Names match without case. Fails for a file that is not
+/// made only of quoted strings and balanced blocks, or that has a duplicate or block-valued item on
+/// the path to the value.
 fn find_value(vdf: &[u8], path: &[&str], key: &str) -> Result<Found, String> {
     let in_block = |blocks: &[&[u8]]| {
         blocks.len() == path.len()
+            && blocks
+                .iter()
+                .zip(path)
+                .all(|(block, name)| block.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    let on_path = |blocks: &[&[u8]]| {
+        blocks.len() < path.len()
             && blocks
                 .iter()
                 .zip(path)
@@ -270,6 +289,7 @@ fn find_value(vdf: &[u8], path: &[&str], key: &str) -> Result<Found, String> {
         value: None,
         block_start: None,
     };
+    let mut seen_path = vec![false; path.len()];
     let mut i = 0;
     while let Some(byte) = vdf.get(i) {
         i += 1;
@@ -286,10 +306,15 @@ fn find_value(vdf: &[u8], path: &[&str], key: &str) -> Result<Found, String> {
                 match name.take() {
                     None => name = Some(&vdf[start..i]),
                     Some(name) => {
-                        if found.value.is_none()
-                            && name.eq_ignore_ascii_case(key.as_bytes())
-                            && in_block(&blocks)
+                        if on_path(&blocks)
+                            && name.eq_ignore_ascii_case(path[blocks.len()].as_bytes())
                         {
+                            return Err(damaged());
+                        }
+                        if name.eq_ignore_ascii_case(key.as_bytes()) && in_block(&blocks) {
+                            if found.value.is_some() {
+                                return Err(damaged());
+                            }
                             found.value = Some(start..i);
                         }
                     }
@@ -297,8 +322,21 @@ fn find_value(vdf: &[u8], path: &[&str], key: &str) -> Result<Found, String> {
                 i += 1;
             }
             b'{' => {
-                blocks.push(name.take().ok_or_else(damaged)?);
-                if found.block_start.is_none() && in_block(&blocks) {
+                let block_name = name.take().ok_or_else(damaged)?;
+                if block_name.eq_ignore_ascii_case(key.as_bytes()) && in_block(&blocks) {
+                    return Err(damaged());
+                }
+                if on_path(&blocks)
+                    && block_name.eq_ignore_ascii_case(path[blocks.len()].as_bytes())
+                {
+                    let level = blocks.len();
+                    if seen_path[level] {
+                        return Err(damaged());
+                    }
+                    seen_path[level] = true;
+                }
+                blocks.push(block_name);
+                if in_block(&blocks) {
                     found.block_start = Some(i);
                 }
             }
@@ -342,15 +380,23 @@ impl LaunchOption {
         })
     }
 
-    /// Returns `vdf` with the launch option `text`. Each other byte stays the same.
+    /// Returns `vdf` with the launch option `text`. Each other byte stays the same. A new key uses
+    /// the line end of the file. Clearing an added key leaves an empty value.
     fn replaced(&self, vdf: &[u8], text: &str) -> Vec<u8> {
         let text = escape(text);
         let (range, text) = match &self.value {
             Some(range) => (range.clone(), text),
-            None => (
-                self.block_start..self.block_start,
-                format!("\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"{text}\""),
-            ),
+            None => {
+                let line_end = if vdf.windows(2).any(|w| w == b"\r\n") {
+                    "\r\n"
+                } else {
+                    "\n"
+                };
+                (
+                    self.block_start..self.block_start,
+                    format!("{line_end}\t\t\t\t\t\t\"LaunchOptions\"\t\t\"{text}\""),
+                )
+            }
         };
         [&vdf[..range.start], text.as_bytes(), &vdf[range.end..]].concat()
     }
@@ -432,7 +478,7 @@ mod tests {
     }
 
     /// Requirement: a change edits only the launch option of the game, keeps its flags, and keeps a
-    /// copy of the old file. The only check of the bytes that a change writes.
+    /// copy of the old file.
     #[test]
     fn change_edits_only_the_launch_option() {
         let wrapped_flags = format!("{WRAPPED} -dx12 -name \\\"a b\\\"");
@@ -478,6 +524,60 @@ mod tests {
             assert_eq!(fs::read(copy).unwrap(), before);
             assert_eq!(file_count(&dir), 2);
         }
+    }
+
+    /// Requirement: a new line uses the line end of the file, and a clear leaves the same effect
+    /// as the original value. No-key and command-only forms keep their Steam effect after a round trip.
+    #[test]
+    fn added_line_keeps_file_line_end_and_clear_keeps_effect() {
+        let crlf = |bytes: Vec<u8>| -> Vec<u8> {
+            let mut out = Vec::with_capacity(bytes.len());
+            for b in bytes {
+                if b == b'\n' {
+                    out.extend_from_slice(b"\r\n");
+                } else {
+                    out.push(b);
+                }
+            }
+            out
+        };
+        let before = crlf(vdf(""));
+        let (dir, path) = write_config(&before);
+        let state = change(&path, EXE, true, || Ok(false)).unwrap();
+        assert_eq!(state, SteamLaunch::On);
+        let enabled = fs::read(&path).unwrap();
+        let enabled_text = String::from_utf8_lossy(&enabled).into_owned();
+        assert!(
+            enabled_text.contains("\r\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\""),
+            "added line must use CRLF: {enabled_text:?}"
+        );
+        let bare = "\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"";
+        let cr = "\r\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"";
+        assert!(
+            enabled_text.matches(bare).count() == enabled_text.matches(cr).count(),
+            "added line must not use a bare LF: {enabled_text:?}"
+        );
+
+        let state = change(&path, EXE, false, || Ok(false)).unwrap();
+        assert_eq!(state, SteamLaunch::Off);
+        let cleared = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+        // Clearing leaves an empty LaunchOptions key (same effect as no key).
+        assert!(
+            cleared.contains("\"LaunchOptions\"\t\t\"\""),
+            "clear should leave an empty key: {cleared:?}"
+        );
+        assert!(!cleared.contains("\r\r\n"), "no doubled CR: {cleared:?}");
+        let copy = dir.path().join("localconfig.vdf.itd-odd-save-manager.bak");
+        assert_eq!(fs::read(copy).unwrap(), enabled);
+
+        // %command% -windowed round trip: effect stays Off, exact command form is not restored.
+        let (_dir2, path2) = write_config(&with_options("%command% -windowed"));
+        let on = change(&path2, EXE, true, || Ok(false)).unwrap();
+        assert_eq!(on, SteamLaunch::On);
+        let off = change(&path2, EXE, false, || Ok(false)).unwrap();
+        assert_eq!(off, SteamLaunch::Off);
+        let text = LaunchOption::find(&fs::read(&path2).unwrap()).unwrap().text;
+        assert_eq!(text, "-windowed");
     }
 
     /// Requirement: a request that changes nothing writes nothing, also while Steam runs. The only
@@ -533,6 +633,45 @@ mod tests {
         }
     }
 
+    /// Requirement: a change is refused when Steam starts or the settings file changes before the
+    /// replacement, so the app does not overwrite a newer Steam write.
+    #[test]
+    fn change_is_refused_when_steam_starts_or_file_changes_before_replacement() {
+        // Steam starts between the first check and the replacement.
+        let before = with_options("-dx12");
+        let (dir, path) = write_config(&before);
+        let calls = std::cell::Cell::new(0u32);
+        let error = change(&path, EXE, true, || {
+            let n = calls.get() + 1;
+            calls.set(n);
+            Ok(n > 1)
+        })
+        .unwrap_err();
+        assert!(error.contains("Exit Steam"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(file_count(&dir), 1);
+
+        // The file changes between the read and the replacement.
+        let before = with_options("-dx12");
+        let (dir, path) = write_config(&before);
+        let changed_by_steam = with_options("-dx12 -new");
+        let calls = std::cell::Cell::new(0u32);
+        let path_for_closure = path.clone();
+        let changed_for_closure = changed_by_steam.clone();
+        let error = change(&path, EXE, true, || {
+            let n = calls.get() + 1;
+            calls.set(n);
+            if n > 1 {
+                fs::write(&path_for_closure, &changed_for_closure).unwrap();
+            }
+            Ok(false)
+        })
+        .unwrap_err();
+        assert!(error.contains("changed"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), changed_by_steam);
+        assert_eq!(file_count(&dir), 1);
+    }
+
     /// Requirement: the state tells this app, another copy, and no copy apart. The change test reads
     /// only the states that follow a change.
     #[test]
@@ -586,6 +725,60 @@ mod tests {
         );
         for id in ["", "..", "../2", "2/../3"] {
             assert!(config_path(steam.path(), id).is_err(), "{id}");
+        }
+    }
+
+    /// Requirement: a duplicate or block-valued item on the path to the launch option is refused,
+    /// so the app never edits the wrong copy or adds a second one.
+    #[test]
+    fn unexpected_structure_on_the_path_is_refused() {
+        let game = format!(
+            "\t\t\t\t\t\"2239710\"\n\t\t\t\t\t{{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"{WRAPPED}\"\n\t\t\t\t\t}}\n"
+        );
+        let game_block = |body: &str| {
+            format!(
+                "\"UserLocalConfigStore\"\n{{\n\t\"Software\"\n\t{{\n\t\t\"Valve\"\n\t\t{{\n\t\t\t\"Steam\"\n\t\t\t{{\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n{body}\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n}}\n"
+            )
+            .into_bytes()
+        };
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "duplicate LaunchOptions key",
+                game_block(&format!(
+                    "{game}\t\t\t\t\t\"2239710\"\n\t\t\t\t\t{{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"-dx12\"\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"-other\"\n\t\t\t\t\t}}\n"
+                )),
+            ),
+            (
+                "block-valued LaunchOptions",
+                game_block(
+                    "\t\t\t\t\t\"2239710\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LaunchOptions\"\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"inner\"\t\t\"x\"\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n",
+                ),
+            ),
+            (
+                "duplicate game block",
+                game_block(&format!("{game}{game}")),
+            ),
+            (
+                "duplicate apps block",
+                format!(
+                    "\"UserLocalConfigStore\"\n{{\n\t\"Software\"\n\t{{\n\t\t\"Valve\"\n\t\t{{\n\t\t\t\"Steam\"\n\t\t\t{{\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n{game}\t\t\t\t}}\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n{game}\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n}}\n"
+                )
+                .into_bytes(),
+            ),
+            (
+                "duplicate Steam block",
+                format!(
+                    "\"UserLocalConfigStore\"\n{{\n\t\"Software\"\n\t{{\n\t\t\"Valve\"\n\t\t{{\n\t\t\t\"Steam\"\n\t\t\t{{\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n{game}\t\t\t\t}}\n\t\t\t}}\n\t\t\t\"Steam\"\n\t\t\t{{\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n{game}\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n}}\n"
+                )
+                .into_bytes(),
+            ),
+        ];
+        for (name, contents) in &cases {
+            let (dir, path) = write_config(contents);
+            let error = change(&path, EXE, false, || Ok(false)).unwrap_err();
+            assert!(error.contains("unexpected format"), "{name}: {error}");
+            assert_eq!(&fs::read(&path).unwrap(), contents, "{name}");
+            assert_eq!(file_count(&dir), 1, "{name}");
         }
     }
 }

@@ -124,6 +124,51 @@ describe("setupSteamLaunch", () => {
     expect(document.activeElement).toBe(box);
   });
 
+  // Requirement: a manual Steam edit shows after the window gets focus, and a failed read can
+  // recover without changing the selected account.
+  it("reads the state again when the window gets focus", async () => {
+    stubBackend(TWO, { 1: new Error("Start the game once from Steam, then try again."), 2: "on" });
+    const elements = renderAppShell();
+    const { steamAccountSelect: select, steamLaunchCheck: box } = elements;
+    await setupSteamLaunch(elements);
+    expect(box.disabled).toBe(true);
+    expect(select.value).toBe("1");
+
+    stubBackend(TWO, { 1: "off", 2: "on" });
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(false);
+    expect(select.value).toBe("1");
+  });
+
+  // Requirement: a focus refresh does not disturb a pending change.
+  it("does not refresh while a change is pending", async () => {
+    stubBackend(ONE, { 1: "off" });
+    const elements = renderAppShell();
+    const box = elements.steamLaunchCheck;
+    await setupSteamLaunch(elements);
+
+    let finish = (_state: string): void => {};
+    vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
+      const { account } = (args ?? {}) as { account: string };
+      if (command === "set_steam_launch") return new Promise((resolve) => (finish = resolve));
+      if (command === "get_steam_accounts") return Promise.resolve(ONE);
+      return Promise.resolve(account === "1" ? "on" : "off");
+    });
+
+    box.click();
+    expect(box.disabled).toBe(true);
+    expect(elements.steamAccountSelect.disabled).toBe(true);
+    window.dispatchEvent(new Event("focus"));
+    // The pending change keeps control.
+    expect(box.disabled).toBe(true);
+    expect(elements.steamAccountSelect.disabled).toBe(true);
+
+    finish("on");
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(true);
+  });
+
   // Requirement: a refused edit returns the checkbox to the stored state before the alert opens.
   // The only check of a failed edit.
   it("returns to the stored state when the edit fails", async () => {

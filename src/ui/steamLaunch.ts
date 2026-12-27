@@ -36,7 +36,10 @@ export async function setupSteamLaunch({
     hint.textContent = getInvokeErrorMessage(error);
   }
 
+  let busy = false;
+
   async function load(): Promise<void> {
+    if (busy) return;
     const restoreFocus = holdFocus(accountSelect);
     box.disabled = true;
     accountSelect.disabled = true;
@@ -51,6 +54,8 @@ export async function setupSteamLaunch({
   }
 
   async function save(): Promise<void> {
+    if (busy) return;
+    busy = true;
     const enabled = box.checked;
     const restoreFocus = holdFocus(box);
     box.disabled = true;
@@ -66,6 +71,7 @@ export async function setupSteamLaunch({
       },
     );
     if (state) show(state);
+    busy = false;
     box.disabled = false;
     accountSelect.disabled = false;
     restoreFocus();
@@ -73,6 +79,7 @@ export async function setupSteamLaunch({
 
   box.addEventListener("change", () => void save());
   accountSelect.addEventListener("change", () => void load());
+  window.addEventListener("focus", () => void load());
   try {
     const accounts = await invoke<SteamAccount[]>("get_steam_accounts");
     accountSelect.replaceChildren(
