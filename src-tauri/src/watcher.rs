@@ -323,7 +323,7 @@ mod tests {
     /// Requirement: the backup limit does not delete a folder that the listing skips because its
     /// main save metadata cannot be read, and still deletes old listed backups of that game and of
     /// another game in the batch.
-    /// Not redundant: no other test applies the limit of one or two games next to a skipped folder.
+    /// Not redundant: no other test applies the limit next to a folder whose metadata read fails.
     #[test]
     fn test_limit_keeps_a_skipped_folder() {
         let dir = tempdir().unwrap();

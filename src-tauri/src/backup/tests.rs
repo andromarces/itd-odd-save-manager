@@ -89,7 +89,7 @@ fn test_get_backups_for_games_empty_set_returns_nothing() {
 
 /// Requirement: a folder whose main save metadata cannot be read, or whose main save is missing,
 /// is skipped with one warning, and the other backups of its game and of other games are listed.
-/// Not redundant: no other test fails the metadata read of one backup folder.
+/// Not redundant: only this test checks the skip warnings and the list after a failed read.
 #[test]
 fn test_listing_skips_a_folder_whose_main_save_cannot_be_read() {
     let dir = tempdir().unwrap();
