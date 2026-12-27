@@ -8,13 +8,22 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import config from "./vite.config.ts";
 
+// The real call, which one test replaces for one call.
+vi.mock(import("node:child_process"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) as typeof actual.execFileSync };
+});
+
 type Task = { task: (files: string[]) => unknown };
+
+const { task } = (config.staged as unknown as Record<string, Task>)["**/*.rs"];
 
 const OLD = new Date("2000-01-01T00:00:00Z");
 const TRAY = "fn  unstaged( ) {}\n";
@@ -38,7 +47,6 @@ beforeAll(async () => {
   utimesSync(file("formatted.rs"), OLD, OLD);
   writeFileSync(file("broken.rs"), BROKEN);
 
-  const { task } = (config.staged as unknown as Record<string, Task>)["**/*.rs"];
   const names = ["lib.rs", "with space/crlf.rs", "formatted.rs", "broken.rs"];
   try {
     await task(names.map(file));
@@ -77,5 +85,14 @@ describe("staged Rust task", () => {
   it("fails on a file that rustfmt rejects and leaves it as it was", () => {
     expect(String(failure)).toContain("broken.rs");
     expect(read("broken.rs")).toBe(BROKEN);
+  });
+
+  // Requirement: empty output for a file with content fails the task and keeps the file; no known
+  // input makes `rustfmt` give it, so the cases above cannot reach this.
+  it("fails on empty output for a file with content and leaves it as it was", () => {
+    writeFileSync(file("emptied.rs"), "fn emptied() {}\n");
+    vi.mocked(execFileSync).mockReturnValueOnce(Buffer.alloc(0));
+    expect(() => task([file("emptied.rs")])).toThrow("emptied.rs");
+    expect(read("emptied.rs")).toBe("fn emptied() {}\n");
   });
 });

@@ -57,7 +57,7 @@ Git hooks are managed by the [Vite+](https://viteplus.dev/guide/commit-hooks) ho
 Runs `scripts/run-staged-locked.mjs`, which runs `vp staged` (the `staged` block in `vite.config.ts`) on the staged files:
 
 - **All files** (`*`): formatted with `oxfmt --no-error-on-unmatched-pattern`. `oxfmt` selects the file types that it supports and skips the other files.
-- **Rust files** (`**/*.rs`): each file is formatted through the standard input of `rustfmt --edition 2024`, in the folder of the file, so that a `rustfmt` configuration file applies. The modules that a file declares stay as they are. A file that starts with a CRLF line end keeps CRLF, also against a `newline_style` setting. An error of `rustfmt` stops the commit.
+- **Rust files** (`**/*.rs`): each file is formatted through the standard input of `rustfmt --edition 2024`, in the folder of the file, so that a `rustfmt` configuration file applies. The modules that a file declares stay as they are. A file that starts with a CRLF line end keeps CRLF, also against a `newline_style` setting. An error of `rustfmt`, or empty output for a file with content, stops the commit.
 
 The hook does not lint.
 
