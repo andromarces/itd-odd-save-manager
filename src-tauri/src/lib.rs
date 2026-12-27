@@ -9,6 +9,7 @@ mod game_manager;
 mod logger;
 mod save_paths;
 mod startup_log;
+mod steam_launch;
 #[cfg(test)]
 mod test_log;
 mod tray;
@@ -169,7 +170,10 @@ pub fn run() {
             commands::delete_backup_command,
             commands::batch_delete_backups_command,
             commands::init_watcher,
-            commands::launch_game
+            commands::launch_game,
+            commands::get_steam_accounts,
+            commands::get_steam_launch,
+            commands::set_steam_launch
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");

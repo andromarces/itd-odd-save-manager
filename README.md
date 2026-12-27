@@ -31,10 +31,21 @@ Auto-save backup app for _Into the Dead: Our Darkest Days_.
 
 ### Steam Launch Options
 
-1. In Steam, open the game's Properties.
-2. In the Launch Options field, set the command below so the save manager starts when the game starts:
-   - `"C:\Path\To\ITD ODD Save Manager\ITD ODD Save Manager.exe" %command%`
-   - Replace the path with the actual location of the installed executable.
+Steam can start the save manager when the game starts:
+
+1. Exit Steam.
+2. In the Dashboard tab, if a **Steam account** list shows, select the account.
+3. Select **Start this app when the game starts from Steam**.
+
+The app then adds itself to the Launch Options of the game for that account and keeps the existing options. If the game has no Launch Options value yet, the app adds it. Before each change, it copies the Steam settings file to `localconfig.vdf.itd-odd-save-manager.bak` in the same folder. A change refused at the final Steam or file check can still leave that copy.
+
+_Warning_: Clear the checkbox, for each account that uses it, before you move, delete, or uninstall the app. Otherwise, the game does not start from Steam until you clear its Launch Options.
+
+To set the option by hand instead, open the game's Properties in Steam and set this in the Launch Options field, with the actual location of the executable:
+
+`"C:\Path\To\ITD ODD Save Manager\ITD ODD Save Manager.exe" %command%`
+
+In a normal wrapper start, the app hands its window to a detached process through `explorer.exe` and exits the wrapper process, so Steam tracks only the game: the cloud save exit sync runs when the game exits, and **Stop** in Steam does not close the save manager. When the app runs elevated, its elevation cannot be determined, or the detached handoff fails after the game starts, it stays in the Steam wrapper process. Then Steam treats the save manager as part of the game: until it closes, Steam shows the game as running and does not start its exit sync of the cloud saves, and **Stop** in Steam ends the save manager by force. To prevent this in that case, also select **Close app when game exits**.
 
 ### Steam Cloud Saves
 

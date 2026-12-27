@@ -116,18 +116,51 @@ fn write_atomic_with_stamp<T: DeserializeOwned>(
         }
     }
 
-    let (mut file, tmp_path) = create_temp(path)?;
-    let result = file
-        .write_all(contents)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            fs::rename(&tmp_path, path)
-        });
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp_path);
+    replace_file(path, contents)
+}
+
+/// A temporary file written and flushed, ready to replace a target file.
+pub(crate) struct PreparedReplace {
+    tmp_path: PathBuf,
+    renamed: bool,
+}
+
+impl PreparedReplace {
+    /// Renames the temporary file over `target`.
+    pub(crate) fn commit(mut self, target: &Path) -> io::Result<()> {
+        let result = fs::rename(&self.tmp_path, target);
+        self.renamed = result.is_ok();
+        result
     }
-    result
+}
+
+impl Drop for PreparedReplace {
+    fn drop(&mut self) {
+        if !self.renamed {
+            let _ = fs::remove_file(&self.tmp_path);
+        }
+    }
+}
+
+/// Writes `contents` to a temporary sibling of `path` and flushes it.
+pub(crate) fn prepare_replace(path: &Path, contents: &[u8]) -> io::Result<PreparedReplace> {
+    let (mut file, tmp_path) = create_temp(path)?;
+    let result = file.write_all(contents).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(PreparedReplace {
+        tmp_path,
+        renamed: false,
+    })
+}
+
+/// Replaces `path` through a flushed sibling temporary file and a rename, with no check of the old
+/// content. A failure leaves `path` untouched.
+pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    prepare_replace(path, contents)?.commit(path)
 }
 
 /// Injects read failures for one path on the current thread, into `load_json` and the listing of

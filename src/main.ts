@@ -5,6 +5,7 @@ import { createBackupsFeature } from "./ui/backups";
 import { createConfigFeature } from "./ui/config";
 import { renderAppShell, setupTabNavigation } from "./ui/dom";
 import { setupSettingsFeature } from "./ui/settings";
+import { setupSteamLaunch } from "./ui/steamLaunch";
 import { initWatcherAfterPaint } from "./ui/watcher";
 
 const elements = renderAppShell();
@@ -16,6 +17,7 @@ const configFeature = createConfigFeature(elements, {
 });
 
 setupSettingsFeature(elements);
+void setupSteamLaunch(elements);
 
 // Initial load
 void configFeature.applyAutoDetectionAvailability();
