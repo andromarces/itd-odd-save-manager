@@ -22,7 +22,7 @@ pub(crate) fn detect_windows_local_save_path() -> Option<PathBuf> {
     if path.is_dir() { Some(path) } else { None }
 }
 
-/// Detects the save directory for the game and returns it as a string.
+/// Detects the save directory for the game and returns it as a list of zero or one path.
 pub(crate) async fn detect_steam_save_paths() -> Vec<String> {
     log::info!("Save path detection started");
 

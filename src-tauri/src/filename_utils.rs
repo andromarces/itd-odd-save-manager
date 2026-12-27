@@ -68,7 +68,7 @@ pub fn parse_path(path: &Path) -> Option<SaveFileInfo> {
         .and_then(parse_filename)
 }
 
-/// Normalizes a path to a directory.
+/// Maps a path to a candidate directory, without a check of the result.
 ///
 /// Logic:
 /// 1. If path points to an existing file, return its parent.
@@ -83,7 +83,9 @@ pub fn parse_path(path: &Path) -> Option<SaveFileInfo> {
 ///
 /// # Returns
 ///
-/// * `Result<PathBuf, String>` - The normalized directory path.
+/// * `Result<PathBuf, String>` - The normalized path. It is not checked to be an existing folder:
+///   it can be missing, or it can be a file, for example for a missing "other.sav" directly under
+///   an existing file.
 pub fn normalize_to_directory(path: &Path) -> Result<PathBuf, String> {
     if path.is_file() || (!path.exists() && path.extension().is_some()) {
         path.parent()
@@ -170,11 +172,15 @@ fn read_daylight_setting() -> Option<(bool, i32)> {
 /// `named`: its start, or its last nanosecond. A copy through FAT32 or an Explorer ZIP file rounds
 /// a time up in this way and loses the original fraction. Each instant of the second sorts right
 /// against the true instant of a backup of another second, and the nearest one keeps each right
-/// order that `named` gives against an intact time of the same second.
+/// order that `named` gives against an intact time of the same second. `sort_newest_first` replaces
+/// the instant when an intact time has the same second and the same name before the suffix.
 ///
 /// Otherwise returns `named`, the instant read from the name, because a copy or a sync tool can
 /// change a file time. Only the file time tells the two passes of the hour that repeats when
 /// daylight saving time ends apart.
+///
+/// A result that is rounded or read from the name has a fraction of a second of 0 or 999_999_999 ns,
+/// which `sort_newest_first` relies on.
 pub(crate) fn resolve_backup_instant(
     game_number: u32,
     base_name: &str,
@@ -212,9 +218,10 @@ pub(crate) fn resolve_backup_instant(
     //   rounding rule also accepts an even second that is 1 or 2 s after such a match.
     // - A finer time that a tool moved by whole quarter hours can be trusted, and can err by more
     //   than the shift.
-    // - Of two backups saved in one second, one with a rounded and one with an intact time can sort
-    //   wrong: when only the older one was copied and the name alone reads late, or only the newer
-    //   one and it reads early or right.
+    // - A new backup took the name of a deleted folder of its second, such as the name without a
+    //   suffix, while a folder with a higher suffix stayed. When the two are listed in the same
+    //   second and a time of that name and second is not intact, the suffix lists the newer backup
+    //   as the older one.
     modified
         .and_then(|time| Timestamp::try_from(time).ok())
         .map(|time| time.to_zoned_datetime(named.time_zone().clone()))
@@ -994,9 +1001,10 @@ mod tests {
         assert_eq!(backups.map(|backup| backup.filename), [newer, older]);
     }
 
-    /// Requirement: a rounded file time does not turn a right order by name, against an intact
-    /// backup of the same second, into a wrong one.
-    /// Not redundant: one file time is rounded and the other is intact, within one named second.
+    /// Requirement: two backups of one second are listed in the order of their suffixes when the
+    /// file time of one or both is rounded, cut to a whole second, or accepted by no rule.
+    /// Not redundant: its rows vary which file time is not intact, how it was lost, and the side to
+    /// which the name alone reads.
     #[test]
     fn test_rounded_time_keeps_the_order_within_its_second() {
         for (zone, name, older_time, newer_time) in [
@@ -1015,6 +1023,43 @@ mod tests {
                 "2026-11-01T06:30:02Z",
                 "2026-11-01T06:30:00.800Z",
             ),
+            // The setting is off and the name alone reads late. The older copy is rounded.
+            (
+                choose_folder_name_zone(Some((true, 300)), us_eastern()),
+                "Game 1 - 15-Jul-2026 01-30-00 PM",
+                "2026-07-15T17:30:02Z",
+                "2026-07-15T17:30:00.800Z",
+            ),
+            // The second pass of a repeated hour, so the name alone reads early. The newer copy is
+            // rounded.
+            (
+                us_eastern(),
+                "Game 1 - 01-Nov-2026 01-30-00 AM",
+                "2026-11-01T06:30:00.800Z",
+                "2026-11-01T06:30:02Z",
+            ),
+            // No rule accepts the newer file time, so only the name gives its time.
+            (
+                us_eastern(),
+                "Game 1 - 01-Nov-2026 01-30-00 AM",
+                "2026-11-01T05:30:00.800Z",
+                "2027-03-05T12:00:00Z",
+            ),
+            // The newer copy cut its file time to a whole second.
+            (
+                us_eastern(),
+                "Game 1 - 01-Nov-2026 01-30-00 AM",
+                "2026-11-01T05:30:00.800Z",
+                "2026-11-01T05:30:00Z",
+            ),
+            // No time is intact. The setting is off and the name alone reads late, so the rounded
+            // older time is the end of the second. The newer copy cut its time to a whole second.
+            (
+                choose_folder_name_zone(Some((true, 300)), us_eastern()),
+                "Game 1 - 15-Jul-2026 01-30-00 PM",
+                "2026-07-15T17:30:02Z",
+                "2026-07-15T17:30:00Z",
+            ),
         ] {
             let [older, newer] = [name.to_string(), format!("{name} (2)")];
             let mut backups = [(&older, older_time), (&newer, newer_time)].map(|(name, time)| {
@@ -1029,8 +1074,214 @@ mod tests {
 
             sort_newest_first(&mut backups);
 
-            assert_eq!(backups.map(|backup| backup.filename), [newer, older]);
+            assert_eq!(
+                backups.map(|backup| backup.filename),
+                [newer, older],
+                "{older_time} {newer_time}"
+            );
         }
+    }
+
+    /// Requirement: a backup of another name in the second of a group sorts against the latest
+    /// intact instant of the group, or against its latest instant when none is intact, and each
+    /// input order gives the same list.
+    /// Not redundant: only here does a backup of another name meet a name and second with exactly
+    /// two backups.
+    #[test]
+    fn test_third_backup_of_a_near_time_keeps_one_order() {
+        let older = "Game 1 - 15-Jul-2026 01-30-00 PM";
+        let newer = "Game 1 - 15-Jul-2026 01-30-00 PM (2)";
+        let third = "Game 1 - 15-Jul-2026 12-30-00 PM";
+        // With the setting off, `01-30-00 PM` reads late and `third` matches its file time.
+        let setting_off = choose_folder_name_zone(Some((true, 300)), us_eastern());
+        for (zone, older_time, newer_time, third_time, listed_order) in [
+            // The newer time is rounded to the start of the second.
+            (
+                us_eastern(),
+                "2026-07-15T17:30:00.8001234Z",
+                "2026-07-15T17:30:02Z",
+                "2026-07-15T17:30:00.5001234Z",
+                [newer, older, third],
+            ),
+            // The older time is rounded to the end of the second, after the third one.
+            (
+                setting_off.clone(),
+                "2026-07-15T17:30:02Z",
+                "2026-07-15T17:30:00.8001234Z",
+                "2026-07-15T17:30:00.9001234Z",
+                [third, newer, older],
+            ),
+            // No time of the group is intact: the end and the start of the second.
+            (
+                setting_off,
+                "2026-07-15T17:30:02Z",
+                "2026-07-15T17:30:00Z",
+                "2026-07-15T17:30:00.5001234Z",
+                [newer, older, third],
+            ),
+        ] {
+            let backups = [
+                (older, older_time),
+                (newer, newer_time),
+                (third, third_time),
+            ]
+            .map(|(name, time)| {
+                let time = time.parse::<Timestamp>().unwrap();
+                listed_with(
+                    Path::new(name),
+                    zone.clone(),
+                    &us_eastern(),
+                    SystemTime::try_from(time).unwrap(),
+                )
+            });
+
+            for input in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let mut listed = input.map(|index| backups[index].clone());
+
+                sort_newest_first(&mut listed);
+
+                assert_eq!(
+                    listed.map(|backup| backup.filename),
+                    listed_order,
+                    "{older_time} {newer_time} {input:?}"
+                );
+            }
+        }
+    }
+
+    /// Requirement: a group with two intact times and a rounded one sorts against a backup of
+    /// another name as the latest intact time of the group.
+    /// Not redundant: only here does a group have more than one intact time together with a time
+    /// that is not intact.
+    #[test]
+    fn test_group_sorts_at_its_latest_intact_time() {
+        let first = "Game 1 - 15-Jul-2026 01-30-00 PM";
+        let second = "Game 1 - 15-Jul-2026 01-30-00 PM (2)";
+        let third = "Game 1 - 15-Jul-2026 01-30-00 PM (3)";
+        let other = "Game 1 - 15-Jul-2026 12-30-00 PM";
+        let mut backups = [
+            (first, "2026-07-15T17:30:00.2001234Z"),
+            (second, "2026-07-15T17:30:00.8001234Z"),
+            (third, "2026-07-15T17:30:02Z"),
+            (other, "2026-07-15T17:30:00.5001234Z"),
+        ]
+        .map(|(name, time)| {
+            let time = time.parse::<Timestamp>().unwrap();
+            listed_with(
+                Path::new(name),
+                us_eastern(),
+                &us_eastern(),
+                SystemTime::try_from(time).unwrap(),
+            )
+        });
+
+        // Both input orders, so neither the first nor the last intact time of the input will do.
+        for _ in 0..2 {
+            backups.reverse();
+            let mut listed = backups.clone();
+
+            sort_newest_first(&mut listed);
+
+            assert_eq!(
+                listed.map(|backup| backup.filename),
+                [third, second, first, other]
+            );
+        }
+    }
+
+    /// Requirement: a backup alone in its name and second keeps its own instant when its time is
+    /// not intact.
+    /// Not redundant: only here does the order need such a backup to keep an instant at the end of
+    /// its second.
+    #[test]
+    fn test_rounded_time_of_a_single_name_keeps_its_instant() {
+        // The setting is off and the name alone reads late, so the time is the end of the second.
+        let newer = "Game 1 - 15-Jul-2026 01-30-00 PM";
+        let older = "Game 1 - 15-Jul-2026 12-30-00 PM";
+        let mut backups = [
+            (older, "2026-07-15T17:30:00.5001234Z"),
+            (newer, "2026-07-15T17:30:02Z"),
+        ]
+        .map(|(name, time)| {
+            let time = time.parse::<Timestamp>().unwrap();
+            listed_with(
+                Path::new(name),
+                choose_folder_name_zone(Some((true, 300)), us_eastern()),
+                &us_eastern(),
+                SystemTime::try_from(time).unwrap(),
+            )
+        });
+
+        sort_newest_first(&mut backups);
+
+        assert_eq!(backups.map(|backup| backup.filename), [newer, older]);
+    }
+
+    /// Requirement: folder names that differ, here by a no-break space, do not form a group,
+    /// though they state the same local time.
+    /// Not redundant: the other tests of one second use names with ordinary spaces.
+    #[test]
+    fn test_names_with_another_space_do_not_form_a_group() {
+        // A renamed folder, with a file time that no rule accepts.
+        let older = "Game 1 - 01-Nov-2026 01-30-00\u{a0}AM";
+        let newer = "Game 1 - 01-Nov-2026 01-30-00 AM";
+        let mut backups = [
+            (older, "2027-03-05T12:00:00Z"),
+            (newer, "2026-11-01T05:30:00.800Z"),
+        ]
+        .map(|(name, time)| {
+            let time = time.parse::<Timestamp>().unwrap();
+            listed_with(
+                Path::new(name),
+                us_eastern(),
+                &us_eastern(),
+                SystemTime::try_from(time).unwrap(),
+            )
+        });
+
+        sort_newest_first(&mut backups);
+
+        assert_eq!(backups.map(|backup| backup.filename), [newer, older]);
+    }
+
+    /// Requirement: a rounded file time in the second pass of a repeated hour does not change the
+    /// order of the same name in the first pass.
+    /// Not redundant: only here do two seconds of one name have backups, so the second must be part
+    /// of what decides which backups form one group.
+    #[test]
+    fn test_passes_of_a_repeated_hour_do_not_share_a_second() {
+        // The name without a suffix was reused in the first pass, so it is newer than ` (2)`.
+        let reused = "Game 1 - 01-Nov-2026 01-30-00 AM";
+        let second = "Game 1 - 01-Nov-2026 01-30-00 AM (2)";
+        let third = "Game 1 - 01-Nov-2026 01-30-00 AM (3)";
+        let mut backups = [
+            (second, "2026-11-01T05:30:00.200Z"),
+            (reused, "2026-11-01T05:30:00.800Z"),
+            (third, "2026-11-01T06:30:02Z"),
+        ]
+        .map(|(name, time)| {
+            let time = time.parse::<Timestamp>().unwrap();
+            listed_with(
+                Path::new(name),
+                us_eastern(),
+                &us_eastern(),
+                SystemTime::try_from(time).unwrap(),
+            )
+        });
+
+        sort_newest_first(&mut backups);
+
+        assert_eq!(
+            backups.map(|backup| backup.filename),
+            [third, reused, second]
+        );
     }
 
     /// Lists a folder as the listing does, in `zone`, with a file time that does not match its name.

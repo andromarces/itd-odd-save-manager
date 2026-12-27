@@ -46,10 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A backup folder whose save file details (metadata, such as the modified time) cannot be read is skipped with a log warning, and no longer fails the whole backup list or a batch delete.
 - When "Adjust for daylight saving time automatically" is off in Windows, the names of new backup folders follow the Windows clock.
 - After "Adjust for daylight saving time automatically" changes while the app runs, backup times in the list and in the restore and delete confirmations use the same clock as new backup folder names, from the next load of the list, with no restart of the app.
 - The backup list keeps refreshing after the save path or the backup limit changes.
 - A backup limit change or a failed path change while the save folder is missing no longer clears the save path.
+- Set Path rejects a missing path with an extension directly under an existing file, such as `gamesave_0.sav\other.sav`, and keeps the saved path. Before, it saved the path of `gamesave_0.sav` as the save folder.
 - Starting the app with a missing save folder reports a watcher error instead of success.
 - A backup no longer overwrites an existing backup, a locked one included. A second backup of the same second gets the suffix ` (2)`, then ` (3)`.
 - The backup limit deletes old backups only after the new backup is complete. A failed backup keeps the old backups and never appears as a backup. Its staging folder is removed; one that cannot be removed is logged, and a batch of a later app start tries to remove it again.
@@ -73,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A lock, note, delete, batch delete, or settings save that returns an error shows an alert and one log entry. After a failed settings save, the controls show the settings in use, and a limit that is being typed stays.
 - Backup rows show the current list after a lock, note, or delete, and repeated clicks on a backup send one request. A list that was requested before a batch delete is not shown after it.
 - The backup list updates while the path field is empty.
+- Backups that have the same name before the suffix and are listed at the same second are ordered by their suffix, in the backup list, for the backup limit, and for "Delete all except latest", when a copy rounded the file time of one of them to a whole second, or changed it so that the app reads the time from the folder name.
 - Keyboard focus stays on the row button when the backup list is rebuilt.
 - Batch delete runs only in the save folder that the list showed when the dialog opened. It deletes nothing when another save path is configured at the start of the delete.
 - A note edit is rejected when the backup is not in the configured save folder.
@@ -93,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A settings file that exists but cannot be read at startup is no longer replaced by default settings. The app says so at startup and in each refused settings save, shows no default value as saved, shows an error in place of the backup list, and makes no automatic backup until it is quit from the tray and started again.
 - For a settings file that cannot be read, the app puts the error on the page before it opens the startup alert, and Auto Detect or a detected path no longer replaces that error in the status line.
 - The pre-push script and the version check scripts run their checks also when a junction or a symbolic link is in the path to the script. Before, they did nothing and reported success.
+- A commit no longer includes unstaged changes of Rust modules that a staged file declares.
 
 ### Removed
 

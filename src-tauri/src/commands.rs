@@ -196,8 +196,8 @@ pub async fn get_config(state: State<'_, ConfigState>) -> Result<AppConfig, Stri
 
 /// Sets the save path in the configuration, persists it, and updates the watcher.
 ///
-/// A file path is saved as its parent. If that parent is a file, the watcher watches the directory
-/// that contains it.
+/// An existing file, or a missing path with an extension, stands for its parent. A bare file name,
+/// or a result that is not an existing folder, is an error, and the saved path does not change.
 ///
 /// # Arguments
 ///
