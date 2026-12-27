@@ -30,6 +30,9 @@ pub struct AppConfig {
     /// hold defaults, and no save replaces the file.
     #[serde(skip)]
     pub file_unreadable: bool,
+    /// In-memory count of real `auto_close` changes; never written to the settings file.
+    #[serde(skip)]
+    pub auto_close_changes: u64,
 }
 
 impl Default for AppConfig {
@@ -40,6 +43,7 @@ impl Default for AppConfig {
             auto_close: false,
             max_backups_per_game: default_max_backups(),
             file_unreadable: false,
+            auto_close_changes: 0,
         }
     }
 }
@@ -70,6 +74,26 @@ fn refuse_unreadable(config: &AppConfig) -> Result<(), String> {
 
 /// State wrapper for the application configuration.
 pub struct ConfigState(pub Mutex<AppConfig>);
+
+/// One locked read of the Auto-Close setting and its in-memory change count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct AutoCloseState {
+    pub enabled: bool,
+    pub changes: u64,
+}
+
+impl ConfigState {
+    /// Reads Auto-Close and its change count together under one config lock.
+    pub(crate) fn auto_close_state(&self) -> AutoCloseState {
+        self.0
+            .lock()
+            .map(|config| AutoCloseState {
+                enabled: config.auto_close,
+                changes: config.auto_close_changes,
+            })
+            .unwrap_or_default()
+    }
+}
 
 /// Resolves the path to the configuration file.
 pub(crate) fn get_config_path() -> PathBuf {
@@ -245,7 +269,8 @@ pub(crate) fn start_configured_watcher(
 }
 
 /// Persists the game settings and publishes the backup limit to the watcher, without starting,
-/// stopping, or restarting it.
+/// stopping, or restarting it. A real `auto_close` change increments its in-memory change count
+/// under the same config lock, and the count is not written to the settings file.
 ///
 /// Returns whether `auto_close` was enabled before the change.
 pub(crate) fn apply_game_settings(
@@ -260,6 +285,9 @@ pub(crate) fn apply_game_settings(
     update_config_with_path(config_state, config_path, |config| {
         auto_close_was_enabled = config.auto_close;
         config.auto_launch_game = auto_launch_game;
+        if config.auto_close != auto_close {
+            config.auto_close_changes = config.auto_close_changes.wrapping_add(1);
+        }
         config.auto_close = auto_close;
         config.max_backups_per_game = max_backups_per_game;
     })?;
@@ -310,9 +338,8 @@ pub(crate) fn apply_save_path(
     Ok(final_path_str)
 }
 
-/// Signals the monitor on every `auto_close` change: both directions set the flag that clears
-/// game-running state and a pending wrapper launch before the next decision, and a change to
-/// enabled also ends the disabled wait.
+/// Signals the monitor when `auto_close` changes: a change to disabled sets the flag that
+/// invalidates its game-running state, and a change to enabled ends its disabled wait.
 ///
 /// No-op without a change (`false→false`, `true→true`).
 pub(crate) fn signal_monitor(
@@ -320,11 +347,9 @@ pub(crate) fn signal_monitor(
     now_enabled: bool,
     invalidator: &MonitorInvalidator,
 ) {
-    if was_enabled == now_enabled {
-        return;
-    }
-    invalidator.0.store(true, Ordering::Relaxed);
-    if !was_enabled && now_enabled {
+    if was_enabled && !now_enabled {
+        invalidator.0.store(true, Ordering::Relaxed);
+    } else if !was_enabled && now_enabled {
         invalidator.wake();
     }
 }
@@ -884,6 +909,68 @@ mod tests {
         assert_eq!(cs.0.lock().unwrap().save_path, Some(old));
     }
 
+    /// Requirement: a real Auto-Close change increments an in-memory counter under the config
+    /// lock and is not written to the settings file, while an unchanged setting leaves both the
+    /// counter and the settings file untouched.
+    /// Not redundant: no other test reads the Auto-Close change counter or checks its serialization.
+    #[test]
+    fn test_auto_close_change_counter_is_in_memory_only() {
+        let temp = tempdir().unwrap();
+        let config_path = temp.path().join("config.json");
+        let cs = make_config_state(Some("kept"));
+        let watcher = FileWatcher::new(100);
+        save_config_to_path(&cs.0.lock().unwrap(), &config_path).unwrap();
+        let seeded = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        File::options()
+            .write(true)
+            .open(&config_path)
+            .unwrap()
+            .set_modified(seeded)
+            .unwrap();
+
+        apply_game_settings(&cs, &watcher, &config_path, false, false, 100).unwrap();
+        let unchanged = cs.auto_close_state();
+        assert_eq!(
+            unchanged,
+            AutoCloseState {
+                enabled: false,
+                changes: 0
+            }
+        );
+        assert_eq!(
+            fs::metadata(&config_path).unwrap().modified().unwrap(),
+            seeded
+        );
+
+        apply_game_settings(&cs, &watcher, &config_path, false, true, 100).unwrap();
+        let changed = cs.auto_close_state();
+        assert_eq!(
+            changed,
+            AutoCloseState {
+                enabled: true,
+                changes: 1
+            }
+        );
+        let saved = fs::read_to_string(&config_path).unwrap();
+        assert!(!saved.contains("auto_close_changes"));
+        let loaded = load_config_from_path(&config_path);
+        assert!(loaded.auto_close);
+        assert_eq!(loaded.auto_close_changes, 0);
+
+        File::options()
+            .write(true)
+            .open(&config_path)
+            .unwrap()
+            .set_modified(seeded)
+            .unwrap();
+        apply_game_settings(&cs, &watcher, &config_path, false, true, 100).unwrap();
+        assert_eq!(cs.auto_close_state(), changed);
+        assert_eq!(
+            fs::metadata(&config_path).unwrap().modified().unwrap(),
+            seeded
+        );
+    }
+
     /// Verifies the invalidator is signaled when auto_close transitions true to false.
     #[test]
     fn test_signal_invalidator_set_on_disable() {
@@ -906,17 +993,15 @@ mod tests {
         assert!(!inv.0.load(Ordering::Relaxed));
     }
 
-    /// Requirement: every auto_close transition, including enable, sets the shared invalidation
-    /// flag so a pending wrapper launch clears and the main behavior applies after the change.
-    /// Not redundant: no other config test checks the enable transition flag.
+    /// Verifies enabling auto_close does not set the invalidation flag, as on main.
     #[test]
-    fn test_signal_invalidator_set_on_enable() {
+    fn test_signal_invalidator_flag_stays_unset_on_enable() {
         use crate::game_manager::MonitorInvalidator;
         use std::sync::atomic::Ordering;
 
         let inv = MonitorInvalidator::default();
         signal_monitor(false, true, &inv);
-        assert!(inv.0.load(Ordering::Relaxed));
+        assert!(!inv.0.load(Ordering::Relaxed));
     }
 
     /// Verifies the invalidator is not signaled when auto_close remains enabled.
