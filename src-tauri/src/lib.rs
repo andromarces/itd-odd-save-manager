@@ -155,6 +155,7 @@ pub fn run() {
             commands::batch_delete_backups_command,
             commands::init_watcher,
             commands::launch_game,
+            commands::get_steam_accounts,
             commands::get_steam_launch,
             commands::set_steam_launch
         ])

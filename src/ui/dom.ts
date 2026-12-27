@@ -16,6 +16,8 @@ export interface AppElements {
   autoCloseCheck: HTMLInputElement;
   steamLaunchCheck: HTMLInputElement;
   steamLaunchHint: HTMLParagraphElement;
+  steamAccountRow: HTMLDivElement;
+  steamAccountSelect: HTMLSelectElement;
   maxBackupsInput: HTMLInputElement;
   tabButtons: NodeListOf<HTMLButtonElement>;
   tabPanels: NodeListOf<HTMLElement>;
@@ -83,6 +85,10 @@ const APP_TEMPLATE = `
             <input type="checkbox" id="steam-launch-check" aria-describedby="steam-launch-hint" disabled />
             Start this app when the game starts from Steam
           </label>
+        </div>
+        <div id="steam-account-row" class="input-group" hidden>
+          <label for="steam-account">Steam account:</label>
+          <select id="steam-account"></select>
         </div>
         <p id="steam-launch-hint" class="hint" role="status"></p>
       </section>
@@ -215,6 +221,8 @@ export function renderAppShell(): AppElements {
     autoCloseCheck: getElement<HTMLInputElement>("#auto-close-check"),
     steamLaunchCheck: getElement<HTMLInputElement>("#steam-launch-check"),
     steamLaunchHint: getElement<HTMLParagraphElement>("#steam-launch-hint"),
+    steamAccountRow: getElement<HTMLDivElement>("#steam-account-row"),
+    steamAccountSelect: getElement<HTMLSelectElement>("#steam-account"),
     maxBackupsInput: getElement<HTMLInputElement>("#max-backups-input"),
     tabButtons: document.querySelectorAll<HTMLButtonElement>(".tab-button"),
     tabPanels: document.querySelectorAll<HTMLElement>(".tab-panel"),

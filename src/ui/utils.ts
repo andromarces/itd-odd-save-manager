@@ -129,7 +129,9 @@ export async function safeInvoke<T>(
  * gives the focus back to an enabled control that had it, unless another element received the focus
  * in between, even one that lost it again. It also removes the focus listener.
  */
-export function holdFocus(btn: HTMLButtonElement | HTMLInputElement): () => void {
+export function holdFocus(
+  btn: HTMLButtonElement | HTMLInputElement | HTMLSelectElement,
+): () => void {
   const hadFocus = document.activeElement === btn;
   let focusMoved = false;
   const trackFocus = (event: FocusEvent): void => {

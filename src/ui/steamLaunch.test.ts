@@ -8,6 +8,22 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
+const ONE = [{ id: "1", name: "First" }];
+const TWO = [...ONE, { id: "2", name: "Second" }];
+
+/**
+ * Answers the commands from a list of accounts and one launch state per account. An `Error` rejects
+ * with its message.
+ */
+function stubBackend(accounts: unknown, states: Record<string, string | Error>): void {
+  const answer = (value: unknown) =>
+    value instanceof Error ? Promise.reject(value.message) : Promise.resolve(value);
+  vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
+    const { account } = (args ?? {}) as { account: string };
+    return answer(command === "get_steam_accounts" ? accounts : states[account]);
+  });
+}
+
 describe("setupSteamLaunch", () => {
   beforeEach(() => {
     vi.stubGlobal("alert", vi.fn());
@@ -22,28 +38,32 @@ describe("setupSteamLaunch", () => {
     document.body.innerHTML = "";
   });
 
-  // Requirement: the checkbox shows the state that Steam holds. The only check of the first read.
+  // Requirement: the checkbox shows the state that Steam holds, and one account needs no choice.
+  // The only check of the first read.
   it.each([
     ["on", true, "Exit Steam"],
     ["off", false, "Exit Steam"],
     ["other_copy", false, "another copy"],
   ])("shows the state %s", async (state, checked, hint) => {
-    vi.mocked(invoke).mockResolvedValueOnce(state);
-    const { steamLaunchCheck: box, steamLaunchHint } = renderAppShell();
-    expect(box.disabled).toBe(true);
+    stubBackend(ONE, { 1: state });
+    const elements = renderAppShell();
+    expect(elements.steamLaunchCheck.disabled).toBe(true);
 
-    await setupSteamLaunch({ steamLaunchCheck: box, steamLaunchHint });
+    await setupSteamLaunch(elements);
 
-    expect(invoke).toHaveBeenCalledWith("get_steam_launch");
-    expect(box.disabled).toBe(false);
-    expect(box.checked).toBe(checked);
-    expect(steamLaunchHint.textContent).toContain(hint);
+    expect(elements.steamLaunchCheck.disabled).toBe(false);
+    expect(elements.steamLaunchCheck.checked).toBe(checked);
+    expect(elements.steamLaunchHint.textContent).toContain(hint);
+    expect(elements.steamAccountRow.hidden).toBe(true);
   });
 
   // Requirement: without a readable state, no edit is possible and the reason shows, with no alert
-  // at each start. The other tests have a readable state.
-  it("stays disabled with the reason when the state cannot be read", async () => {
-    vi.mocked(invoke).mockRejectedValueOnce("Steam was not found");
+  // at each start. The other tests of one account have a readable state.
+  it.each([
+    ["the accounts", new Error("Steam was not found"), {}],
+    ["the state", ONE, { 1: new Error("Steam was not found") }],
+  ])("stays disabled with the reason when %s cannot be read", async (_, accounts, states) => {
+    stubBackend(accounts, states);
     const elements = renderAppShell();
 
     await setupSteamLaunch(elements);
@@ -53,24 +73,52 @@ describe("setupSteamLaunch", () => {
     expect(alert).not.toHaveBeenCalled();
   });
 
-  // Requirement: an edit is sent once, blocks a second edit, and shows the state that Steam then
-  // has. The only check of a successful edit.
+  // Requirement: with several accounts, the user selects one, and an edit goes to the account whose
+  // state shows. The only check of more than one account.
+  it("shows and edits the selected account", async () => {
+    stubBackend(TWO, { 1: "on", 2: new Error("No settings for the game") });
+    const elements = renderAppShell();
+    const { steamAccountSelect: select, steamLaunchCheck: box } = elements;
+    await setupSteamLaunch(elements);
+    expect(elements.steamAccountRow.hidden).toBe(false);
+    expect([...select.options].map((o) => o.text)).toEqual(["First (1)", "Second (2)"]);
+    expect(box.checked).toBe(true);
+
+    select.value = "2";
+    select.dispatchEvent(new Event("change"));
+    await vi.waitFor(() =>
+      expect(elements.steamLaunchHint.textContent).toBe("No settings for the game"),
+    );
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(true);
+    expect(select.disabled).toBe(false);
+
+    stubBackend(TWO, { 2: "off" });
+    select.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(box.disabled).toBe(false));
+    box.click();
+    expect(invoke).toHaveBeenLastCalledWith("set_steam_launch", { account: "2", enabled: true });
+  });
+
+  // Requirement: an edit blocks a second edit and a change of the account, and shows the state that
+  // Steam then has. The only check of a successful edit.
   it("sends an edit and shows the returned state", async () => {
-    let finish = (_state: string): void => {};
-    vi.mocked(invoke)
-      .mockResolvedValueOnce("other_copy")
-      .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    stubBackend(ONE, { 1: "other_copy" });
     const elements = renderAppShell();
     const box = elements.steamLaunchCheck;
     await setupSteamLaunch(elements);
+    let finish = (_state: string): void => {};
+    vi.mocked(invoke).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
 
     box.focus();
     box.click();
-    expect(invoke).toHaveBeenLastCalledWith("set_steam_launch", { enabled: true });
+    expect(invoke).toHaveBeenLastCalledWith("set_steam_launch", { account: "1", enabled: true });
     expect(box.disabled).toBe(true);
+    expect(elements.steamAccountSelect.disabled).toBe(true);
 
     finish("on");
     await vi.waitFor(() => expect(box.disabled).toBe(false));
+    expect(elements.steamAccountSelect.disabled).toBe(false);
     expect(box.checked).toBe(true);
     expect(elements.steamLaunchHint.textContent).not.toContain("another copy");
     expect(document.activeElement).toBe(box);
@@ -79,10 +127,11 @@ describe("setupSteamLaunch", () => {
   // Requirement: a refused edit returns the checkbox to the stored state before the alert opens.
   // The only check of a failed edit.
   it("returns to the stored state when the edit fails", async () => {
-    vi.mocked(invoke).mockResolvedValueOnce("on").mockRejectedValueOnce("Steam is running.");
+    stubBackend(ONE, { 1: "on" });
     const elements = renderAppShell();
     const box = elements.steamLaunchCheck;
     await setupSteamLaunch(elements);
+    vi.mocked(invoke).mockRejectedValueOnce("Steam is running.");
     let checkedAtAlert: boolean | undefined;
     vi.mocked(alert).mockImplementation(() => (checkedAtAlert = box.checked));
 

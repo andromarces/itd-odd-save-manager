@@ -34,11 +34,12 @@ Auto-save backup app for _Into the Dead: Our Darkest Days_.
 Steam can start the save manager when the game starts:
 
 1. Exit Steam.
-2. In the Dashboard tab, select **Start this app when the game starts from Steam**.
+2. In the Dashboard tab, if a **Steam account** list shows, select the account.
+3. Select **Start this app when the game starts from Steam**.
 
-The app then adds itself to the Launch Options of the game, for the Steam account that was used last, and keeps the existing options. Before each change, it copies the Steam settings file to `localconfig.vdf.itd-odd-save-manager.bak` in the same folder.
+The app then adds itself to the Launch Options of the game for that account and keeps the existing options. Before each change, it copies the Steam settings file to `localconfig.vdf.itd-odd-save-manager.bak` in the same folder.
 
-_Warning_: Clear the checkbox before you move, delete, or uninstall the app. Otherwise, the game does not start from Steam until you clear its Launch Options.
+_Warning_: Clear the checkbox, for each account that uses it, before you move, delete, or uninstall the app. Otherwise, the game does not start from Steam until you clear its Launch Options.
 
 To set the option by hand instead, open the game's Properties in Steam and set this in the Launch Options field, with the actual location of the executable:
 

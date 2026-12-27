@@ -33,16 +33,30 @@ pub enum SteamLaunch {
     OtherCopy,
 }
 
-/// Reads the state from the Steam account that was used last.
-pub fn get() -> Result<SteamLaunch, String> {
-    read_state(&find_local_config(&steam_dir()?)?, &current_exe()?)
+/// A Steam account that has settings on this computer.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct SteamAccount {
+    /// The name of the account folder in `userdata`.
+    id: String,
+    /// The profile name, which is not unique.
+    name: String,
 }
 
-/// Sets or clears the launch option for the Steam account that was used last.
-pub fn set(enabled: bool) -> Result<SteamLaunch, String> {
+/// Lists the accounts, the last used one first.
+pub fn accounts() -> Result<Vec<SteamAccount>, String> {
+    list_accounts(&steam_dir()?)
+}
+
+/// Reads the state of the account `id`.
+pub fn get(id: &str) -> Result<SteamLaunch, String> {
+    read_state(&config_path(&steam_dir()?, id)?, &current_exe()?)
+}
+
+/// Sets or clears the launch option of the account `id`.
+pub fn set(id: &str, enabled: bool) -> Result<SteamLaunch, String> {
     log::info!("Changing the Steam launch option: enabled={enabled}");
     let result = (|| {
-        let config = find_local_config(&steam_dir()?)?;
+        let config = config_path(&steam_dir()?, id)?;
         change(&config, &current_exe()?, enabled, steam_is_running)
     })();
     match &result {
@@ -104,16 +118,46 @@ fn steam_is_running() -> Result<bool, String> {
         .any(|process| process.name().eq_ignore_ascii_case("steam.exe")))
 }
 
-/// Finds the settings file that Steam wrote last, which belongs to the account that was used last.
-fn find_local_config(steam: &Path) -> Result<PathBuf, String> {
-    fs::read_dir(steam.join("userdata"))
+/// Returns the settings file of the account `id`, which must be a number, so that it names no other
+/// folder.
+fn config_path(steam: &Path, id: &str) -> Result<PathBuf, String> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("The Steam account is not valid".to_string());
+    }
+    Ok(steam
+        .join("userdata")
+        .join(id)
+        .join("config")
+        .join("localconfig.vdf"))
+}
+
+/// Lists the accounts with a settings file. Steam writes the file of the account in use, so the
+/// newest file belongs to the last used account.
+fn list_accounts(steam: &Path) -> Result<Vec<SteamAccount>, String> {
+    let mut accounts: Vec<_> = fs::read_dir(steam.join("userdata"))
         .map_err(|e| format!("The Steam accounts cannot be read: {e}"))?
         .flatten()
-        .map(|account| account.path().join("config").join("localconfig.vdf"))
-        .filter_map(|path| Some((fs::metadata(&path).ok()?.modified().ok()?, path)))
-        .max()
-        .map(|(_, path)| path)
-        .ok_or_else(|| "Steam has no account settings on this computer".to_string())
+        .filter_map(|entry| {
+            let id = entry.file_name().into_string().ok()?;
+            let path = config_path(steam, &id).ok()?;
+            let modified = fs::metadata(&path).ok()?.modified().ok()?;
+            let name = read_profile_name(&path).unwrap_or_else(|| "Unknown name".to_string());
+            Some((modified, SteamAccount { id, name }))
+        })
+        .collect();
+    if accounts.is_empty() {
+        return Err("Steam has no account settings on this computer".to_string());
+    }
+    accounts.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    Ok(accounts.into_iter().map(|(_, account)| account).collect())
+}
+
+fn read_profile_name(config: &Path) -> Option<String> {
+    let vdf = fs::read(config).ok()?;
+    let range = find_value(&vdf, &["UserLocalConfigStore", "friends"], "PersonaName")
+        .ok()?
+        .value?;
+    Some(unescape(&String::from_utf8_lossy(&vdf[range])))
 }
 
 fn read_config(config: &Path) -> Result<Vec<u8>, String> {
@@ -197,6 +241,78 @@ fn changed_options(options: &str, exe: &str, enabled: bool) -> Result<String, St
         .to_string())
 }
 
+fn damaged() -> String {
+    "The Steam settings file has an unexpected format".to_string()
+}
+
+/// The position of a value in the bytes of a VDF file.
+struct Found {
+    /// The escaped value without its quotes, if the block has the key.
+    value: Option<Range<usize>>,
+    /// The position after the opening brace of the block, if the file has the block.
+    block_start: Option<usize>,
+}
+
+/// Finds the first `key` in the block at `path`. Names match without case. Fails for a file that is
+/// not made only of quoted strings and balanced blocks.
+fn find_value(vdf: &[u8], path: &[&str], key: &str) -> Result<Found, String> {
+    let in_block = |blocks: &[&[u8]]| {
+        blocks.len() == path.len()
+            && blocks
+                .iter()
+                .zip(path)
+                .all(|(block, name)| block.eq_ignore_ascii_case(name.as_bytes()))
+    };
+
+    let mut blocks: Vec<&[u8]> = Vec::new();
+    let mut name: Option<&[u8]> = None;
+    let mut found = Found {
+        value: None,
+        block_start: None,
+    };
+    let mut i = 0;
+    while let Some(byte) = vdf.get(i) {
+        i += 1;
+        match byte {
+            b'"' => {
+                let start = i;
+                loop {
+                    match vdf.get(i).ok_or_else(damaged)? {
+                        b'"' => break,
+                        b'\\' => i += 2,
+                        _ => i += 1,
+                    }
+                }
+                match name.take() {
+                    None => name = Some(&vdf[start..i]),
+                    Some(name) => {
+                        if found.value.is_none()
+                            && name.eq_ignore_ascii_case(key.as_bytes())
+                            && in_block(&blocks)
+                        {
+                            found.value = Some(start..i);
+                        }
+                    }
+                }
+                i += 1;
+            }
+            b'{' => {
+                blocks.push(name.take().ok_or_else(damaged)?);
+                if found.block_start.is_none() && in_block(&blocks) {
+                    found.block_start = Some(i);
+                }
+            }
+            b'}' if name.is_none() && blocks.pop().is_some() => {}
+            byte if byte.is_ascii_whitespace() => {}
+            _ => return Err(damaged()),
+        }
+    }
+    if name.is_some() || !blocks.is_empty() {
+        return Err(damaged());
+    }
+    Ok(found)
+}
+
 /// The launch option of the game in the bytes of a `localconfig.vdf`.
 struct LaunchOption {
     /// The unescaped value, empty if the file has none.
@@ -208,63 +324,8 @@ struct LaunchOption {
 }
 
 impl LaunchOption {
-    /// Fails for a file that is not made only of quoted strings and balanced blocks.
     fn find(vdf: &[u8]) -> Result<Self, String> {
-        let damaged = || "The Steam settings file has an unexpected format".to_string();
-        let in_game_block = |blocks: &[&[u8]]| {
-            blocks.len() == GAME_BLOCK.len()
-                && blocks
-                    .iter()
-                    .zip(GAME_BLOCK)
-                    .all(|(block, name)| block.eq_ignore_ascii_case(name.as_bytes()))
-        };
-
-        let mut blocks: Vec<&[u8]> = Vec::new();
-        let mut key: Option<&[u8]> = None;
-        let mut value = None;
-        let mut block_start = None;
-        let mut i = 0;
-        while let Some(byte) = vdf.get(i) {
-            i += 1;
-            match byte {
-                b'"' => {
-                    let start = i;
-                    loop {
-                        match vdf.get(i).ok_or_else(damaged)? {
-                            b'"' => break,
-                            b'\\' => i += 2,
-                            _ => i += 1,
-                        }
-                    }
-                    let text = &vdf[start..i];
-                    match key.take() {
-                        None => key = Some(text),
-                        Some(name) => {
-                            if value.is_none()
-                                && name.eq_ignore_ascii_case(b"LaunchOptions")
-                                && in_game_block(&blocks)
-                            {
-                                value = Some(start..i);
-                            }
-                        }
-                    }
-                    i += 1;
-                }
-                b'{' => {
-                    blocks.push(key.take().ok_or_else(damaged)?);
-                    if block_start.is_none() && in_game_block(&blocks) {
-                        block_start = Some(i);
-                    }
-                }
-                b'}' if key.is_none() && blocks.pop().is_some() => {}
-                byte if byte.is_ascii_whitespace() => {}
-                _ => return Err(damaged()),
-            }
-        }
-        if key.is_some() || !blocks.is_empty() {
-            return Err(damaged());
-        }
-
+        let Found { value, block_start } = find_value(vdf, &GAME_BLOCK, "LaunchOptions")?;
         let block_start = block_start.ok_or(
             "Steam has no settings for the game yet. Start the game once from Steam, then try again.",
         )?;
@@ -487,22 +548,44 @@ mod tests {
         }
     }
 
-    /// Requirement: with several accounts, the one used last applies. The other tests get the file.
+    /// Requirement: the accounts are listed by last use, with their profile names, and an ID names no
+    /// other folder. The other tests get the path of the file.
     #[test]
-    fn last_used_account_is_selected() {
+    fn accounts_are_listed_by_last_use() {
         let steam = tempdir().unwrap();
-        assert!(find_local_config(steam.path()).is_err());
-        let config = |account: &str| {
-            let dir = steam.path().join("userdata").join(account).join("config");
+        assert!(list_accounts(steam.path()).is_err());
+        let named = br#""UserLocalConfigStore" { "friends" { "7" { "PersonaName" "x" } "PersonaName" "A \"b\"" } }"#;
+        for (id, age, contents) in [
+            ("2", 60, named.as_slice()),
+            ("3", 0, b"damaged"),
+            ("4", 120, b""),
+            ("ac", 0, named),
+        ] {
+            let dir = steam.path().join("userdata").join(id).join("config");
             fs::create_dir_all(&dir).unwrap();
-            dir.join("localconfig.vdf")
-        };
-        config("1");
-        for (account, age) in [("2", 60), ("3", 0), ("4", 120)] {
-            let file = fs::File::create(config(account)).unwrap();
+            let path = dir.join("localconfig.vdf");
+            fs::write(&path, contents).unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
             file.set_modified(SystemTime::now() - Duration::from_secs(age))
                 .unwrap();
         }
-        assert_eq!(find_local_config(steam.path()).unwrap(), config("3"));
+        fs::create_dir_all(steam.path().join("userdata").join("5")).unwrap();
+
+        let accounts = list_accounts(steam.path()).unwrap();
+        let shown: Vec<_> = accounts
+            .iter()
+            .map(|a| (a.id.as_str(), a.name.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("3", "Unknown name"),
+                ("2", "A \"b\""),
+                ("4", "Unknown name")
+            ]
+        );
+        for id in ["", "..", "../2", "2/../3"] {
+            assert!(config_path(steam.path(), id).is_err(), "{id}");
+        }
     }
 }

@@ -1,9 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { AppElements } from "./dom";
-import type { SteamLaunch } from "./types";
+import type { SteamAccount, SteamLaunch } from "./types";
 import { getInvokeErrorMessage, holdFocus, safeInvoke } from "./utils";
 
-type SteamLaunchElements = Pick<AppElements, "steamLaunchCheck" | "steamLaunchHint">;
+type SteamLaunchElements = Pick<
+  AppElements,
+  "steamLaunchCheck" | "steamLaunchHint" | "steamAccountRow" | "steamAccountSelect"
+>;
 
 const HINT =
   "Exit Steam before you change this. Clear it before you move, delete, or uninstall this app, or the game will not start from Steam.";
@@ -11,25 +14,50 @@ const OTHER_COPY_HINT =
   "Steam starts another copy of this app. Exit Steam and select this to use this copy.";
 
 /**
- * Sets up the checkbox for the Steam launch option of the game. Steam holds the only stored state.
- * The checkbox stays disabled, with the reason as its hint, when that state cannot be read.
+ * Sets up the checkbox for the Steam launch option of the game, and the choice of the Steam account
+ * when there are several. Steam holds the only stored state, and an edit goes to the account whose
+ * state shows. The checkbox stays disabled, with the reason as its hint, when that state cannot be
+ * read.
  */
 export async function setupSteamLaunch({
   steamLaunchCheck: box,
   steamLaunchHint: hint,
+  steamAccountRow: accountRow,
+  steamAccountSelect: accountSelect,
 }: SteamLaunchElements): Promise<void> {
   function show(state: SteamLaunch): void {
     box.checked = state === "on";
     hint.textContent = state === "other_copy" ? OTHER_COPY_HINT : HINT;
   }
 
+  function showUnknown(error: unknown): void {
+    console.error("Failed to read the Steam launch option:", error);
+    box.checked = false;
+    hint.textContent = getInvokeErrorMessage(error);
+  }
+
+  async function load(): Promise<void> {
+    const restoreFocus = holdFocus(accountSelect);
+    box.disabled = true;
+    accountSelect.disabled = true;
+    try {
+      show(await invoke<SteamLaunch>("get_steam_launch", { account: accountSelect.value }));
+      box.disabled = false;
+    } catch (error) {
+      showUnknown(error);
+    }
+    accountSelect.disabled = false;
+    restoreFocus();
+  }
+
   async function save(): Promise<void> {
     const enabled = box.checked;
     const restoreFocus = holdFocus(box);
     box.disabled = true;
+    accountSelect.disabled = true;
     const state = await safeInvoke<SteamLaunch>(
       "set_steam_launch",
-      { enabled },
+      { account: accountSelect.value, enabled },
       {
         actionName: "change the Steam launch option",
         successLog: `Updated the Steam launch option: ${enabled ? "on" : "off"}`,
@@ -39,15 +67,21 @@ export async function setupSteamLaunch({
     );
     if (state) show(state);
     box.disabled = false;
+    accountSelect.disabled = false;
     restoreFocus();
   }
 
   box.addEventListener("change", () => void save());
+  accountSelect.addEventListener("change", () => void load());
   try {
-    show(await invoke<SteamLaunch>("get_steam_launch"));
-    box.disabled = false;
+    const accounts = await invoke<SteamAccount[]>("get_steam_accounts");
+    accountSelect.replaceChildren(
+      ...accounts.map(({ id, name }) => new Option(`${name} (${id})`, id)),
+    );
+    accountRow.hidden = accounts.length < 2;
   } catch (error) {
-    console.error("Failed to read the Steam launch option:", error);
-    hint.textContent = getInvokeErrorMessage(error);
+    showUnknown(error);
+    return;
   }
+  await load();
 }

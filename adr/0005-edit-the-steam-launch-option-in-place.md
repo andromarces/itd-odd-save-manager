@@ -17,7 +17,7 @@ A checkbox sets and clears the launch option in `localconfig.vdf`.
 - Only the bytes of the value change. The app parses the whole file first and refuses a file with an unexpected format.
 - Before each change, the app copies the file to `localconfig.vdf.itd-odd-save-manager.bak`, which replaces the earlier copy.
 - Existing flags of the game stay. A command of another program is refused.
-- With several accounts, the app uses the one whose file changed last. In a checked file of a current Steam version, `loginusers.vdf` had no `MostRecent` entry.
+- With several accounts, the user selects one. A change goes to the account whose state shows. The account whose file changed last is selected first. In a checked file of a current Steam version, `loginusers.vdf` had no `MostRecent` entry.
 
 Rejected:
 
