@@ -1083,8 +1083,8 @@ mod tests {
     /// Requirement: a backup of another name in the second of a group sorts against the latest
     /// intact instant of the group, or against its latest instant when none is intact, and each
     /// input order gives the same list.
-    /// Not redundant: only here does a backup of another name meet a name and second with two
-    /// backups.
+    /// Not redundant: only here does a backup of another name meet a name and second with exactly
+    /// two backups.
     #[test]
     fn test_third_backup_of_a_near_time_keeps_one_order() {
         let older = "Game 1 - 15-Jul-2026 01-30-00 PM";
@@ -1151,6 +1151,46 @@ mod tests {
                     "{older_time} {newer_time} {input:?}"
                 );
             }
+        }
+    }
+
+    /// Requirement: a group with two intact times and a rounded one sorts against a backup of
+    /// another name as the latest intact time of the group.
+    /// Not redundant: only here does a group have more than one intact time together with a time
+    /// that is not intact.
+    #[test]
+    fn test_group_sorts_at_its_latest_intact_time() {
+        let first = "Game 1 - 15-Jul-2026 01-30-00 PM";
+        let second = "Game 1 - 15-Jul-2026 01-30-00 PM (2)";
+        let third = "Game 1 - 15-Jul-2026 01-30-00 PM (3)";
+        let other = "Game 1 - 15-Jul-2026 12-30-00 PM";
+        let mut backups = [
+            (first, "2026-07-15T17:30:00.2001234Z"),
+            (second, "2026-07-15T17:30:00.8001234Z"),
+            (third, "2026-07-15T17:30:02Z"),
+            (other, "2026-07-15T17:30:00.5001234Z"),
+        ]
+        .map(|(name, time)| {
+            let time = time.parse::<Timestamp>().unwrap();
+            listed_with(
+                Path::new(name),
+                us_eastern(),
+                &us_eastern(),
+                SystemTime::try_from(time).unwrap(),
+            )
+        });
+
+        // Both input orders, so neither the first nor the last intact time of the input will do.
+        for _ in 0..2 {
+            backups.reverse();
+            let mut listed = backups.clone();
+
+            sort_newest_first(&mut listed);
+
+            assert_eq!(
+                listed.map(|backup| backup.filename),
+                [third, second, first, other]
+            );
         }
     }
 
